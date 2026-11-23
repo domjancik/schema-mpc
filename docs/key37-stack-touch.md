@@ -57,6 +57,12 @@ The Key 37 recording shows three adjacent blocks, Timed advancing from its first
 
 Use the Remote Screen Viewer's camera for checkpoints and its Record control for short clips that show navigation, feedback or editing. Keep the clip on the relevant MPC screen and stop recording once the interaction is visible.
 
+## Property timeline
+
+Schéma Session 0.1.15 keeps every editable property stop visible in the Q2 timeline. Alternating border colors separate the stops and the mint playhead marks the active one. Drag horizontally across the timeline or turn Q2 to move the playhead. The property name and Q3 value update together. A Key 37 touch test scrubbed from Period (1.15 seconds) to Type (Sine) and back.
+
+[11-second scrub demo](evidence/25-key37-property-timeline.mp4) · [Timeline screenshot](evidence/26-key37-property-timeline.png)
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).

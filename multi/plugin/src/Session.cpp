@@ -253,6 +253,13 @@ public:
         if (!syncingGridProperties_.load(std::memory_order_relaxed)) {
             if (index == GridField || index == GridInput)
                 refreshField_.store(true, std::memory_order_release);
+            if (index == GridFieldProgress && std::isfinite(value)) {
+                const int count = getInt(GridFieldCount);
+                if (count > 1) {
+                    const auto field = std::lround((count - 1) * std::clamp(value / 64.0f, 0.0f, 1.0f));
+                    set(GridField, static_cast<float>(field));
+                }
+            }
             if (index == GridValue && getInt(GridHasField)) {
                 const unsigned context = (getInt(Fixture) << 11) | (getInt(Block) << 5) | getInt(GridField);
                 const unsigned position = static_cast<unsigned>(std::lround(value * 4095));
@@ -437,7 +444,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 114;
+        info.version = 115;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
