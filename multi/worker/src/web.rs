@@ -113,17 +113,27 @@ async fn restrict_studio(request: Request<Body>, next: Next) -> Response {
         let (parts, body) = request.into_parts();
         if let Ok(bytes) = to_bytes(body, MAX_STATE).await {
             if let Ok(body) = serde_json::from_slice::<Body>(&bytes) {
-                if matches!(body.command,
-                    Command::SetFixture { .. } | Command::SetProperty { .. } | Command::WrapNode { .. }
-                    | Command::DeleteNode { .. } | Command::MoveNode { .. } | Command::AddInput { .. }
-                    | Command::Undo | Command::Redo | Command::SetDriver { .. }
-                    | Command::SetNodeBypassed { .. } | Command::SetLayerEnabled { .. }) {
+                if allows_studio_command(&body.command) {
                     return next.run(Request::from_parts(parts, axum::body::Body::from(bytes))).await;
                 }
             }
         }
     }
     StatusCode::FORBIDDEN.into_response()
+}
+
+fn allows_studio_command(command: &Command) -> bool {
+    match command {
+        // The Studio picker and clipboard can replace the source and destination layers atomically.
+        Command::Batch { commands } => (1..=2).contains(&commands.len())
+            && commands.iter().all(|edit| matches!(edit, Command::ReplaceLayer { .. })),
+        Command::SetFixture { .. } | Command::SetProperty { .. } | Command::WrapNode { .. }
+        | Command::DeleteNode { .. } | Command::MoveNode { .. } | Command::AddInput { .. }
+        | Command::Undo | Command::Redo | Command::SetDriver { .. }
+        | Command::SetNodeBypassed { .. } | Command::SetLayerEnabled { .. }
+        | Command::ReplaceLayer { .. } => true,
+        _ => false,
+    }
 }
 
 impl Web {
@@ -212,5 +222,37 @@ pub unsafe extern "C" fn schema_session_start_web(handle: *const Handle, pin: u3
 pub unsafe extern "C" fn schema_session_stop_web(handle: *const Handle) {
     if let Some(handle) = handle.as_ref() {
         drop(handle.server.lock().unwrap().take());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_the_block_pickers_layer_replacement_batch() {
+        let project = Session::new().unwrap();
+        let (fixture, layers) = project.document().content.first_key_value().unwrap();
+        let batch: Command = serde_json::from_value(json!({
+            "type": "batch",
+            "commands": [{"type": "replace_layer", "fixture": fixture, "layer": 0, "stack": layers[0]}]
+        })).unwrap();
+
+        assert!(allows_studio_command(&batch));
+    }
+
+    #[test]
+    fn denies_batches_that_could_change_output() {
+        let project = Session::new().unwrap();
+        let (fixture, layers) = project.document().content.first_key_value().unwrap();
+        let forbidden: Command = serde_json::from_value(json!({
+            "type": "batch",
+            "commands": [
+                {"type": "replace_layer", "fixture": fixture, "layer": 0, "stack": layers[0]},
+                {"type": "set_output", "config": project.document().output}
+            ]
+        })).unwrap();
+
+        assert!(!allows_studio_command(&forbidden));
     }
 }
