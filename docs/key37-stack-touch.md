@@ -120,3 +120,18 @@ Schéma Session 0.1.26 exposes the fixture model, pixel count, DMX start address
 The Key 37 test set Fixture A to RGB, 12 pixels, starting at DMX 091. With the test arrangement playing, the PC received 20 full ArtDMX frames at 192.168.1.106:6454, port-address 31001. DMX 091–126 carried levels of 0 and 69 during capture. The saved test project, schemapatchcheck.xpj, contains the 12-pixel RGB patch and explicit IP in the Master state. Overlap rejection and migration from older project state were verified in the worker tests.
 
 [Patch screenshot](evidence/36-key37-fixture-patch.png) · [11-second Patch demo](evidence/37-key37-fixture-patch.mp4)
+
+## Audio-driven MIDI feasibility
+
+The Key 37 on MPC 3.10.1.12 discards VST MIDI output. Use the Linux ALSA sequencer from a Schéma worker or a short-lived helper. Keep ALSA calls outside the audio callback. [inMusic SDK host contract](https://github.com/inmusic-software/mpc-plugin-builder-sdk/blob/main/docs/host-contract.md#midi)
+
+Two temporary probes ran over SSH while the current project stayed open:
+
+- A native ARM process sent channel 16 CC 102 with values 17, 72, and 0 via each USB MIDI gadget port. A Windows WinMM listener received the exact sequence on each corresponding input. ALSA f_midi port 0 reached Windows MPC Key 37 MIDI, and port 1 reached MIDIIN2 (MPC Key 37 MIDI). This tested the USB path with fixed values.
+- A read-only ALSA source called Schema USB test / CC probe advertised for 12 seconds without sending any events. The running MPC 3 process opened a subscription to that source. The source disappeared when the probe exited. This tested discovery. Binding a parameter through MIDI Learn, saving the mapping, and reopening the project still need a test copy.
+
+The Key 37 also exposed its physical DIN MIDI Port A and the attached MiniLab 3 over ALSA. A Schéma worker can select these endpoints by name at runtime. An external DIN receiver is still needed for an end-to-end cable test. [ALSA sequencer reference](https://www.alsa-project.org/alsa-doc/alsa-lib/seq.html) · [Akai MIDI port reference](https://support.akaipro.com/en/support/solutions/articles/69000873948-akai-pro-mpc-series-understanding-the-midi-ports-on-your-mpc)
+
+Start with Audio 001 or any Schéma tap feeding Peak or RMS, a Gain or Clamp block, then one MIDI CC output lane. Expose destination, channel, CC number, smoothing and range. Send only changed values at a bounded cadence, starting at 30 Hz. Route that lane to a named Schéma MIDI input on the MPC and use Control in MIDI/Sync to learn a target instrument or insert parameter. Test the same lane on USB and then DIN. Run the initial probe in a helper and put the sender in the Master worker if the routing and reconnect behavior hold, so regular use can start from the plug-in. Keep each lane outbound by default to avoid controller feedback loops. [Akai MIDI Learn guide](https://support.akaipro.com/en/support/solutions/articles/69000858700-mpc-series-mapping-plugin-parameters-in-mpc-standalone-and-mpc-2-0-mpc-beats)
+
+For notes, first test onset or a threshold with hysteresis, mapping level to velocity and scheduling explicit note-offs. Deriving note pitch from audio requires separate pitch detection. Test record and replay of the mapped control independently of live modulation.
