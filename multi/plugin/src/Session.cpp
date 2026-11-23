@@ -52,7 +52,9 @@ extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t,
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t, uint32_t);
-extern "C" size_t schema_session_grid_catalog(size_t, size_t);
+extern "C" size_t schema_session_grid_catalog(size_t, size_t, size_t);
+extern "C" size_t schema_session_grid_subcategory_count(size_t);
+extern "C" const char* schema_session_grid_subcategory_label(size_t, size_t, size_t*);
 extern "C" int32_t schema_session_grid_neighbor(const GraphHandle*, size_t, size_t, size_t, bool);
 extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
@@ -251,6 +253,10 @@ public:
         addGridParams("detail_peek_body", "Detail peek shell", 2 * DetailColumns, 31);
         addGridParams("overview_peek_width", "Overview peek span", 2 * OverviewColumns, OverviewColumns);
         addGridParams("overview_peek_body", "Overview peek shell", 2 * OverviewColumns, 31);
+        addPanelParam(mpc::boolParam("subcategory_open", "Subcategory picker", false));
+        addPanelParam(mpc::boolParam("subcategory_toggle", "Subcategory filter", false));
+        addGridParams("subcategory_row", "Subcategory row", SubcategoryRows, 1);
+        addGridParams("subcategory_available", "Subcategory available", SubcategoryRows, 1);
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -303,8 +309,9 @@ public:
             set(index, 0);
         for (int index = GridCellExtra; index <= GridConfirmVisible; ++index)
             set(index, 0);
-        for (int index = DetailClipFirst; index < GridViewEnd; ++index)
+        for (int index = DetailClipFirst; index < SubcategoryEnd; ++index)
             set(index, 0);
+        subcategory_.store(0, std::memory_order_relaxed);
         editRequest_.store(-1, std::memory_order_release);
         set(GridInspectorVisible, 1);
         gridValueEdit_.store(0, std::memory_order_release);
@@ -374,6 +381,7 @@ public:
              (index >= OverviewHitFirst && index < OverviewWidthFirst) ||
              (index >= GridAdd && index <= GridTypeLast) ||
              (index >= GridCategoryFirst && index < GridSelectedCategory) ||
+             (index >= GridSubcategoryToggle && index < GridSubcategoryAvailable) ||
              (index >= GridEdgeFirst && index < GridEdgeAvailable) || index == GridExchange ||
              (index >= GridNextField && index <= GridDeleteCancel && index != GridMoving))) {
             editRequest_.store(index * 8 + static_cast<int>(std::lround(value)), std::memory_order_release);
@@ -504,8 +512,19 @@ public:
             return true;
         }
         if (index == GridCatalogPageLabel) {
-            out = std::to_string(gridCatalogPage_.load(std::memory_order_relaxed) + 1) + " / " +
+            out = std::to_string(pickerPage() + 1) + " / " +
                 std::to_string(gridCatalogPages_.load(std::memory_order_relaxed));
+            return true;
+        }
+        if (index == GridSubcategoryToggle ||
+            (index >= GridSubcategoryFirst && index < GridSubcategoryAvailable)) {
+            const bool filter = index == GridSubcategoryToggle;
+            const auto subcategory = filter ? subcategory_.load(std::memory_order_relaxed) :
+                pickerPage() * SubcategoryRows + index - GridSubcategoryFirst;
+            size_t length = 0;
+            const auto* label = schema_session_grid_subcategory_label(getInt(GridSelectedCategory), subcategory, &length);
+            out = filter ? "Subcategory: " : "";
+            out.append(label, length);
             return true;
         }
         if (index >= OverviewHitFirst && index < OverviewWidthFirst) {
@@ -591,7 +610,7 @@ private:
     static constexpr int DetailColumns = 3, GridCells = DetailColumns * 3, GridSpanSlots = 18;
     static constexpr int OverviewColumns = 4, OverviewCells = OverviewColumns * 5, OverviewStudMasks = 34;
     static constexpr int MaxViewCells = OverviewCells + 2 * OverviewColumns;
-    static constexpr int MacroCount = 8, PickerRows = 5, CardValueRows = 3;
+    static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
 
     enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
            StudioAddress, Previous, Next, Category, Insert, Reorder, Remove, Status, Trim, Range,
@@ -629,7 +648,9 @@ private:
            DetailPeekBodyFirst = DetailPeekWidthFirst + 2 * DetailColumns,
            OverviewPeekWidthFirst = DetailPeekBodyFirst + 2 * DetailColumns,
            OverviewPeekBodyFirst = OverviewPeekWidthFirst + 2 * OverviewColumns,
-           GridViewEnd = OverviewPeekBodyFirst + 2 * OverviewColumns };
+           GridSubcategoryMenu = OverviewPeekBodyFirst + 2 * OverviewColumns, GridSubcategoryToggle,
+           GridSubcategoryFirst, GridSubcategoryAvailable = GridSubcategoryFirst + SubcategoryRows,
+           SubcategoryEnd = GridSubcategoryAvailable + SubcategoryRows };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -662,7 +683,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 127;
+        info.version = 128;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -968,26 +989,48 @@ private:
 
     size_t gridCandidate(size_t page, int row) const
     {
-        return schema_session_grid_catalog(getInt(GridSelectedCategory), page * PickerRows + row);
+        return schema_session_grid_catalog(getInt(GridSelectedCategory), subcategory_.load(std::memory_order_relaxed),
+                                           page * PickerRows + row);
+    }
+
+    size_t pickerPage() const
+    {
+        return (getBool(GridSubcategoryMenu) ? subcategoryPage_ : gridCatalogPage_).load(std::memory_order_relaxed);
     }
 
     void updatePicker(int mode)
     {
-        const size_t page = gridCatalogPage_.load(std::memory_order_relaxed);
+        const bool browsing = mode == 1 || mode == 2 || mode == 4;
+        if (!browsing)
+            publishPanel(GridSubcategoryMenu, 0);
+        const bool choosingSubcategory = getBool(GridSubcategoryMenu);
+        const size_t page = pickerPage();
+        const size_t groups = schema_session_grid_subcategory_count(getInt(GridSelectedCategory));
         size_t pages = 1;
-        while (gridCandidate(pages, 0) != SIZE_MAX)
-            ++pages;
+        if (choosingSubcategory) {
+            pages = std::max(size_t{1}, (groups + SubcategoryRows - 1) / SubcategoryRows);
+        } else {
+            while (gridCandidate(pages, 0) != SIZE_MAX)
+                ++pages;
+        }
         gridCatalogPages_.store(pages, std::memory_order_relaxed);
         set(GridPicker, static_cast<float>(mode));
         notifyHostParameterChanged(GridPicker);
         publishPanel(GridInspectorVisible, mode == 0 ? 1.0f : 0.0f);
-        publishPanel(GridPickerVisible, mode == 1 || mode == 2 || mode == 4 ? 1.0f : 0.0f);
+        publishPanel(GridPickerVisible, browsing);
         publishPanel(GridConfirmVisible, mode == 3 ? 1.0f : 0.0f);
         for (int row = 0; row < PickerRows; ++row) {
             publishPanel(GridRowAvailable + row, gridCandidate(page, row) != SIZE_MAX ? 1.0f : 0.0f);
             notifyHostParameterChanged(GridTypeFirst + row);
             notifyHostParameterChanged(GridPathFirst + row);
         }
+        if (choosingSubcategory) {
+            for (int row = 0; row < SubcategoryRows; ++row) {
+                publishPanel(GridSubcategoryAvailable + row, page * SubcategoryRows + row < groups);
+                notifyHostParameterChanged(GridSubcategoryFirst + row);
+            }
+        }
+        notifyHostParameterChanged(GridSubcategoryToggle);
         publishPanel(GridPreviousAvailable, page > 0 ? 1.0f : 0.0f);
         publishPanel(GridNextAvailable, page + 1 < pages ? 1.0f : 0.0f);
         notifyHostParameterChanged(GridCatalogPageLabel);
@@ -1001,22 +1044,41 @@ private:
             pickerBlock_ = getInt(Block);
             pickerFixture_ = getInt(Fixture);
             gridCatalogPage_.store(0, std::memory_order_relaxed);
+            subcategory_.store(0, std::memory_order_relaxed);
+            publishPanel(GridSubcategoryMenu, 0);
             publishPanel(GridSelectedCategory, control == GridInsert ? 1.0f : 0.0f);
             pickerInput_ = getInt(GridInput);
             mode = control == GridAdd ? 1 : control == GridExchange ? 4 : 2;
         } else if (control == GridCancel) {
-            mode = 0;
+            if (getBool(GridSubcategoryMenu))
+                publishPanel(GridSubcategoryMenu, 0);
+            else
+                mode = 0;
         } else if ((mode == 1 || mode == 2 || mode == 4) && pickerBlock_ == getInt(Block) && pickerFixture_ == getInt(Fixture)) {
-            const auto page = gridCatalogPage_.load(std::memory_order_relaxed);
+            const bool choosingSubcategory = getBool(GridSubcategoryMenu);
+            auto& activePage = choosingSubcategory ? subcategoryPage_ : gridCatalogPage_;
+            const auto page = activePage.load(std::memory_order_relaxed);
             if (control >= GridCategoryFirst && control < GridSelectedCategory) {
                 publishPanel(GridSelectedCategory, static_cast<float>(control - GridCategoryFirst));
+                subcategory_.store(0, std::memory_order_relaxed);
                 gridCatalogPage_.store(0, std::memory_order_relaxed);
-            } else if (control == GridTypePrevious) {
-                gridCatalogPage_.store(page ? page - 1 : 0, std::memory_order_relaxed);
-            } else if (control == GridTypeNext) {
-                if (gridCandidate(page + 1, 0) != SIZE_MAX)
-                    gridCatalogPage_.store(page + 1, std::memory_order_relaxed);
-            } else if (control >= GridTypeFirst && control <= GridTypeLast) {
+                subcategoryPage_.store(0, std::memory_order_relaxed);
+            } else if (control == GridSubcategoryToggle) {
+                subcategoryPage_.store(subcategory_.load(std::memory_order_relaxed) / SubcategoryRows,
+                                       std::memory_order_relaxed);
+                publishPanel(GridSubcategoryMenu, !choosingSubcategory);
+            } else if (control == GridTypePrevious && page > 0) {
+                activePage.store(page - 1, std::memory_order_relaxed);
+            } else if (control == GridTypeNext && page + 1 < gridCatalogPages_.load(std::memory_order_relaxed)) {
+                activePage.store(page + 1, std::memory_order_relaxed);
+            } else if (choosingSubcategory && control >= GridSubcategoryFirst && control < GridSubcategoryAvailable) {
+                const auto group = page * SubcategoryRows + control - GridSubcategoryFirst;
+                if (group < schema_session_grid_subcategory_count(getInt(GridSelectedCategory))) {
+                    subcategory_.store(group, std::memory_order_relaxed);
+                    gridCatalogPage_.store(0, std::memory_order_relaxed);
+                    publishPanel(GridSubcategoryMenu, 0);
+                }
+            } else if (!choosingSubcategory && control >= GridTypeFirst && control <= GridTypeLast) {
                 const auto candidate = gridCandidate(page, control - GridTypeFirst);
                 const auto selection = schema_session_edit(graph_, pickerFixture_, pickerBlock_, pickerInput_,
                                                            candidate, mode == 1 ? 11 : mode == 4 ? 12 : 2, 0, 0);
@@ -1178,7 +1240,8 @@ private:
             return;
         }
         if (control == GridExchange || (control >= GridAdd && control <= GridTypeLast) ||
-            (control >= GridCategoryFirst && control < GridSelectedCategory)) {
+            (control >= GridCategoryFirst && control < GridSelectedCategory) ||
+            (control >= GridSubcategoryToggle && control < GridSubcategoryAvailable)) {
             runPicker(control);
             return;
         }
@@ -1523,7 +1586,7 @@ private:
     std::atomic<uint32_t> studioIp_{0}, artTarget_{0};
     uint32_t fileArtTarget_ = 0;
     int patchFixture_ = -1;
-    std::atomic<size_t> gridCatalogPage_{0}, gridCatalogPages_{1};
+    std::atomic<size_t> gridCatalogPage_{0}, gridCatalogPages_{1}, subcategoryPage_{0};
     int pickerBlock_ = 0, pickerFixture_ = 0, pickerInput_ = 0;
     int fieldBlock_ = -1, fieldFixture_ = -1;
     int enumField_ = -1, enumCount_ = 0;
@@ -1537,6 +1600,7 @@ private:
     std::atomic<bool> playing_{false}, stopped_{false};
     std::atomic<int> editRequest_{-1};
     std::atomic<int> editStatus_{0}, patchStatus_{0};
+    std::atomic<size_t> subcategory_{0};
     std::atomic<bool> refreshPatch_{true}, refreshTarget_{true};
     std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};

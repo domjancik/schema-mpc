@@ -1,7 +1,7 @@
 use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, CLOCK, GAIN, HOST_LFO, MACRO, MACRO_NAMES};
 use schema_rs::{engine::Command, model::{Bank, FixtureModel, Node}, scenic};
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 const STACK_PAGE_ROWS: usize = 5;
 const GRID_COLUMNS: usize = 3;
@@ -676,26 +676,89 @@ fn catalog_name(item: &scenic::Behavior) -> &str {
     }
 }
 
-#[no_mangle]
-pub extern "C" fn schema_session_grid_catalog(family: usize, position: usize) -> usize {
-    static ORDER: OnceLock<[Vec<usize>; 4]> = OnceLock::new();
-    let order = ORDER.get_or_init(|| {
+struct CatalogFamily {
+    all: Vec<usize>,
+    subcategories: Vec<(&'static str, Vec<usize>)>,
+}
+
+fn catalog_domain(index: usize) -> &'static str {
+    let key = catalog_key(index).unwrap_or_default();
+    match key {
+        CLOCK => "Timing",
+        MACRO => "Automation",
+        GAIN | HOST_LFO => "Value",
+        _ if key.split('.').any(|part| part == "Audio") => "Audio",
+        _ => scenic::catalog().get(index)
+            .and_then(|item| item.info.get("domain"))
+            .and_then(Value::as_str)
+            .unwrap_or("Utility"),
+    }
+}
+
+fn picker_catalog() -> &'static [CatalogFamily; 4] {
+    static CATALOG: OnceLock<[CatalogFamily; 4]> = OnceLock::new();
+    CATALOG.get_or_init(|| {
         let favorites = ["Create.Value.Constant", "Create.Value.Audio.PeakPower", HOST_LFO, CLOCK, MACRO,
                          "Modify.Value.Clamp", GAIN, "Combine.Add", "Combine.Multiply"];
-        let mut groups: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
+        let mut families: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
         for (index, key) in (0..schema_session_catalog_size()).filter_map(|index| catalog_key(index).map(|key| (index, key))) {
-            groups[catalog_family(key)].push(index);
+            families[catalog_family(key)].push(index);
         }
-        for group in &mut groups {
-            group.sort_by_key(|&index| {
+        families.map(|mut all| {
+            all.sort_by_key(|&index| {
                 let key = catalog_key(index).unwrap_or_default();
                 (favorites.iter().position(|&favorite| key == favorite).unwrap_or(favorites.len()),
                  key.rsplit_once('.').map_or("", |(path, _)| path), catalog_title(index))
             });
-        }
-        groups
-    });
-    order.get(family).and_then(|items| items.get(position)).copied().unwrap_or(usize::MAX)
+            let mut domains: BTreeMap<_, Vec<_>> = BTreeMap::new();
+            for &index in &all {
+                domains.entry(catalog_domain(index)).or_default().push(index);
+            }
+            CatalogFamily { all, subcategories: domains.into_iter().collect() }
+        })
+    })
+}
+
+fn catalog_items(family: usize, subcategory: usize) -> &'static [usize] {
+    let Some(family) = picker_catalog().get(family) else { return &[] };
+    if subcategory == 0 {
+        &family.all
+    } else {
+        family.subcategories.get(subcategory - 1).map_or(&[], |(_, indices)| indices.as_slice())
+    }
+}
+
+fn subcategory_count(family: usize) -> usize {
+    picker_catalog().get(family).map_or(0, |family| family.subcategories.len() + 1)
+}
+
+fn subcategory_label(family: usize, subcategory: usize) -> Option<&'static str> {
+    let family = picker_catalog().get(family)?;
+    if subcategory == 0 {
+        Some("All")
+    } else {
+        family.subcategories.get(subcategory - 1).map(|(label, _)| *label)
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn schema_session_grid_catalog(family: usize, subcategory: usize, position: usize) -> usize {
+    catalog_items(family, subcategory).get(position).copied().unwrap_or(usize::MAX)
+}
+
+#[no_mangle]
+pub extern "C" fn schema_session_grid_subcategory_count(family: usize) -> usize {
+    subcategory_count(family)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_subcategory_label(
+    family: usize, subcategory: usize, length: *mut usize,
+) -> *const u8 {
+    let Some(length) = length.as_mut() else { return std::ptr::null() };
+    let label = subcategory_label(family, subcategory).unwrap_or("");
+    *length = label.len();
+    label.as_ptr()
 }
 
 #[no_mangle]
@@ -1107,12 +1170,30 @@ mod tests {
     }
 
     #[test]
+    fn picker_subcategories_cover_each_family_and_include_audio_meters() {
+        for family in 0..4 {
+            let all = catalog_items(family, 0);
+            let filtered: Vec<_> = (1..subcategory_count(family))
+                .flat_map(|group| catalog_items(family, group).iter().copied())
+                .collect();
+            assert_eq!(filtered.len(), all.len());
+            let members: std::collections::BTreeSet<_> = filtered.into_iter().collect();
+            assert_eq!(members, all.iter().copied().collect());
+        }
+        let audio = (1..subcategory_count(0))
+            .find(|&group| subcategory_label(0, group) == Some("Audio")).unwrap();
+        assert!(catalog_items(0, audio).contains(&catalog_index("Create.Value.Audio.PeakPower").unwrap()));
+        assert!(!catalog_items(0, audio).contains(&catalog_index("Create.Value.Constant").unwrap()));
+        assert!(catalog_items(0, usize::MAX).is_empty());
+    }
+
+    #[test]
     fn native_picker_categories_partition_the_catalog() {
         let mut choices = std::collections::BTreeSet::new();
         for family in 0..4 {
             let mut offset = 0;
             loop {
-                let index = schema_session_grid_catalog(family, offset);
+                let index = schema_session_grid_catalog(family, 0, offset);
                 let Some(key) = catalog_key(index) else { break };
                 assert_eq!(catalog_family(key), family);
                 assert!(choices.insert(index), "duplicate picker row");

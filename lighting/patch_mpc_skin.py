@@ -478,9 +478,9 @@ def stack_tab(tab):
                 children.append(artwork(marker, f"0 {top} {bounds[2]} {PROPERTY_CURSOR_HEIGHT}",
                                         asset, "Cursor", PROPERTY_CURSOR_STEPS + 1))
         if detail is not None:
-            label["bounds"]["bounds"] = f"18 2 {bounds[2] - 36} 36"
+            label["bounds"]["bounds"] = f"18 2 {bounds[2] - 36} 32"
             context = deepcopy(label)
-            context["bounds"]["bounds"] = f"18 36 {bounds[2] - 36} 23"
+            context["bounds"]["bounds"] = f"18 32 {bounds[2] - 36} 22"
             context["componentData"]["data"]["handleName"] = "Detail"
             style = context["componentData"]["data"]["textStyle"]
             style["font"]["height"] = 20
@@ -717,16 +717,28 @@ def stack_tab(tab):
         add(f"Picker category {category}", (796 + category * 113, 81, 105, 57),
             107 + category, action="Toggle Switch", visible=available,
             strip=(f"schema-category-{category}.png", 111, len(CATEGORIES)))
+    subcategories = handles["Subcategory picker"]
+    blocks = (*available, (subcategories, 0, 2))
+    domains = (*available, (subcategories, 1, 2))
+    add("Subcategory filter", (796, 147, 444, 45), handles["Subcategory filter"],
+        action="Toggle Switch", visible=available, size=24.0)
     for row in range(5):
-        add(f"Catalog {row}", (796, 153 + row * 65, 444, 60), 69 + row,
-            action="Toggle Switch", visible=(*available, (117 + row, 1, 2)),
-            size=31.0, detail=112 + row)
-    add("Previous page", (796, 510, 107, 55), 67, "Prev", "Toggle Switch",
+        add(f"Catalog {row}", (796, 202 + row * 61, 444, 55), 69 + row,
+            action="Toggle Switch", visible=(*blocks, (117 + row, 1, 2)),
+            size=29.0, detail=112 + row)
+    for index in range(10):
+        row, column = divmod(index, 2)
+        add(f"Subcategory {index}", (796 + column * 224, 202 + row * 61, 220, 55),
+            handles[f"Subcategory row {index}"], action="Toggle Switch",
+            visible=(*domains, (handles[f"Subcategory available {index}"], 1, 2)), size=26.0)
+    add("Previous page", (796, 518, 107, 55), 67, "Prev", "Toggle Switch",
         visible=(*available, (130, 1, 2)))
-    add("Page number", (905, 511, 100, 54), 132, visible=available, size=24.0)
-    add("Next page", (1008, 510, 100, 55), 68, "Next", "Toggle Switch",
+    add("Page number", (905, 519, 100, 54), 132, visible=available, size=24.0)
+    add("Next page", (1008, 518, 100, 55), 68, "Next", "Toggle Switch",
         visible=(*available, (131, 1, 2)))
-    add("Cancel picker", (1118, 510, 122, 55), 66, "Cancel", "Toggle Switch", visible=available)
+    add("Cancel picker", (1118, 518, 122, 55), 66, "Cancel", "Toggle Switch", visible=blocks)
+    add("Back from subcategories", (1118, 518, 122, 55), 66, "Back", "Toggle Switch", visible=domains)
+
 
 
 def macro_tab(tab):
