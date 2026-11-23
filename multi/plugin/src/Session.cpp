@@ -30,7 +30,11 @@ struct GraphHandle;
 extern "C" GraphHandle* schema_session_create();
 extern "C" void schema_session_destroy(GraphHandle*);
 extern "C" size_t schema_session_write_state(const GraphHandle*, uint8_t*, size_t);
-extern "C" bool schema_session_read_state(const GraphHandle*, const uint8_t*, size_t);
+extern "C" bool schema_session_read_state(const GraphHandle*, const uint8_t*, size_t, bool);
+extern "C" uint32_t schema_session_artnet_target(const GraphHandle*);
+extern "C" bool schema_session_set_artnet_target(const GraphHandle*, uint32_t);
+extern "C" bool schema_session_fixture_patch(const GraphHandle*, size_t, uint16_t*);
+extern "C" int32_t schema_session_set_fixture_patch(const GraphHandle*, size_t, uint16_t, uint16_t, size_t);
 extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, const float*,
                                      float, float, float, bool, uint8_t*);
 extern "C" bool schema_session_take_web_change(const GraphHandle*);
@@ -79,7 +83,7 @@ public:
         auto pin = mpc::intParam("pin", "Pair PIN", 0, 9999, static_cast<int>(pin_));
         pin.automatable = false;
         addParam(pin);
-        addParam(mpc::choiceParam("fixture", "Fixture", {"Dimmer A", "Dimmer B"}, 0));
+        addParam(mpc::choiceParam("fixture", "Fixture", {"Fixture A", "Fixture B"}, 0));
         addParam(mpc::intParam("block", "Block", 0, 63, 0));
         addParam(mpc::intParam("field", "Property", 0, 31, 0));
         int lastType = 100;
@@ -108,11 +112,11 @@ public:
         addPanelParam(mpc::floatParam("property_trim", "New value", -1, 1, 0, "", 3));
         addPanelParam(mpc::choiceParam("property_scale", "Range", {"1", "10", "100", "1000"}, 0));
         addPanelParam(mpc::choiceParam("apply_property", "Set property", {"Idle", "Set"}, 0));
-        addPanelParam(mpc::intParam("current_dmx", "Current address", 0, 1, 0));
+        addPanelParam(mpc::intParam("current_dmx", "Current patch", 0, 1, 0));
         addPanelParam(mpc::intParam("dmx_hundreds", "Hundreds", 0, 5, 0));
         addPanelParam(mpc::intParam("dmx_tens", "Tens", 0, 9, 0));
         addPanelParam(mpc::intParam("dmx_ones", "Ones", 0, 9, 1));
-        addPanelParam(mpc::choiceParam("apply_dmx", "Set DMX", {"Idle", "Set"}, 0));
+        addPanelParam(mpc::choiceParam("apply_dmx", "Set patch", {"Idle", "Set"}, 0));
         addPanelParam(mpc::intParam("target_dmx", "New address", 0, 1, 0));
         addPanelParam(mpc::choiceParam("browse_blocks", "Browse", {"Idle", "Prev", "Next"}, 0));
         for (unsigned row = 1; row <= 5; ++row) {
@@ -223,6 +227,17 @@ public:
             const auto name = "Macro " + std::to_string(slot);
             addParam(mpc::floatParam(id.c_str(), name.c_str(), 0.0f, 1.0f, 0.0f, "", 3));
         }
+        addPanelParam(mpc::choiceParam("patch_model", "Model", {"Dimmer", "RGB", "RGBW", "Custom"}, 0));
+        addPanelParam(mpc::intParam("patch_pixels", "Pixels", 1, 512, 1));
+        for (int octet = 1; octet <= 4; ++octet) {
+            const auto id = "artnet_octet_" + std::to_string(octet);
+            const auto name = "IP " + std::to_string(octet);
+            addPanelParam(mpc::intParam(id.c_str(), name.c_str(), 0, 255, 0));
+        }
+        addPanelParam(mpc::intParam("artnet_target", "Art-Net IP", 0, 1, 0));
+        addPanelParam(mpc::choiceParam("apply_artnet", "Apply IP", {"Idle", "Apply"}, 0));
+        addPanelParam(mpc::intParam("patch_status", "Patch status", 0, 1, 0));
+        addPanelParam(mpc::choiceParam("reset_artnet", "Use SD IP", {"Idle", "Reset"}, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -244,7 +259,7 @@ public:
 
     void saveExtraState(std::vector<uint8_t>& data) override
     {
-        data.push_back(2);
+        data.push_back(3);
 #ifdef SCHEMA_SESSION_ARM
         if (getInt(Role) == 0 && graph_) {
             data.resize(1 + GraphBytes);
@@ -259,7 +274,7 @@ public:
         set(Output, 0);
         set(Studio, 0);
         set(Pin, static_cast<float>(pin_));
-        for (const int index : {Commit, Insert, Reorder, Remove, ApplyProperty, ApplyDmx, Browse})
+        for (const int index : {Commit, Insert, Reorder, Remove, ApplyProperty, ApplyDmx, Browse, ApplyArtTarget, ResetArtTarget})
             set(index, 0);
         for (int index = StackFirst; index <= StackNextPage; ++index)
             set(index, 0);
@@ -289,12 +304,16 @@ public:
         resetDials_.store(true, std::memory_order_release);
         enumDrag_.store(-1, std::memory_order_relaxed);
 #ifdef SCHEMA_SESSION_ARM
-        if (count > 1 && data[0] == 2 && !schema_session_read_state(graph_, data + 1, count - 1))
+        if (count > 1 && (data[0] == 2 || data[0] == 3) &&
+            !schema_session_read_state(graph_, data + 1, count - 1, data[0] == 2))
             mpc::log("Schema Session project graph rejected");
 #else
         (void)data;
         (void)count;
 #endif
+        patchStatus_.store(0, std::memory_order_relaxed);
+        refreshPatch_.store(true, std::memory_order_release);
+        refreshTarget_.store(true, std::memory_order_release);
         refreshStack_.store(true, std::memory_order_release);
     }
 
@@ -335,6 +354,7 @@ public:
         if (value >= 0.5f &&
             (index == Commit || index == Insert || index == Reorder ||
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
+             index == ApplyArtTarget || index == ResetArtTarget ||
              (index >= StackFirst && index <= StackNextPage) || gridCellControl(index) >= 0 ||
              (index >= GridAdd && index <= GridTypeLast) ||
              (index >= GridCategoryFirst && index < GridSelectedCategory) ||
@@ -349,8 +369,8 @@ public:
         if (index == Range)
             notifyHostParameterChanged(Trim);
         if (index == Fixture) {
+            refreshPatch_.store(true, std::memory_order_release);
             notifyHostParameterChanged(Block);
-            notifyHostParameterChanged(CurrentDmx);
         }
         if (index == Fixture || index == Block)
             refreshStack_.store(true, std::memory_order_release);
@@ -366,6 +386,38 @@ public:
         if (index == Status) {
             const int status = editStatus_.load(std::memory_order_relaxed);
             out = status == 0 ? "Ready" : status > 0 ? "Applied" : "Edit rejected";
+            return true;
+        }
+        if (index == CurrentDmx) {
+            constexpr const char* models[]{"Dimmer", "RGB", "RGBW", "Custom"};
+            uint16_t patch[3]{};
+            char text[48]{};
+            if (schema_session_fixture_patch(graph_, getInt(Fixture), patch))
+                std::snprintf(text, sizeof(text), "%s / %u px / %03u", models[patch[1]],
+                              unsigned(patch[2]), unsigned(patch[0]));
+            out = text;
+            return true;
+        }
+        if (index == ArtTargetReadout) {
+            const auto ip = artTarget_.load(std::memory_order_relaxed);
+            char text[16]{};
+            std::snprintf(text, sizeof(text), "%u.%u.%u.%u",
+                          ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+            out = ip ? text : "No Art-Net target";
+            return true;
+        }
+        if (index == PatchStatus) {
+            switch (patchStatus_.load(std::memory_order_relaxed)) {
+                case 1: out = "Patch applied"; break;
+                case 2: out = "IP applied"; break;
+                case 3: out = "Using SD IP"; break;
+                case -2: out = "DMX channels overlap"; break;
+                case -3: out = "DMX range exceeds 512"; break;
+                case -4: out = "Use Studio for custom"; break;
+                case -5: out = "Enter valid IPv4"; break;
+                case -1: out = "Patch rejected"; break;
+                default: out = "Ready"; break;
+            }
             return true;
         }
         if (index == TargetDmx) {
@@ -442,14 +494,14 @@ public:
         const int row = index >= GridTypeFirst && index <= GridTypeLast ? index - GridTypeFirst :
                         index >= GridPathFirst && index < GridRowAvailable ? index - GridPathFirst : -1;
         if (index == Fixture || (index >= Block && index <= Type) ||
-            index == Previous || index == Next || index == CurrentDmx ||
+            index == Previous || index == Next ||
             (index >= StackFirst && index <= StackLast) || cell >= 0 || index == GridTitle || row >= 0) {
             uint8_t label[96]{};
             const unsigned kind = row >= 0 ? (index >= GridPathFirst ? 22 : 18) :
                 index == GridTitle ? 17 : cell >= 0 ? 32 + static_cast<unsigned>(cell) :
                 index >= StackFirst ? 6 + static_cast<unsigned>(index - StackFirst) :
                 index == Previous ? 4 : index == Next ? 5 :
-                (index == Fixture || index == CurrentDmx) ? 3 : static_cast<unsigned>(index - Block);
+                index == Fixture ? 3 : static_cast<unsigned>(index - Block);
             const size_t candidate = row >= 0 ? gridCandidate(gridCatalogPage_.load(std::memory_order_relaxed), row)
                                             : blockCandidate();
             if (schema_session_editor_label(graph_, kind, getInt(Fixture), getInt(Block),
@@ -536,7 +588,9 @@ private:
            GridTitleFirst, GridCardValueFirst = GridTitleFirst + 32,
            GridFieldCursor = GridCardValueFirst + 27,
            GridEnumCount, GridEnumScrub, GridEnumCursor, GridEnumTitleFirst, GridEnumVisible = GridEnumTitleFirst + 32,
-           GridSocketFirst, MacroFirst = GridSocketFirst + 9 };
+           GridSocketFirst, MacroFirst = GridSocketFirst + 9,
+           PatchModel = MacroFirst + 8, PatchPixels, ArtOctetFirst, ArtTargetReadout = ArtOctetFirst + 4,
+           ApplyArtTarget, PatchStatus, ResetArtTarget };
     static constexpr int GridCells = 9, GridSpanSlots = 18, PickerRows = 5, CardValueRows = 3;
     static constexpr int MacroCount = 8;
     static constexpr int FieldCursorSteps = 208;
@@ -571,7 +625,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 124;
+        info.version = 125;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -962,10 +1016,68 @@ private:
         notifyHostParameterChanged(GridEntryText);
     }
 
+    void refreshFixturePatch()
+    {
+        const int fixture = getInt(Fixture);
+        uint16_t patch[3]{};
+        if (schema_session_fixture_patch(graph_, fixture, patch)) {
+            publishPanel(Hundreds, static_cast<float>(patch[0] / 100));
+            publishPanel(Tens, static_cast<float>((patch[0] / 10) % 10));
+            publishPanel(Ones, static_cast<float>(patch[0] % 10));
+            publishPanel(PatchModel, static_cast<float>(patch[1]));
+            publishPanel(PatchPixels, static_cast<float>(patch[2]));
+            patchFixture_ = fixture;
+        }
+        notifyHostParameterChanged(CurrentDmx);
+    }
+
+    void refreshArtTarget()
+    {
+        const auto saved = schema_session_artnet_target(graph_);
+        const auto ip = saved ? saved : fileArtTarget_;
+        artTarget_.store(ip, std::memory_order_relaxed);
+        for (int octet = 0; octet < 4; ++octet)
+            publishPanel(ArtOctetFirst + octet, static_cast<float>((ip >> (24 - octet * 8)) & 255));
+        notifyHostParameterChanged(ArtTargetReadout);
+    }
+
+    void runPatchEdit(int control)
+    {
+        int status = -1;
+        if (control == ApplyDmx) {
+            const int fixture = getInt(Fixture);
+            if (fixture == patchFixture_) {
+                status = schema_session_set_fixture_patch(graph_, fixture, static_cast<uint16_t>(dmxAddress()),
+                    static_cast<uint16_t>(getInt(PatchModel)), getInt(PatchPixels));
+                if (status == 1)
+                    refreshFixturePatch();
+            }
+        } else {
+            uint32_t ip = 0;
+            for (int octet = 0; octet < 4; ++octet)
+                ip = (ip << 8) | static_cast<uint32_t>(getInt(ArtOctetFirst + octet));
+            const bool reset = control == ResetArtTarget;
+            if ((reset || ip != 0) && schema_session_set_artnet_target(graph_, reset ? 0 : ip)) {
+                status = reset ? 3 : 2;
+                refreshArtTarget();
+            } else {
+                status = -5;
+            }
+        }
+        patchStatus_.store(status, std::memory_order_relaxed);
+        notifyHostParameterChanged(PatchStatus);
+        publishPanel(control, 0);
+        requestDisplayUpdate();
+    }
+
     void runEdit(int request)
     {
         const int control = request / 8;
         const int choice = request % 8;
+        if (control == ApplyDmx || control == ApplyArtTarget || control == ResetArtTarget) {
+            runPatchEdit(control);
+            return;
+        }
         if (control >= GridNextField && control <= GridDeleteCancel) {
             runGridAction(control);
             return;
@@ -1011,7 +1123,7 @@ private:
             return;
         }
         const int action = control == Insert ? choice : control == Reorder ? choice + 3 :
-            control == Remove ? 3 : control == ApplyDmx ? 6 : control == StackWrap ? 7 :
+            control == Remove ? 3 : control == StackWrap ? 7 :
             control == Commit ? getInt(Edit) : 0;
         const bool legacy = control == Commit;
         const auto selection = schema_session_edit(graph_, getInt(Fixture), getInt(Block), getInt(Field),
@@ -1026,7 +1138,8 @@ private:
         notifyHostParameterChanged(control);
         notifyHostParameterChanged(Block);
         notifyHostParameterChanged(Status);
-        notifyHostParameterChanged(CurrentDmx);
+        if (action == 6 && selection >= 0)
+            refreshFixturePatch();
         refreshBlockLabels();
         mpc::log("Schema Session native edit %d: %s", action, selection >= 0 ? "applied" : "rejected");
     }
@@ -1094,13 +1207,17 @@ private:
         sockaddr_in target{};
         target.sin_family = AF_INET;
         target.sin_port = htons(6454);
-        unsigned universe = 0;
-        bool targetReady = false;
+        unsigned universe = usbUniverse;
         const auto path = mpc::contentPath("target.txt");
         if (auto* config = std::fopen(path.c_str(), "r")) {
             char ip[64]{};
-            targetReady = std::fscanf(config, "%63s %u", ip, &universe) == 2
-                && universe <= 32767 && inet_pton(AF_INET, ip, &target.sin_addr) == 1;
+            unsigned configuredUniverse = 0;
+            in_addr configuredAddress{};
+            if (std::fscanf(config, "%63s %u", ip, &configuredUniverse) == 2 && configuredUniverse <= 32767) {
+                universe = configuredUniverse;
+                if (inet_pton(AF_INET, ip, &configuredAddress) == 1)
+                    fileArtTarget_ = ntohl(configuredAddress.s_addr);
+            }
             std::fclose(config);
         }
         sockaddr_in usb = target;
@@ -1233,8 +1350,14 @@ private:
                 publishPanel(GridFieldCursor, static_cast<float>(std::lround(FieldCursorSteps * get(GridFieldProgress))));
                 tickTimeline(enumPlayhead_, enumDrag_, enumGoal_, GridEnumScrub, GridEnumCursor, ms);
             }
+            if (role == 0 && refreshPatch_.exchange(false, std::memory_order_acq_rel))
+                refreshFixturePatch();
+            if (role == 0 && refreshTarget_.exchange(false, std::memory_order_acq_rel))
+                refreshArtTarget();
+            const auto targetIp = artTarget_.load(std::memory_order_relaxed);
+            target.sin_addr.s_addr = htonl(targetIp);
             const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
-                              lock >= 0 && udp >= 0 && (useUsb || targetReady);
+                              lock >= 0 && udp >= 0 && (useUsb || targetIp != 0);
             if (emit && !locked)
                 locked = flock(lock, LOCK_EX | LOCK_NB) == 0;
             if (!emit && locked) {
@@ -1266,8 +1389,10 @@ private:
             } else if (requestedWeb || (locked && source == 3)) {
                 schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr);
             }
-            if (requestedWeb && schema_session_take_web_change(graph_))
+            if (requestedWeb && schema_session_take_web_change(graph_)) {
                 refreshStack_.store(true, std::memory_order_release);
+                refreshPatch_.store(true, std::memory_order_release);
+            }
             if (locked) {
                 if (source != 3) {
                     const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
@@ -1293,7 +1418,9 @@ private:
         schema_session_stop_web(graph_);
     }
     GraphHandle* graph_ = nullptr;
-    std::atomic<uint32_t> studioIp_{0};
+    std::atomic<uint32_t> studioIp_{0}, artTarget_{0};
+    uint32_t fileArtTarget_ = 0;
+    int patchFixture_ = -1;
     std::atomic<size_t> gridCatalogPage_{0}, gridCatalogPages_{1};
     int pickerBlock_ = 0, pickerFixture_ = 0, pickerInput_ = 0;
     int fieldBlock_ = -1, fieldFixture_ = -1;
@@ -1307,7 +1434,8 @@ private:
     std::atomic<int> processLevel_{0};
     std::atomic<bool> playing_{false}, stopped_{false};
     std::atomic<int> editRequest_{-1};
-    std::atomic<int> editStatus_{0};
+    std::atomic<int> editStatus_{0}, patchStatus_{0};
+    std::atomic<bool> refreshPatch_{true}, refreshTarget_{true};
     std::atomic<bool> refreshStack_{true}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
     std::atomic<int> enumDrag_{-1};

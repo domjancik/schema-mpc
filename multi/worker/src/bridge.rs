@@ -1,4 +1,4 @@
-use crate::{ClockInput, Result, Session, CHANNELS, MACRO_NAMES, METERS};
+use crate::{ClockInput, Result, Session, CHANNELS, DEFAULT_ARTNET_TARGET, MACRO_NAMES, METERS};
 use schema_rs::model::Project;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,9 +68,11 @@ impl Shared {
         }
     }
 
-    fn restore(&self, bytes: &[u8]) -> Result<()> {
+    fn restore(&self, bytes: &[u8], legacy: bool) -> Result<()> {
         let mut replacement = Session::new()?;
-        let project = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
+        let mut project: Project = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
+        // Older builds routed solely through Content/target.txt.
+        if legacy { project.output.target = DEFAULT_ARTNET_TARGET.into(); }
         replacement.restore(project)?;
         let mut current = self.session.lock().unwrap();
         replacement.revision = current.revision().checked_add(1).ok_or("Revision limit was reached")?;
@@ -118,13 +120,22 @@ pub unsafe extern "C" fn schema_session_write_state(
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_read_state(
-    handle: *const Handle, source: *const u8, length: usize,
+    handle: *const Handle, source: *const u8, length: usize, legacy: bool,
 ) -> bool {
     let Some(handle) = handle.as_ref() else { return false };
     !source.is_null() && length <= MAX_STATE
-        && handle.shared.restore(std::slice::from_raw_parts(source, length)).is_ok()
+        && handle.shared.restore(std::slice::from_raw_parts(source, length), legacy).is_ok()
 }
 
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_artnet_target(handle: *const Handle) -> u32 {
+    handle.as_ref().map_or(0, |handle| handle.shared.with_session(|session| session.artnet_target()))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_set_artnet_target(handle: *const Handle, address: u32) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| session.set_artnet_target(address).is_ok()))
+}
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_pulse(
     handle: *const Handle, peak: *const f32, rms: *const f32,
@@ -149,4 +160,30 @@ pub unsafe extern "C" fn schema_session_pulse(
         *destination = frame;
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::Ipv4Addr;
+
+    #[test]
+    fn explicit_ip_survives_current_state_and_legacy_state_keeps_the_sd_default() {
+        let shared = Shared::new().unwrap();
+        let address = u32::from(Ipv4Addr::new(192, 168, 1, 106));
+        shared.with_session(|session| {
+            assert_eq!(session.artnet_target(), 0);
+            session.set_artnet_target(address).unwrap();
+            assert!(session.set_artnet_target(u32::from(Ipv4Addr::BROADCAST)).is_err());
+            assert!(session.set_artnet_target(u32::from(Ipv4Addr::new(224, 0, 0, 1))).is_err());
+            assert_eq!(session.artnet_target(), address);
+        });
+        let encoded = serde_json::to_vec(&shared.state().1).unwrap();
+        shared.restore(&encoded, true).unwrap();
+        assert_eq!(shared.with_session(|session| session.artnet_target()), 0);
+        shared.restore(&encoded, false).unwrap();
+        assert_eq!(shared.with_session(|session| session.artnet_target()), address);
+        shared.with_session(|session| session.set_artnet_target(0)).unwrap();
+        assert_eq!(shared.with_session(|session| session.artnet_target()), 0);
+    }
 }

@@ -1,5 +1,5 @@
 use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, CLOCK, GAIN, HOST_LFO, MACRO, MACRO_NAMES};
-use schema_rs::{engine::Command, model::{Bank, Node}, scenic};
+use schema_rs::{engine::Command, model::{Bank, FixtureModel, Node}, scenic};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -271,11 +271,29 @@ impl Session {
         })
     }
 
-    fn apply_native(&mut self, command: Command) -> Result<()> {
+    pub(crate) fn apply_native(&mut self, command: Command) -> Result<()> {
         let next = self.revision().checked_add(1).ok_or("Revision limit")?;
         self.engine.apply(command)?;
         self.revision = next;
         Ok(())
+    }
+
+    fn set_fixture_patch(&mut self, index: usize, address: u16, model: u16, pixels: usize) -> Result<()> {
+        let mut fixture = self.document().fixtures.get(index).ok_or("Choose a fixture")?.clone();
+        if model < 3 {
+            fixture.model = [FixtureModel::Dimmer, FixtureModel::Rgb, FixtureModel::Rgbw][model as usize];
+            fixture.dmx_model = None;
+        } else if model != 3 || fixture.dmx_model.is_none() {
+            return Err("Choose a custom model in Studio".into());
+        }
+        if !(1..=512).contains(&pixels) { return Err("Invalid pixel count".into()); }
+        fixture.address = address;
+        fixture.pixel_positions.truncate(pixels);
+        while fixture.pixel_positions.len() < pixels {
+            let [x, y, z] = fixture.pixel_positions.last().copied().unwrap_or([0.; 3]);
+            fixture.pixel_positions.push([x + 1., y, z]);
+        }
+        self.apply_native(Command::SetFixture { fixture })
     }
 
     fn move_branch(&mut self, fixture: usize, source: u64, target: usize, revision: u64) -> Result<usize> {
@@ -546,6 +564,35 @@ pub unsafe extern "C" fn schema_session_editor_label(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_fixture_patch(
+    handle: *const Handle, index: usize, patch: *mut [u16; 3],
+) -> bool {
+    let (Some(handle), Some(patch)) = (handle.as_ref(), patch.as_mut()) else { return false };
+    handle.shared.with_session(|session| {
+        let Some(fixture) = session.document().fixtures.get(index) else { return false };
+        let model = if fixture.dmx_model.is_some() { 3 } else {
+            match fixture.model { FixtureModel::Dimmer => 0, FixtureModel::Rgb => 1, FixtureModel::Rgbw => 2 }
+        };
+        *patch = [fixture.address, model, fixture.pixel_positions.len() as u16];
+        true
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_set_fixture_patch(
+    handle: *const Handle, index: usize, address: u16, model: u16, pixels: usize,
+) -> i32 {
+    let Some(handle) = handle.as_ref() else { return -1 };
+    match handle.shared.with_session(|session| session.set_fixture_patch(index, address, model, pixels)) {
+        Ok(()) => 1,
+        Err(reason) if reason.starts_with("Channel collision") => -2,
+        Err(reason) if reason.starts_with("Invalid channel range") => -3,
+        Err(reason) if reason.starts_with("Choose a custom model") => -4,
+        Err(_) => -1,
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn schema_session_catalog_size() -> usize {
     scenic::catalog().len() + MPC_TYPES.len()
 }
@@ -755,6 +802,29 @@ pub extern "C" fn schema_session_candidate(category: u32, position: f32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixture_patch_edits_are_atomic_and_preserve_existing_pixels() {
+        let mut session = Session::new().unwrap();
+        let original = session.document().clone();
+        let failure = session.set_fixture_patch(0, 1, 1, 2).unwrap_err();
+        assert!(failure.starts_with("Channel collision"));
+        assert_eq!(session.revision(), 0);
+        assert_eq!(session.document().fixtures[0].model, original.fixtures[0].model);
+
+        let start = original.fixtures[0].pixel_positions[0];
+        session.set_fixture_patch(0, 10, 1, 2).unwrap();
+        let fixture = &session.document().fixtures[0];
+        assert_eq!(fixture.address, 10);
+        assert_eq!(fixture.model, FixtureModel::Rgb);
+        assert_eq!(fixture.pixel_positions, vec![start, [start[0] + 1., start[1], start[2]]]);
+
+        let failure = session.set_fixture_patch(0, 508, 1, 2).unwrap_err();
+        assert!(failure.starts_with("Invalid channel range"));
+        assert!(session.set_fixture_patch(0, 10, 3, 2).is_err());
+        assert_eq!(session.revision(), 1);
+        assert_eq!(session.document().fixtures[0].address, 10);
+    }
 
     #[test]
     fn exchange_keeps_block_identity_inputs_and_compatible_properties() {

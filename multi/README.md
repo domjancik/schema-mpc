@@ -8,7 +8,7 @@ Schema Session is an experimental stereo VST2 insert for MPC firmware 3.10.1.12.
 2. Add another instance set to **Master** on a track that receives live host callbacks. Select **Graph** to run the fixture patch and stack. The default graph maps Tap 1 to DMX 1 and Tap 2 to DMX 2. Local insert audio is slot 0. To use any of the eight taps in a graph, set the audio block's **Slot** to that tap number.
 3. Select the route and arm **Output**. **Max** combines all eight tap slots. The direct **Tap 1** and **Tap 2** modes route a single input. **Graph** sends a complete universe frame and requires the included relay build for USB-DMX. The relay's established SSH setup is separate from the Studio connection.
 
-The package targets Art-Net receiver `192.168.1.106` on port-address `31001`. To use a different receiver, edit the IPv4 address in the SD package's `Content/target.txt` before loading the insert. Keep port-address `31001` for this pilot's shared patch. For USB-DMX with a supported FT232R adapter, run `sh install-usb-dmx.sh install` on the MPC with the supplied relay and service unit in the same directory. After each full reboot, the established setup runs `sh install-usb-dmx.sh start` to restore the runtime service.
+The SD package defaults to Art-Net receiver `192.168.1.106` on port-address `31001`, UDP port 6454. Change the destination from **Patch** on the Master. Existing projects use the SD package's `Content/target.txt` until you apply a project IP. For USB-DMX with a supported FT232R adapter, run `sh install-usb-dmx.sh install` on the MPC with the supplied relay and service unit in the same directory. After each full reboot, the established setup runs `sh install-usb-dmx.sh start` to restore the runtime service.
 
 One active Master holds the meter receiver and output ownership. Taps publish short-lived levels on the MPC. A duplicate Tap role stays at zero until only one source remains. Both **Studio** and **Output** reopen disarmed.
 
@@ -20,9 +20,11 @@ Turn on Studio in the Master, then open the URL shown under **Studio address** f
 
 - **Blocks** shows the selected block and its neighbors. Use **Prev** and **Next** to step through the stack, or turn **Block** to jump. Choose a **Category** and **Block type**, then use **Add** to append an input or start an empty stack, or **Wrap** to put a block around the selection. **Up** and **Down** move a block among its siblings. **Delete** removes a block and follows the engine's rules for retaining its inputs.
 - **Props** shows the selected block's current property and value. Choose a **Range** and use **New value** to set a numeric or boolean property. For boolean properties, use 0 or 1.
-- **Patch** shows the current and proposed addresses for the selected dimmer. Set the three digits and tap **Set**. Use addresses 001–512 and give each dimmer a distinct address.
+- **Patch** shows the active model, pixel count, and DMX start address for the selected fixture. Choose **Dimmer**, **RGB**, or **RGBW**, set **Pixels** and the three address digits, then tap **Set patch**. Each pixel occupies one, three, or four consecutive channels, respectively. Schéma rejects overlaps and footprints that exceed channel 512.
+- On the same page, set the four **IP** numbers in order and tap **Apply IP**. The **Art-Net IP** readout shows the destination in use. **Use SD IP** returns the project to the package default. These controls apply to the Art-Net route.
+- For a custom fixture model, use Studio’s **Output** model editor to define and assign the DMX slots, then apply the Studio draft. Each pixel repeats the custom model’s full channel footprint. The MPC can show **Custom** and change that fixture’s address and pixel count.
 
-Save the MPC project to retain native edits. The native pages cover the first stack layer for one or two dimmers on universe 31001. Use Studio for additional layers, driver graphs, and property types such as colors and curves.
+Save the MPC project to retain the patch and Art-Net IP. The native pages cover the first stack layer for one or two fixtures on universe 31001. Use Studio for additional layers, driver graphs, and property types such as colors and curves.
 
 ## Script project saves and loads
 

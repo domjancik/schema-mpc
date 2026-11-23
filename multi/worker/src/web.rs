@@ -128,6 +128,7 @@ fn allows_studio_command(command: &Command) -> bool {
         Command::Batch { commands } => (1..=2).contains(&commands.len())
             && commands.iter().all(|edit| matches!(edit, Command::ReplaceLayer { .. })),
         Command::SetFixture { .. } | Command::SetProperty { .. } | Command::WrapNode { .. }
+        | Command::UpsertDmxModel { .. } | Command::RemoveDmxModel { .. }
         | Command::DeleteNode { .. } | Command::MoveNode { .. } | Command::AddInput { .. }
         | Command::Undo | Command::Redo | Command::SetDriver { .. }
         | Command::SetNodeBypassed { .. } | Command::SetLayerEnabled { .. }
@@ -188,7 +189,7 @@ async fn apply(
     }
     let mut session = Session::new().map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Could not create the graph engine"))?;
     session.restore(draft.project.clone())
-        .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "Invalid graph or dimmer patch"))?;
+        .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "Invalid graph or fixture patch"))?;
     let (reply, result) = oneshot::channel();
     web.shared.enqueue(Prepared { expected: request.active, session, reply })
         .map_err(|_| (StatusCode::CONFLICT, "The Master has another edit pending"))?;

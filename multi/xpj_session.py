@@ -71,7 +71,7 @@ class MasterState:
                 role = plain
             offset += 8
         size, = struct.unpack_from("<I", state, offset)
-        if offset + 4 + size != len(state) or state[offset + 4:offset + 5] != b"\x02" or role is None:
+        if offset + 4 + size != len(state) or state[offset + 4:offset + 5] not in (b"\x02", b"\x03") or role is None:
             raise ValueError("Unrecognized Schéma extra state")
         return cls(record, fx, FX_HEADER_SIZE + offset, parameters) if role == 0 else None
 
@@ -80,7 +80,8 @@ class MasterState:
 
     def replace(self, graph, block=None):
         graph = {**graph, "output": {**graph["output"], "enabled": False}}
-        payload = b"\x02" + json.dumps(graph, separators=(",", ":"), allow_nan=False).encode()
+        version = self.fx[self.payload_at + 4:self.payload_at + 5]
+        payload = version + json.dumps(graph, separators=(",", ":"), allow_nan=False).encode()
         if len(payload) > 256 * 1024:
             raise ValueError("Schéma graph exceeds the Master state limit")
         fx = bytearray(self.fx[:self.payload_at])

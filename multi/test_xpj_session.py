@@ -14,10 +14,14 @@ class XpjTests(unittest.TestCase):
         self.assertEqual(decode_state(encode_state(sample)), sample)
 
     def test_project_copy_preserves_other_state_and_assets(self):
-        def record(role):
+        def record(role, version=2):
             settings = b"\x04role" + struct.pack("<ff", role, role / 8)
             settings += b"\x05block" + struct.pack("<ff", 0, 0)
-            extra = b'\x02{"output":{"enabled":false}}' if role == 0 else b"\x02"
+            extra = bytes([version])
+            if role == 0:
+                extra += b'{"output":{"enabled":false}}'
+            if version == 3 and role == 0:
+                extra = extra[:-2] + b',"target":"192.168.1.106:6454"}}'
             chunk = b"MPCP" + struct.pack("<II", 2, 2) + settings + struct.pack("<I", len(extra)) + extra
             fx = bytearray(160)
             fx[:4], fx[8:12], fx[16:20] = b"CcnK", b"FBCh", b"ScSs"
@@ -42,3 +46,15 @@ class XpjTests(unittest.TestCase):
             self.assertEqual(read_project(source)[1].graph(), {"output": {"enabled": False}})
             with self.assertRaises(FileExistsError):
                 write_copy(source, output, project)
+
+            with gzip.open(source, "wb") as target:
+                target.write(HEADER + json.dumps({"master": record(0, 3), "tap": tap}).encode())
+            project, master = read_project(source)
+            graph = master.graph()
+            graph["content"] = {}
+            master.replace(graph)
+            current = Path(temp) / "current.xpj"
+            write_copy(source, current, project)
+            _, state = read_project(current)
+            self.assertEqual(state.fx[state.payload_at + 4], 3)
+            self.assertEqual(state.graph()["output"]["target"], "192.168.1.106:6454")

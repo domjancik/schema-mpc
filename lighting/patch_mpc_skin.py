@@ -50,14 +50,17 @@ if session_probe:
         "Route": ("Art-Net", "USB-DMX"),
         "Source": ("Max", "Tap 1", "Tap 2", "Graph"),
         "Studio": ("Off", "On"),
-        "Fixture": ("Dimmer A", "Dimmer B"),
+        "Fixture": ("Fixture A", "Fixture B"),
         "Insert": ("Idle", "Add", "Wrap"),
         "Reorder": ("Idle", "Up", "Down"),
         "Browse": ("Idle", "Prev", "Next"),
         "Remove": ("Idle", "Delete"),
         "Range": ("1", "10", "100", "1000"),
         "Set property": ("Idle", "Set"),
-        "Set DMX": ("Idle", "Set"),
+        "Set patch": ("Idle", "Set"),
+        "Model": ("Dimmer", "RGB", "RGBW", "Custom"),
+        "Apply IP": ("Idle", "Apply"),
+        "Use SD IP": ("Idle", "Reset"),
     }
     readout = "Pair PIN"
     readout_index = 5
@@ -68,7 +71,9 @@ if session_probe:
         "Previous block": (15, 244),
         "Next block": (16, 244),
         "Last edit": (21, 244),
-        "Current address": (25, 244),
+        "Current patch": (25, 244),
+        "Art-Net IP": (318, 244),
+        "Patch status": (320, 244),
         "New address": (30, 244),
     })
     tui["pageData"]["replacementStrings"].append(

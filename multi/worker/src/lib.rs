@@ -5,7 +5,7 @@ use schema_rs::{
     plugins::Registry,
     scenic,
 };
-use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, OnceLock}};
+use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddrV4}, sync::{Arc, OnceLock}};
 
 mod bridge;
 mod editor;
@@ -15,6 +15,8 @@ type Result<T> = std::result::Result<T, String>;
 const UNIVERSE: u16 = 31001;
 const CHANNELS: usize = 512;
 const METERS: usize = 9;
+const DEFAULT_ARTNET_TARGET: &str = "127.0.0.1:0";
+const ARTNET_PORT: u16 = 6454;
 const MACRO_NAMES: [&str; 8] = [
     "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7", "Macro 8",
 ];
@@ -56,6 +58,7 @@ impl Session {
         project.name = "Schéma Master".into();
         project.output.enabled = false;
         project.output.universe = UNIVERSE;
+        project.output.target = DEFAULT_ARTNET_TARGET.into();
         project.fixtures.truncate(2);
         project.content = BTreeMap::new();
         project.director = vec![None];
@@ -93,20 +96,33 @@ impl Session {
     }
 
     fn restore(&mut self, mut project: Project) -> Result<()> {
-        let mut addresses = BTreeSet::new();
         if project.fixtures.is_empty() || project.fixtures.len() > 2
-            || project.fixtures.iter().any(|fixture| {
-                fixture.universe != UNIVERSE || fixture.model != FixtureModel::Dimmer
-                    || fixture.dmx_model.is_some() || !(1..=512).contains(&fixture.address)
-                    || !addresses.insert(fixture.address)
-            })
+            || project.fixtures.iter().any(|fixture| fixture.universe != UNIVERSE)
         {
-            return Err("Use one or two dimmers with distinct addresses in universe 31001".into());
+            return Err("Use one or two fixtures in universe 31001".into());
         }
         project.output.enabled = false;
         self.engine = mpc_engine(project)?;
         self.macros = None;
         Ok(())
+    }
+
+    fn artnet_target(&self) -> u32 {
+        self.document().output.target.parse::<SocketAddrV4>().ok()
+            .filter(|target| target.port() == ARTNET_PORT)
+            .map_or(0, |target| u32::from(*target.ip()))
+    }
+
+    fn set_artnet_target(&mut self, address: u32) -> Result<()> {
+        let target = if address == 0 {
+            DEFAULT_ARTNET_TARGET.to_owned()
+        } else {
+            SocketAddrV4::new(Ipv4Addr::from(address), ARTNET_PORT).to_string()
+        };
+        let mut config = self.document().output.clone();
+        if config.target == target { return Ok(()); }
+        config.target = target;
+        self.apply_native(Command::SetOutput { config })
     }
 
     #[cfg(test)]
@@ -173,6 +189,21 @@ mod tests {
         let mut result = [0.0; METERS];
         result[..3].copy_from_slice(&first);
         result
+    }
+
+    #[test]
+    fn rgb_pixels_render_their_full_footprint_and_reject_overlap() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        project.fixtures[1].address = 7;
+        project.fixtures[0].model = FixtureModel::Rgb;
+        project.fixtures[0].pixel_positions.resize(2, [0.; 3]);
+        session.replace(0, project.clone()).unwrap();
+        let output = session.tick(meters([0., 0.5, 0.25]), [0.; METERS], 0.03).unwrap();
+        assert_eq!(&output[..7], &[128, 128, 128, 128, 128, 128, 64]);
+        project.fixtures[1].address = 6;
+        assert!(session.replace(1, project).is_err());
+        assert_eq!(session.document().fixtures[1].address, 7);
     }
 
     #[test]

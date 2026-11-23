@@ -58,13 +58,21 @@
       "name": "Patch",
       "controls": [
         {"param": "Fixture", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Current address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "New address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Current patch", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Model", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Pixels", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Hundreds", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Tens", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Ones", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Set DMX", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Set patch", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "IP 1", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "IP 2", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "IP 3", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "IP 4", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Art-Net IP", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Apply IP", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Patch status", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Use SD IP", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
     },
     {
