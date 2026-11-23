@@ -76,7 +76,7 @@ if session_probe:
         for index in range(46, 52)
     )
     tui["pageData"]["replacementStrings"].append(
-        {"key": "Parameter 63", "value": ["Closed", "Add input", "Insert below"]}
+        {"key": "Parameter 63", "value": ["Closed", "Add input", "Insert below", "Delete block", "Exchange block"]},
     )
 
 
@@ -93,7 +93,12 @@ def captioned_image(original, name, label, active):
 GRID_COLUMNS = 3
 PROPERTY_RULER_WIDTH = 417
 PROPERTY_RULER_HEIGHT = 44
-PROPERTY_RULER_MARGIN = 9
+PROPERTY_RULER_MARGIN = 4
+
+
+def property_cuts(count):
+    usable_width = PROPERTY_RULER_WIDTH - 2 * PROPERTY_RULER_MARGIN
+    return [PROPERTY_RULER_MARGIN + round(usable_width * i / count) for i in range(count + 1)]
 CARD_WIDTH = 214
 CARD_PITCH = 224
 CARD_HEIGHT = 142
@@ -147,7 +152,6 @@ def stack_controls_art():
 
     ruler_width, ruler_height = PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT
     margin = PROPERTY_RULER_MARGIN
-    tick_font = ImageFont.truetype(str(fonts), 12)
     border_colors = ("#679a87", "#9f85b2")
     lane_colors = ("#243930", "#312c38")
     ticks = Image.new("RGBA", (ruler_width, ruler_height * 33))
@@ -156,20 +160,15 @@ def stack_controls_art():
         y = count * ruler_height
         draw.rounded_rectangle((0, y + 4, ruler_width - 1, y + 41), radius=5,
                                fill="#121b17", outline="#35463d")
-        positions = [
-            margin + round((ruler_width - 1 - 2 * margin) * stop / max(1, count - 1))
-            for stop in range(count)
-        ]
-        cuts = [2, *((a + b) // 2 for a, b in zip(positions, positions[1:])), ruler_width - 3]
-        for stop, x in enumerate(positions):
-            left, right = cuts[stop], cuts[stop + 1]
-            color = border_colors[stop % 2]
-            draw.rectangle((left, y + 11, right, y + 37), fill=lane_colors[stop % 2])
-            draw.line((left, y + 11, right, y + 11), fill=color, width=2)
-            draw.line((left, y + 37, right, y + 37), fill=color, width=2)
-            draw.line((x, y + 25, x, y + 36), fill=color, width=2)
-            if count <= 16 or stop % 4 == 0 or stop == count - 1:
-                draw.text((x, y + 14), str(stop + 1), font=tick_font, anchor="mt", fill="#e1eae3")
+        cuts = property_cuts(count)
+        for zone, (left, right) in enumerate(zip(cuts, cuts[1:])):
+            color = border_colors[zone % 2]
+            draw.rectangle((left, y + 11, right - 1, y + 34), fill=lane_colors[zone % 2])
+            draw.line((left, y + 11, right - 1, y + 11), fill=color, width=2)
+            draw.line((left, y + 34, right - 1, y + 34), fill=color, width=2)
+            draw.line((left, y + 10, left, y + 40), fill=color, width=2)
+        draw.line((cuts[-1] - 1, y + 10, cuts[-1] - 1, y + 40),
+                  fill=border_colors[(count - 1) % 2], width=2)
     ticks.save(folder / "schema-field-ticks.png")
     cursor = Image.new("RGBA", (ruler_width, ruler_height * 65))
     draw = ImageDraw.Draw(cursor)
@@ -177,7 +176,7 @@ def stack_controls_art():
         x = margin + round((ruler_width - 1 - 2 * margin) * position / 64)
         y = position * ruler_height
         draw.polygon(((x - 5, y + 2), (x + 5, y + 2), (x, y + 8)), fill="#72dec2")
-        draw.line((x, y + 8, x, y + 41), fill="#72dec2", width=2)
+        draw.line((x - 5, y + 37, x + 5, y + 37), fill="#72dec2", width=2)
     cursor.save(folder / "schema-field-position.png")
 
 
@@ -251,7 +250,7 @@ def stack_tab(tab):
     controls = tab["componentDefinition"]["componentsData"]
     master_bounds = controls[0]["bounds"]
     controls.clear()
-    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 586"]
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 600"]
     grid_art()
     stack_controls_art()
 
@@ -267,13 +266,18 @@ def stack_tab(tab):
                            "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds}}
 
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
-            image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False):
+            image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False,
+            overlay=None, label_source=None, activate_on_focus=False, centered=False):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
             "font": {"version": 1, "name": "Titillium Web", "style": "Regular", "height": size},
-            "colour": colour, "justification": "left verticallyCentred", "case": "Original",
+            "colour": colour,
+            "justification": "horizontallyCentred verticallyCentred" if centered else "left verticallyCentred",
+            "case": "Original",
         }, "type": "Text" if fixed is not None else "Value", "handleName": "Data"}
+        if label_source is not None:
+            text["handleName"] = "PropertyLabel"
         if fixed is not None:
             text["text"] = fixed
         label = {
@@ -287,7 +291,16 @@ def stack_tab(tab):
         background = "ff26332c" if action and not art and not image and not scrub else "00000000"
         fill = {"version": 1, "colour": background, "image": image or ""}
         actions = [{"version": 1, "onAction": "Mouse Down", "handler": action,
-                    "handleName": "Data", "additionalData": ""}] if action else []
+                    "handleName": "Data", "additionalData": ""}] if action and not activate_on_focus else []
+        if activate_on_focus:
+            actions.extend({"version": 1, "onAction": event, "handler": action,
+                            "handleName": "Data", "additionalData": ""}
+                           for event in ("Double Click", "Enter Pressed"))
+        if overlay:
+            overlay_name = overlay
+            for event in ("Double Click", "Enter Pressed"):
+                actions.append({"version": 1, "onAction": event, "handler": "Show Overlay",
+                                "handleName": "Data", "additionalData": overlay_name})
         children = [] if image or strip else [label]
         if art:
             children.insert(0, artwork("shell", f"0 0 {bounds[2]} {bounds[3]}",
@@ -320,7 +333,9 @@ def stack_tab(tab):
                 for color in ("backgroundColour", "outlineColour", "valueColour"):
                     drag["componentData"]["data"][color] = "00000000"
             else:
-                drag["bounds"]["bounds"] = "143 13 83 23"
+                drag["bounds"]["bounds"] = "9 13 83 23" if bounds[2] < 140 else "143 13 83 23"
+                if bounds[2] < 140:
+                    children.remove(label)
             children.append(drag)
         definitions.append({"key": key, "value": {
             "version": 2, "actions": actions,
@@ -337,7 +352,10 @@ def stack_tab(tab):
             mapping.append({"key": "Strip", "value": f"Parameter {handle}"})
         if detail is not None:
             mapping.append({"key": "Detail", "value": f"Parameter {detail}"})
-        geometry = {**master_bounds, "acceptsHWFocus": "No", "bounds": " ".join(map(str, bounds))}
+        if label_source is not None:
+            mapping.append({"key": "PropertyLabel", "value": f"Parameter {label_source}"})
+        geometry = {**master_bounds, "acceptsHWFocus": "Yes" if overlay or activate_on_focus else "No",
+                    "bounds": " ".join(map(str, bounds))}
         if visible:
             geometry["additionalInvalidatingHandles"] = [
                 *master_bounds["additionalInvalidatingHandles"],
@@ -382,6 +400,7 @@ def stack_tab(tab):
     pane = ((171, 1, 2),)
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
     add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
+    add("Host tempo", (1047, 16, 193, 50), 181, visible=pane, size=24.0)
     editable = (*pane, (83, 1, 2))
     normal = (*pane, (90, 0, 2))
     moving = (*pane, (90, 1, 2))
@@ -391,18 +410,49 @@ def stack_tab(tab):
     ruler = (814, 181, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT)
     add("Property timeline divisions", ruler, 133, visible=editable,
         strip=("schema-field-ticks.png", 133, 33))
+    for count in range(1, 33):
+        cuts = property_cuts(count)
+        for index, (left, right) in enumerate(zip(cuts, cuts[1:])):
+            width = right - left
+            controls.append({
+                "version": 2,
+                "componentData": {"version": 1, "name": f"Zone {count}.{index}", "type": "Label",
+                                  "data": {"version": 1, "type": "Value", "handleName": "Data",
+                                           "textStyle": {"version": 1,
+                                                         "font": {"version": 1, "name": "Titillium Web",
+                                                                  "style": "Regular", "height": min(21, width * 0.45)},
+                                                         "colour": "ffe1eae3",
+                                                         "justification": "horizontallyCentred verticallyCentred",
+                                                         "case": "Original"}}},
+                "handle remapping": {"version": 1, "map": [
+                    {"key": "Data", "value": f"Parameter {199 + index}"},
+                ]},
+                "bounds": {**master_bounds, "acceptsHWFocus": "No",
+                           "bounds": f"{ruler[0] + left + 2} {ruler[1] + 10} {width - 4} 26",
+                           "additionalInvalidatingHandles": [
+                               *master_bounds["additionalInvalidatingHandles"],
+                               *(f"IndexedEnabling/{step}/{steps}/Parameter {handle}"
+                                 for handle, step, steps in (*editable, (133, count, 33))),
+                           ]},
+            })
     add("Property timeline", ruler, 134, action="Q-Link", visible=editable,
         strip=("schema-field-position.png", 134, 65), scrub=True)
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
-    add("Property value", (1004, 229, 236, 50), 82, action="Q-Link", visible=editable, slider=True)
+    for kind in (1, 2, 4):
+        add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
+            visible=(*editable, (179, kind, 5)), activate_on_focus=True, label_source=82, size=26.0)
+    add("Other discrete property", (1004, 229, 136, 50), 82, action="Q-Link",
+        visible=(*editable, (179, 3, 5)), overlay="knob overlay", label_source=82, size=26.0)
+    add("Property slider", (1139, 229, 101, 50), 82, action="Q-Link", visible=editable, slider=True)
     add("Value caption", (796, 277, 205, 30), 82, "Q3   Edit value", visible=editable, size=24.0)
     add("Bypass", (796, 306, 197, 39), 60, "Bypass", visible=pane)
     add("Bypass value", (1004, 306, 236, 39), 60, action="Toggle Switch", visible=pane)
     add("Slot label", (796, 350, 132, 46), 84, "Q4   Slot", visible=pane)
     add("Slot next", (1100, 350, 140, 46), 86, "Next slot", "Toggle Switch", visible=pane)
     add("Slot value", (910, 350, 183, 46), 84, visible=pane, size=21.0)
-    add("Add input", (796, 408, 215, 54), 64, "Add input", "Toggle Switch", visible=pane)
-    add("Insert below", (1021, 408, 219, 54), 65, "Insert below", "Toggle Switch", visible=pane)
+    add("Add input", (796, 408, 139, 54), 64, "Add input", "Toggle Switch", visible=pane, size=24.0)
+    add("Insert below", (945, 408, 142, 54), 65, "Insert below", "Toggle Switch", visible=pane, size=24.0)
+    add("Exchange", (1097, 408, 143, 54), 177, "Exchange", "Toggle Switch", visible=pane, size=24.0)
     add("Mark branch", (796, 474, 215, 54), 87, "Move branch", "Toggle Switch", visible=normal)
     add("Delete block", (1021, 474, 219, 54), 91, "Delete block", "Toggle Switch", visible=normal)
     add("Paste branch", (796, 474, 215, 54), 88, "Paste as input", "Toggle Switch", visible=moving)
@@ -415,6 +465,27 @@ def stack_tab(tab):
     add("Confirm hint", (796, 172, 444, 50), 91, "Its inputs stay in the stack", visible=confirm)
     add("Confirm delete", (796, 270, 215, 58), 92, "Delete", "Toggle Switch", visible=confirm)
     add("Cancel delete", (1021, 270, 219, 58), 93, "Cancel", "Toggle Switch", visible=confirm)
+    for kind in (1, 2, 4):
+        entry = ((182, kind, 5),)
+        add(f"Entry title {kind}", (796, 18, 444, 65), 81, visible=entry, size=40.0)
+        if kind == 1:
+            add("Entry readout", (796, 87, 444, 57), 183, visible=entry, size=34.0)
+            for row, keys in enumerate(((7, 8, 9), (4, 5, 6), (1, 2, 3), (10, 0, 11))):
+                for col, key in enumerate(keys):
+                    label = {10: "+/−", 11: "."}.get(key, str(key))
+                    add(f"Entry key {key}", (796 + col * 151, 148 + row * 68, 141, 61), 184 + key,
+                        label, "Toggle Switch", visible=entry, size=32.0, centered=True)
+            add("Entry backspace", (796, 426, 141, 61), 196, "Erase", "Toggle Switch", visible=entry, centered=True)
+            add("Entry apply", (1098, 426, 142, 61), 197, "Do it", "Toggle Switch", visible=entry, centered=True)
+            add("Entry error", (796, 493, 444, 47), 94, "Value outside the allowed range",
+                visible=(*entry, (94, 1, 2)), size=23.0)
+        else:
+            options = ("Off", "On") if kind == 2 else ("Sawtooth", "Triangle", "Sine")
+            for key, label in enumerate(options):
+                add(f"Entry choice {kind} {key}", (796, 122 + key * 76, 444, 66), 184 + key,
+                    label, "Toggle Switch", visible=entry, size=32.0)
+        add(f"Entry cancel {kind}", (796, 542, 444, 57), 198, "Cancel", "Toggle Switch", visible=entry)
+
     available = ((172, 1, 2),)
     add("Picker title", (796, 15, 444, 59), 63, visible=available, size=42.0)
     for category in range(len(CATEGORIES)):
@@ -501,7 +572,7 @@ if session_probe:
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
             entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
-            entry["Q-Links"].update({"Q-Link 13": 7, "Q-Link 14": 81, "Q-Link 15": 82, "Q-Link 16": 84})
+            entry["Q-Links"].update({"Q-Link 13": 174, "Q-Link 14": 175, "Q-Link 15": 82, "Q-Link 16": 176})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

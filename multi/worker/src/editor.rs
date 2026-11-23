@@ -1,5 +1,5 @@
-use crate::{bridge::Handle, Result, Session};
-use schema_rs::{engine::{Command, Engine}, model::{Bank, Node}, scenic};
+use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, CLOCK, GAIN, HOST_LFO};
+use schema_rs::{engine::Command, model::{Bank, Node}, scenic};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -103,14 +103,19 @@ struct Property<'a> {
     step: f64,
     options: Option<&'a Vec<Value>>,
     boolean: bool,
+    unit: &'static str,
+    lfo_shape: bool,
 }
 
 impl Property<'_> {
     fn label(&self) -> String {
         if self.boolean { return if self.value >= 0.5 { "On" } else { "Off" }.into(); }
+        if self.lfo_shape {
+            return ["Sawtooth", "Triangle", "Sine"].get(self.value as usize).unwrap_or(&"Sawtooth").to_string();
+        }
         self.options.and_then(|options| options.get(self.value as usize)).and_then(Value::as_str)
             .map(str::to_owned).unwrap_or_else(|| {
-                if self.step >= 1. { format!("{:.0}", self.value) } else { format!("{:.2}", self.value) }
+                if self.step >= 1. { format!("{:.0}", self.value) } else { format!("{:.2}{}", self.value, self.unit) }
             })
     }
 }
@@ -124,16 +129,28 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         let value = current.as_f64().or_else(|| current.as_bool().map(|v| if v { 1. } else { 0. }))?;
         let integer = metadata.and_then(|item| item.info.get("parameter_types")).and_then(|types| types.get(key))
             .and_then(Value::as_str).is_some_and(|kind| kind.starts_with("Int") || kind.starts_with("UInt"));
-        let (min, max, step): (f64, f64, f64) = if let Some(options) = options {
+        let lfo_shape = matches!(node.behavior.as_str(), HOST_LFO | "Create.Value.LFO") && key == "Type";
+        let sync = node.behavior == HOST_LFO && node.properties.get("Sync").and_then(Value::as_bool) == Some(true);
+        let unit = match key.as_str() {
+            "Beats" => " beats",
+            "Period" if node.behavior == HOST_LFO => if sync { " beats" } else { " s" },
+            _ => "",
+        };
+        let (min, max, step): (f64, f64, f64) = if lfo_shape {
+            (0., 2., 1.)
+        } else if let Some(options) = options {
             (0., options.len().saturating_sub(1).max(1) as f64, 1.)
         } else if current.is_boolean() {
             (0., 1., 1.)
         } else {
             match key.as_str() {
                 "Slot" => (0., (crate::METERS - 1) as f64, 1.),
+                "Period" if sync => (0.0625, 32., 0.0625),
+                "Beats" => (0.0625, 32., 0.0625),
                 "Period" => (0.05, 30., 0.05),
                 "Duration" | "Time" | "Interval" | "Attack" | "Decay" | "Filter Time" | "Delay" => (0., 10., 0.01),
                 "Minimum" | "Maximum" | "Source Min" | "Source Max" => (-1., 1., 0.01),
+                "Gain" if node.behavior == GAIN => (0., 64., 0.01),
                 "Gain" | "Scale" => (0., 4., 0.01),
                 "X" | "Y" | "Z" => (-10., 10., 0.1),
                 "Count" | "Steps" | "Samples" | "Iterations" => (1., 32., 1.),
@@ -141,7 +158,7 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
                 _ => (0., 1., 0.01),
             }
         };
-        Some(Property { name: key, value, min: min.min(value), max: max.max(value), step, options, boolean: current.is_boolean() })
+        Some(Property { name: key, value, min: min.min(value), max: max.max(value), step, options, boolean: current.is_boolean(), unit, lfo_shape })
     })
 }
 
@@ -226,14 +243,20 @@ impl Session {
         Ok(stack_rows(self, fixture).iter().position(|row| row.node.id == source).unwrap_or(0))
     }
 
-    fn edit_grid_property(&mut self, fixture: usize, block: usize, field: usize, position: f32) -> Result<()> {
+    fn edit_grid_property(&mut self, fixture: usize, block: usize, field: usize, position: f32, absolute: bool) -> Result<()> {
         if !position.is_finite() { return Err("Invalid property position".into()); }
         let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
         let tree = stack_rows(self, fixture);
         let node = slot(&tree, block).ok_or("Choose a block")?.node;
         let property = properties(node).nth(field).ok_or("Choose a property")?;
-        let raw = property.min + f64::from(position.clamp(0., 1.)) * (property.max - property.min);
-        let number = ((raw / property.step).round() * property.step).clamp(property.min, property.max);
+        let number = if absolute {
+            let raw = f64::from(position);
+            if raw < property.min || raw > property.max { return Err("Value is outside this property's range".into()); }
+            if property.step >= 1. { raw.round() } else { raw }
+        } else {
+            let raw = property.min + f64::from(position.clamp(0., 1.)) * (property.max - property.min);
+            ((raw / property.step).round() * property.step).clamp(property.min, property.max)
+        };
         let value = if node.properties[property.name].is_boolean() {
             Value::Bool(number >= 0.5)
         } else if property.step >= 1. {
@@ -253,7 +276,7 @@ impl Session {
         let fixture = project.fixtures.get(fixture).ok_or("Choose an existing fixture")?;
         let fixture_id = fixture.id.clone();
         if action == 6 {
-            let mut draft = Engine::new(project.clone())?;
+            let mut draft = mpc_engine(project.clone())?;
             let mut fixture = fixture.clone();
             fixture.address = address;
             draft.apply(Command::SetFixture { fixture })?;
@@ -264,7 +287,7 @@ impl Session {
             if action == 7 {
                 return Ok("Modify.Value.Clamp".to_owned());
             }
-            scenic::catalog().get(candidate).map(|item| item.key.to_owned())
+            catalog_key(candidate).map(str::to_owned)
                 .ok_or_else(|| "Choose a block type".to_owned())
         };
         let stack = project.content.get(&fixture_id).and_then(|layers| layers.first())
@@ -274,8 +297,10 @@ impl Session {
                 return Err("Use Add to start the stack".into());
             }
             let key = behavior()?;
-            let stack = scenic::parse(&format!("name: Stack\nstack:\n  {key}: {{}}\n"))?;
-            let mut draft = Engine::new(project.clone())?;
+            let stack = scenic::with_plugins(mpc_components()?, || {
+                scenic::parse(&format!("name: Stack\nstack:\n  {key}: {{}}\n"))
+            })?;
+            let mut draft = mpc_engine(project.clone())?;
             draft.apply(Command::ReplaceLayer { fixture: fixture_id, layer: 0, stack: Some(stack) })?;
             self.replace(self.revision(), draft.project().clone())?;
             return Ok(0);
@@ -285,6 +310,28 @@ impl Session {
         let row = slot(&tree, block).ok_or("Choose a block")?;
         let block = block.min(tree.len() - 1);
         let node = row.node.id;
+        if action == 12 {
+            let key = behavior()?;
+            let mut stack = stack.clone();
+            let target = stack.root.find_mut(node).ok_or("Choose a block")?;
+            if key == target.behavior { return Ok(block); }
+            let mut replacement = scenic::with_plugins(mpc_components()?, || scenic::new_node(&key, node))?;
+            for (name, value) in &mut replacement.properties {
+                if let Some(previous) = target.properties.get(name).filter(|v| {
+                    v.is_number() && value.is_number() || std::mem::discriminant(*v) == std::mem::discriminant(value)
+                }) {
+                    *value = previous.clone();
+                    if let Some(driver) = target.drivers.get(name) {
+                        replacement.drivers.insert(name.clone(), driver.clone());
+                    }
+                }
+            }
+            replacement.children = std::mem::take(&mut target.children);
+            replacement.bypassed = target.bypassed;
+            *target = replacement;
+            self.apply_native(Command::ReplaceLayer { fixture: fixture_id, layer: 0, stack: Some(stack) })?;
+            return Ok(block);
+        }
         if matches!(action, 4 | 5) {
             let parent = row.parent.ok_or("The root has no siblings")?;
             let index = parent.children.iter().position(|sibling| sibling.id == node)
@@ -326,7 +373,7 @@ impl Session {
             10 => Command::SetNodeBypassed { fixture: fixture_id.clone(), layer: 0, node, bypassed: value >= 0.5 },
             _ => return Err("Choose an edit".into()),
         };
-        let mut draft = Engine::new(project.clone())?;
+        let mut draft = mpc_engine(project.clone())?;
         draft.apply(command)?;
         let mut edited = Vec::new();
         if let Some(stack) = draft.project().content.get(&fixture_id).and_then(|layers| layers.first()).and_then(Option::as_ref) {
@@ -350,12 +397,15 @@ impl Session {
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
         }
         if kind == 18 {
-            return scenic::catalog().get(candidate).map_or("", catalog_name).to_owned();
+            return catalog_title(candidate).to_owned();
         }
         if kind == 22 {
-            return scenic::catalog().get(candidate).map_or_else(String::new, |item| {
-                item.key.rsplit_once('.').map_or(String::new(), |(path, _)| path.replace('.', " / "))
-            });
+            return match catalog_key(candidate) {
+                Some(GAIN) => "Modify / Value".into(),
+                Some(CLOCK | HOST_LFO) => "Create / Value / MPC Clock".into(),
+                Some(key) => key.rsplit_once('.').map_or(String::new(), |(path, _)| path.replace('.', " / ")),
+                None => String::new(),
+            };
         }
         if kind == 2 {
             return scenic::catalog().get(candidate).map_or("Choose type", |item| display_name(item.key)).to_owned();
@@ -437,10 +487,31 @@ pub unsafe extern "C" fn schema_session_editor_label(
 
 #[no_mangle]
 pub extern "C" fn schema_session_catalog_size() -> usize {
-    scenic::catalog().len()
+    scenic::catalog().len() + MPC_TYPES.len()
+}
+
+const MPC_TYPES: [&str; 3] = [GAIN, CLOCK, HOST_LFO];
+
+fn catalog_key(index: usize) -> Option<&'static str> {
+    let catalog = scenic::catalog();
+    if index < catalog.len() { Some(catalog[index].key) }
+    else { MPC_TYPES.get(index - catalog.len()).copied() }
+}
+
+#[cfg(test)]
+fn catalog_index(key: &str) -> Option<usize> {
+    (0..schema_session_catalog_size()).find(|&index| catalog_key(index) == Some(key))
+}
+
+fn catalog_title(index: usize) -> &'static str {
+    scenic::catalog().get(index).map_or_else(
+        || catalog_key(index).map_or("", grid_name), catalog_name
+    )
 }
 
 fn catalog_family(key: &str) -> usize {
+    if key == GAIN { return 1; }
+    if matches!(key, CLOCK | HOST_LFO) { return 0; }
     match key.split('.').next() {
         Some("Create") => 0,
         Some("Modify") => 1,
@@ -461,18 +532,17 @@ fn catalog_name(item: &scenic::Behavior) -> &str {
 pub extern "C" fn schema_session_grid_catalog(family: usize, position: usize) -> usize {
     static ORDER: OnceLock<[Vec<usize>; 4]> = OnceLock::new();
     let order = ORDER.get_or_init(|| {
-        let catalog = scenic::catalog();
-        let favorites = ["Create.Value.Constant", "Create.Value.Audio.PeakPower", "Create.Value.LFO",
-                         "Modify.Value.Clamp", "Combine.Add", "Combine.Multiply"];
+        let favorites = ["Create.Value.Constant", "Create.Value.Audio.PeakPower", HOST_LFO, CLOCK,
+                         "Modify.Value.Clamp", GAIN, "Combine.Add", "Combine.Multiply"];
         let mut groups: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
-        for (index, item) in catalog.iter().enumerate() {
-            groups[catalog_family(item.key)].push(index);
+        for (index, key) in (0..schema_session_catalog_size()).filter_map(|index| catalog_key(index).map(|key| (index, key))) {
+            groups[catalog_family(key)].push(index);
         }
         for group in &mut groups {
             group.sort_by_key(|&index| {
-                let item = &catalog[index];
-                (favorites.iter().position(|&key| item.key == key).unwrap_or(favorites.len()),
-                 item.key.rsplit_once('.').map_or("", |(path, _)| path), catalog_name(item))
+                let key = catalog_key(index).unwrap_or_default();
+                (favorites.iter().position(|&favorite| key == favorite).unwrap_or(favorites.len()),
+                 key.rsplit_once('.').map_or("", |(path, _)| path), catalog_title(index))
             });
         }
         groups
@@ -523,26 +593,28 @@ pub unsafe extern "C" fn schema_session_grid_feedback(
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_field(
-    handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 3],
+    handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 5],
 ) {
     let (Some(handle), Some(result)) = (handle.as_ref(), result.as_mut()) else { return };
     *result = handle.shared.with_session(|session| {
         let tree = stack_rows(session, fixture);
-        let Some(row) = slot(&tree, block) else { return [0.; 3] };
+        let Some(row) = slot(&tree, block) else { return [0.; 5] };
         let count = properties(row.node).count();
-        let position = properties(row.node).nth(field.min(count.saturating_sub(1))).map_or(0., |prop| {
-            ((prop.value - prop.min) / (prop.max - prop.min)) as f32
-        });
-        [count as f32, position, row.node.children.len() as f32]
+        let property = properties(row.node).nth(field.min(count.saturating_sub(1)));
+        let (position, actual, kind) = property.map_or((0., 0., 0.), |prop| (
+            ((prop.value - prop.min) / (prop.max - prop.min)) as f32, prop.value as f32,
+            if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.options.is_some() { 3. } else if prop.step >= 1. { 5. } else { 1. }
+        ));
+        [count as f32, position, row.node.children.len() as f32, actual, kind]
     });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_set_field(
-    handle: *const Handle, fixture: usize, block: usize, field: usize, position: f32,
+    handle: *const Handle, fixture: usize, block: usize, field: usize, position: f32, absolute: bool,
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
-        session.edit_grid_property(fixture, block, field, position).is_ok()
+        session.edit_grid_property(fixture, block, field, position, absolute).is_ok()
     }))
 }
 
@@ -621,6 +693,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exchange_keeps_block_identity_inputs_and_compatible_properties() {
+        let mut session = Session::new().unwrap();
+        let add = scenic::catalog().iter().position(|item| item.key == "Combine.Add").unwrap();
+        session.local_edit(0, 0, 0, add, 2, 0., 0).unwrap();
+        let root = stack_rows(&session, 0)[0].node.clone();
+        let gain = catalog_index("Plugin.mpc.Gain").unwrap();
+        assert_eq!(session.local_edit(0, 0, 0, gain, 12, 0., 0).unwrap(), 0);
+        let tree = stack_rows(&session, 0);
+        assert_eq!(tree[0].node.id, root.id);
+        assert_eq!(tree[0].node.children, root.children);
+        assert_eq!(tree[0].node.behavior, "Plugin.mpc.Gain");
+        session.edit_grid_property(0, 0, 0, 2.5, true).unwrap();
+        let mut peak = [0.; crate::METERS];
+        peak[1] = 0.2;
+        assert_eq!(session.tick(peak, [0.; crate::METERS], 0.03).unwrap()[0], 128);
+    }
+
+    #[test]
+    fn sync_oscillator_uses_host_beats_and_free_mode_uses_seconds() {
+        let mut session = Session::new().unwrap();
+        let lfo = catalog_index("Plugin.mpc.LFO").unwrap();
+        session.local_edit(0, 0, 0, lfo, 12, 0., 0).unwrap();
+        session.edit_grid_property(0, 0, 0, 2.0, true).unwrap();
+        session.edit_grid_property(0, 0, 1, 1.0, true).unwrap();
+        let silent = [0.; crate::METERS];
+        let output = session.tick_clock(silent, silent, 0.01, crate::ClockInput {
+            beats: Some(1.), bpm: Some(120.), playing: true
+        }).unwrap();
+        assert_eq!(output[0], 128);
+        session.edit_grid_property(0, 0, 2, 2.0, true).unwrap();
+        let output = session.tick_clock(silent, silent, 0.01, crate::ClockInput {
+            beats: Some(0.5), bpm: Some(120.), playing: true
+        }).unwrap();
+        assert!((127..=128).contains(&output[0]));
+        session.edit_grid_property(0, 0, 2, 0.0, true).unwrap();
+        session.edit_grid_property(0, 0, 1, 0.0, true).unwrap();
+        let output = session.tick_clock(silent, silent, 0.02, crate::ClockInput {
+            beats: Some(1.), bpm: Some(120.), playing: true
+        }).unwrap();
+        assert!(output[0] < 8);
+
+        let clock = catalog_index(CLOCK).unwrap();
+        session.local_edit(0, 0, 0, clock, 12, 0., 0).unwrap();
+        let output = session.tick_clock(silent, silent, 0.01, crate::ClockInput {
+            beats: Some(2.25), bpm: Some(120.), playing: true
+        }).unwrap();
+        assert_eq!(output[0], 64);
+    }
+
+    #[test]
     fn native_grid_reserves_the_child_columns_and_keeps_the_parent_intact() {
         let session = Session::new().unwrap();
         let doc = session.document();
@@ -667,7 +789,7 @@ mod tests {
         ).unwrap());
         session.replace(0, doc).unwrap();
         assert_eq!(session.label(19, 0, 1, 0, 0), "Value");
-        session.edit_grid_property(0, 1, 0, 0.5).unwrap();
+        session.edit_grid_property(0, 1, 0, 0.5, false).unwrap();
         assert_eq!(session.label(20, 0, 1, 0, 0), "0.50");
         let invert = scenic::catalog().iter().position(|item| item.key == "Modify.Value.Invert").unwrap();
         assert_eq!(session.local_edit(0, 0, 0, invert, 11, 0., 0).unwrap(), 1);
@@ -711,20 +833,19 @@ mod tests {
 
     #[test]
     fn native_picker_categories_partition_the_catalog() {
-        let catalog = scenic::catalog();
         let mut choices = std::collections::BTreeSet::new();
         for family in 0..4 {
             let mut offset = 0;
             loop {
                 let index = schema_session_grid_catalog(family, offset);
-                let Some(item) = catalog.get(index) else { break };
-                assert_eq!(catalog_family(item.key), family);
+                let Some(key) = catalog_key(index) else { break };
+                assert_eq!(catalog_family(key), family);
                 assert!(choices.insert(index), "duplicate picker row");
                 offset += 1;
             }
             assert!(offset > 0);
         }
-        assert_eq!(choices.len(), catalog.len());
+        assert_eq!(choices.len(), schema_session_catalog_size());
     }
 
     #[test]

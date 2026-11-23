@@ -2,9 +2,10 @@ use schema_rs::{
     engine::{Command, Engine},
     inputs::{Audio, Event},
     model::{FixtureModel, Project},
+    plugins::Registry,
     scenic,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{collections::{BTreeMap, BTreeSet}, sync::{Arc, OnceLock}};
 
 mod bridge;
 mod editor;
@@ -15,10 +16,33 @@ const UNIVERSE: u16 = 31001;
 const CHANNELS: usize = 512;
 const METERS: usize = 9;
 
+const GAIN: &str = "Plugin.mpc.Gain";
+const CLOCK: &str = "Plugin.mpc.Clock";
+const HOST_LFO: &str = "Plugin.mpc.LFO";
+
+fn mpc_components() -> Result<Arc<Registry>> {
+    static REGISTRY: OnceLock<Result<Arc<Registry>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Registry::default()
+        .load_json("mpc", include_str!("mpc-components.json")).map(Arc::new)).clone()
+}
+
+fn mpc_engine(project: Project) -> Result<Engine> {
+    Engine::new_with_plugins(project, mpc_components()?)
+}
+
+#[derive(Clone, Copy, Default)]
+struct ClockInput {
+    beats: Option<f64>,
+    bpm: Option<f64>,
+    playing: bool,
+}
+
 struct Session {
     engine: Engine,
     revision: u64,
     marked_branch: Option<(usize, u64, u64)>,
+    beats: f64,
+    bpm: f64,
 }
 
 impl Session {
@@ -42,7 +66,7 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: Engine::new(project)?, revision: 0, marked_branch: None })
+        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, beats: 0., bpm: 120. })
     }
 
     fn document(&self) -> &Project {
@@ -75,11 +99,24 @@ impl Session {
             return Err("Use one or two dimmers with distinct addresses in universe 31001".into());
         }
         project.output.enabled = false;
-        self.engine = Engine::new(project)?;
+        self.engine = mpc_engine(project)?;
         Ok(())
     }
 
+    #[cfg(test)]
     fn tick(&mut self, peak: [f32; METERS], rms: [f32; METERS], dt: f32) -> Result<[u8; CHANNELS]> {
+        self.tick_clock(peak, rms, dt, ClockInput::default())
+    }
+
+    fn tick_clock(&mut self, peak: [f32; METERS], rms: [f32; METERS], dt: f32, clock: ClockInput)
+                  -> Result<[u8; CHANNELS]> {
+        if let Some(bpm) = clock.bpm { self.bpm = bpm; }
+        self.beats = clock.beats.unwrap_or_else(|| {
+            self.beats + if clock.playing { f64::from(dt) * self.bpm / 60. } else { 0. }
+        });
+        self.engine.apply(Command::Input {
+            event: Event::Value { name: "mpc_clock_beats".into(), value: self.beats },
+        })?;
         for (slot, (peak, level)) in peak.into_iter().zip(rms).enumerate() {
             self.engine.apply(Command::Input {
                 event: Event::Audio {

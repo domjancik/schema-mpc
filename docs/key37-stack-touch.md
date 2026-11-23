@@ -63,6 +63,18 @@ Schéma Session 0.1.15 keeps every editable property stop visible in the Q2 time
 
 [11-second scrub demo](evidence/25-key37-property-timeline.mp4) · [Timeline screenshot](evidence/26-key37-property-timeline.png)
 
+## Bounded Q-Links, exchange, and clock
+
+Q1, Q2 and Q4 treat a fast turn as a direction. The editor drops movement during the repeat interval and clamps the selection before publishing it. Q2 uses a 260 ms interval. Its timeline puts ticks on the zone borders and centers the property names in their zones. Drag across the timeline to select a property. Q3 adjusts the selected value.
+
+**Exchange** replaces the selected block in place. Its ID, inputs, bypass and compatible properties and drivers carry over. **Modify → Gain** multiplies the incoming scalar. **Create → Clock** returns the MPC transport phase over the selected number of beats. The clock-capable **Create → LFO** interprets Period in seconds with Sync Off and in quarter-note beats with Sync On. Existing LFOs remain seconds-based and can be exchanged for the clock-capable LFO.
+
+Double-tap the property value to open Schéma's decimal keypad or the choice list for On/Off and LFO waveforms. The firmware's own keypad opened but rejected decimal entry through the VST parameter interface. Schéma's touchscreen keypad applies the entered decimal or whole number in the property's units. The skin accepts the host's Enter action, but Return from the Remote Screen Viewer did not trigger it.
+
+On the Key 37, a test copy accepted 0.86 seconds, kept the value through Exchange, then changed the unit to beats with Sync on at 120 BPM. Gain inserted at unity. The final 0.1.20 build displayed centered property titles and kept all four fast keypad taps in order. The original graph was restored from `Projects/schemaaudioliveTTT.xpj` with Audio 001 monitoring input 1/2 and USB-DMX playback. The channel 1 relay reported 301 nonzero frames in 10 seconds.
+
+[Centered property zones](evidence/28-key37-labeled-property-zones.png) · [Keypad and waveform video](evidence/29-key37-property-entry.mp4) · [Exchange and Sync video](evidence/27-key37-clock-exchange.mp4)
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).

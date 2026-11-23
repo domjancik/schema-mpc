@@ -38,7 +38,7 @@ impl Server {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
         let (_, project) = shared.state();
-        let draft = Runtime::start(project)?;
+        let draft = Runtime::start_engine(crate::mpc_engine(project)?, None)?;
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all()
             .build().map_err(|e| e.to_string())?;
         let (stop, stopping) = oneshot::channel();

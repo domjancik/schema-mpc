@@ -1,0 +1,37 @@
+{
+  "api_version": 1,
+  "id": "mpc",
+  "version": "1.0.0",
+  "components": [
+    {
+      "name": "Gain",
+      "category": "Modify",
+      "domain": "Value",
+      "description": "Multiply the incoming scalar by an adjustable gain. Unity is 1.",
+      "defaults": {"Gain": 1.0},
+      "graph": {"Script.Value": {"Code": "input * params.Gain", "in": [{"Plugin.Input": null}]}}
+    },
+    {
+      "name": "Clock",
+      "category": "Create",
+      "domain": "Value",
+      "description": "Read the MPC transport as a repeating 0 to 1 phase. Period is in quarter-note beats.",
+      "defaults": {"Beats": 1.0},
+      "graph": {"Script.Value": {
+        "Code": "let a = input / max(params.Beats, 0.0001); (a % 1.0 + 1.0) % 1.0",
+        "in": [{"Create.Value.Global": {"Name": "mpc_clock_beats"}}]
+      }}
+    },
+    {
+      "name": "LFO",
+      "category": "Create",
+      "domain": "Value",
+      "description": "Oscillator with a period in seconds or MPC quarter-note beats when Sync is on.",
+      "defaults": {"Period": 1.0, "Sync": false, "Type": 0},
+      "graph": {"Script.Value": {
+        "Code": "let p = max(params.Period, 0.0001); let a = if params.Sync { input / p } else { t / p }; let ph = (a % 1.0 + 1.0) % 1.0; if params.Type == 1 { 1.0 - abs(2.0 * ph - 1.0) } else if params.Type == 2 { 0.5 - 0.5 * cos(ph * 6.283185307179586) } else { ph }",
+        "in": [{"Create.Value.Global": {"Name": "mpc_clock_beats"}}]
+      }}
+    }
+  ]
+}

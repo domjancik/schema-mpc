@@ -1,10 +1,30 @@
 #include "meter_sources.h"
 #include "studio_address.h"
+#include "stack_navigation.h"
 #include <cassert>
 #include <limits>
 
 int main()
 {
+    StackDial dial;
+    assert(dial.take(0) == 0);
+    dial.move(31);
+    assert(dial.take(1) == 1);
+    dial.move(0);
+    assert(dial.take(35) == 0);
+    assert(dial.take(103) == 0);
+    dial.move(1);
+    dial.move(0);
+    assert(dial.take(105, 260) == -1);
+    assert(dial.take(210) == 0);
+    dial.move(28);
+    assert(dial.take(350, 260) == 0);
+    assert(dial.take(370, 260) == 0);
+    dial.move(32);
+    assert(dial.take(380, 260) == 1);
+    assert(stackStep(2, 2, 1) == 2);
+    assert(stackStep(31, 2, -1) == 1);
+    assert(stackStep(0, 2, -1) == 0);
     MeterSources expanded;
     for (unsigned slot = 1; slot <= 8; ++slot)
         assert(expanded.accept({slot, slot, slot / 8.0f, 0.25f}, 100));
