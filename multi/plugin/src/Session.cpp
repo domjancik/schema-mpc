@@ -1,0 +1,430 @@
+#include "mpc_plugin.h"
+#include "../../meter_sources.h"
+#include "../../studio_address.h"
+#include "../../../lighting/plugin/src/live_gate.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+#ifdef SCHEMA_SESSION_ARM
+#include <arpa/inet.h>
+#include <cstdio>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <sys/file.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+struct GraphHandle;
+extern "C" GraphHandle* schema_session_create();
+extern "C" void schema_session_destroy(GraphHandle*);
+extern "C" size_t schema_session_write_state(const GraphHandle*, uint8_t*, size_t);
+extern "C" bool schema_session_read_state(const GraphHandle*, const uint8_t*, size_t);
+extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, float, uint8_t*);
+extern "C" uint32_t schema_session_pin();
+extern "C" bool schema_session_start_web(GraphHandle*, uint32_t);
+extern "C" uint16_t schema_session_web_port();
+extern "C" void schema_session_stop_web(GraphHandle*);
+extern "C" size_t schema_session_catalog_size();
+extern "C" bool schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
+extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
+#endif
+
+class Session final : public mpc::Plugin
+{
+public:
+    Session() : Plugin(makeInfo())
+    {
+        addParam(mpc::choiceParam("role", "Role", {"Master", "Tap A", "Tap B"}, 0));
+        addParam(mpc::choiceParam("output", "Output", {"Off", "On", "Blackout"}, 0));
+        addParam(mpc::choiceParam("route", "Route", {"Art-Net", "USB-DMX"}, 0));
+        addParam(mpc::choiceParam("source", "Source", {"Maximum", "Tap A", "Tap B", "Graph"}, 0));
+        auto studio = mpc::choiceParam("studio", "Studio", {"Off", "On"}, 0);
+        studio.automatable = false;
+        addParam(studio);
+#ifdef SCHEMA_SESSION_ARM
+        pin_ = schema_session_pin();
+        graph_ = schema_session_create();
+        studioIp_.store(lanIpv4(), std::memory_order_relaxed);
+#endif
+        auto pin = mpc::intParam("pin", "Pair PIN", 0, 9999, static_cast<int>(pin_));
+        pin.automatable = false;
+        addParam(pin);
+        addParam(mpc::choiceParam("fixture", "Fixture", {"Dimmer A", "Dimmer B"}, 0));
+        addParam(mpc::intParam("block", "Block", 0, 63, 0));
+        addParam(mpc::intParam("field", "Property", 0, 31, 0));
+        int lastType = 100;
+#ifdef SCHEMA_SESSION_ARM
+        lastType = static_cast<int>(schema_session_catalog_size()) - 1;
+#endif
+        addParam(mpc::intParam("type", "Block type", 0, lastType, 0));
+        addParam(mpc::floatParam("value", "Value", -4096, 4096, 0, "", 3));
+        addParam(mpc::intParam("address", "Patch address", 1, 512, 1));
+        addParam(mpc::choiceParam("action", "Edit", {
+            "Set value", "Add child", "Wrap block", "Delete block", "Move up", "Move down", "Set address"
+        }, 0));
+        auto commit = mpc::choiceParam("commit", "Commit", {"Idle", "Apply"}, 0);
+        commit.automatable = false;
+        addParam(commit);
+        auto address = mpc::intParam("studio_address", "Studio address", 0, 9999, 0);
+        address.automatable = false;
+        addParam(address);
+#ifdef SCHEMA_SESSION_ARM
+        try {
+            worker_ = std::thread(&Session::run, this);
+        } catch (...) {
+            mpc::log("Schema Session worker could not start");
+        }
+#endif
+    }
+
+    ~Session() override
+    {
+        stopped_.store(true, std::memory_order_relaxed);
+        if (worker_.joinable())
+            worker_.join();
+#ifdef SCHEMA_SESSION_ARM
+        schema_session_destroy(graph_);
+#endif
+    }
+
+    void saveExtraState(std::vector<uint8_t>& data) override
+    {
+        data.push_back(2);
+#ifdef SCHEMA_SESSION_ARM
+        if (getInt(Role) == 0 && graph_) {
+            data.resize(1 + GraphBytes);
+            const auto count = schema_session_write_state(graph_, data.data() + 1, GraphBytes);
+            data.resize(1 + count);
+        }
+#endif
+    }
+
+    void loadExtraState(const uint8_t* data, size_t count) override
+    {
+        set(Output, 0);
+        set(Studio, 0);
+        set(Pin, static_cast<float>(pin_));
+        set(Commit, 0);
+        editRequested_.store(false, std::memory_order_relaxed);
+#ifdef SCHEMA_SESSION_ARM
+        if (count > 1 && data[0] == 2 && !schema_session_read_state(graph_, data + 1, count - 1))
+            mpc::log("Schema Session project graph rejected");
+#else
+        (void)data;
+        (void)count;
+#endif
+    }
+
+    void parameterChanged(int index, float value) override
+    {
+        if (index == Commit && value >= 0.5f)
+            editRequested_.store(true, std::memory_order_release);
+    }
+
+    bool formatValue(int index, float, std::string& out) override
+    {
+#ifdef SCHEMA_SESSION_ARM
+        if (index == StudioAddress) {
+            out = studioAddress(studioIp_.load(std::memory_order_relaxed), schema_session_web_port());
+            return true;
+        }
+        if (index == Fixture || (index >= Block && index <= Type)) {
+            uint8_t label[31]{};
+            const unsigned kind = index == Fixture ? 3 : static_cast<unsigned>(index - Block);
+            if (schema_session_editor_label(graph_, kind, getInt(Fixture), getInt(Block),
+                                            getInt(Field), getInt(Type), label, sizeof(label))) {
+                out = reinterpret_cast<const char*>(label);
+                return true;
+            }
+        }
+#else
+        (void)index;
+        (void)out;
+#endif
+        return false;
+    }
+
+    void process(mpc::ProcessContext& ctx) override
+    {
+        float peak = 0;
+        float squares = 0;
+        unsigned samples = 0;
+        for (int channel = 0; channel < ctx.numOutputs; ++channel) {
+            const float* input = ctx.inputs && channel < ctx.numInputs ? ctx.inputs[channel] : nullptr;
+            float* output = ctx.outputs[channel];
+            if (!input) {
+                if (output)
+                    std::fill_n(output, ctx.numFrames, 0.0f);
+                continue;
+            }
+            samples += static_cast<unsigned>(ctx.numFrames);
+            for (int i = 0; i < ctx.numFrames; ++i) {
+                const float value = input[i];
+                if (output)
+                    output[i] = value;
+                if (std::isfinite(value)) {
+                    const float magnitude = std::min(std::abs(value), 1.0f);
+                    peak = std::max(peak, magnitude);
+                    squares += magnitude * magnitude;
+                }
+            }
+        }
+        const int level = host_ ? static_cast<int>(
+            host_(effect_, audioMasterGetCurrentProcessLevel, 0, 0, nullptr, 0)) : 0;
+        processLevel_.store(level, std::memory_order_relaxed);
+        playing_.store(ctx.transport.valid && ctx.transport.playing, std::memory_order_relaxed);
+        rate_.store(ctx.sampleRate >= 8000 && ctx.sampleRate <= 192000
+                    ? static_cast<uint32_t>(ctx.sampleRate) : 0, std::memory_order_relaxed);
+        if (level != 4) {
+            publishPeak(peak_, peak);
+            publishPeak(rms_, samples ? std::sqrt(squares / samples) : 0);
+            frames_.fetch_add(static_cast<uint32_t>(ctx.numFrames), std::memory_order_release);
+        }
+    }
+
+private:
+    enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
+           StudioAddress };
+    static_assert(std::atomic<uint32_t>::is_always_lock_free);
+    static_assert(std::atomic<bool>::is_always_lock_free);
+    static_assert(std::atomic<int>::is_always_lock_free);
+
+    static mpc::PluginInfo makeInfo()
+    {
+        mpc::PluginInfo info;
+        info.name = "Schema Session";
+        info.vendor = "Schema Lab";
+        info.uniqueId = MPC_FOURCC('S','c','S','s');
+        info.version = 102;
+        info.numInputs = 2;
+        info.numOutputs = 2;
+        return info;
+    }
+
+    static void publishPeak(std::atomic<uint32_t>& window, float sample)
+    {
+        uint32_t bits;
+        std::memcpy(&bits, &sample, sizeof(bits));
+        auto prior = window.load(std::memory_order_relaxed);
+        while (bits > prior && !window.compare_exchange_weak(prior, bits, std::memory_order_relaxed)) {}
+    }
+
+    static float takePeak(std::atomic<uint32_t>& window)
+    {
+        const uint32_t bits = window.exchange(0, std::memory_order_relaxed);
+        float sample;
+        std::memcpy(&sample, &bits, sizeof(sample));
+        return sample;
+    }
+
+#ifdef SCHEMA_SESSION_ARM
+    static constexpr size_t GraphBytes = 256 * 1024;
+
+    static uint32_t lanIpv4()
+    {
+        ifaddrs* list = nullptr;
+        if (getifaddrs(&list) != 0)
+            return 0;
+        uint32_t address = 0;
+        for (const auto* interface = list; interface; interface = interface->ifa_next) {
+            if (!interface->ifa_addr || interface->ifa_addr->sa_family != AF_INET
+                || !(interface->ifa_flags & IFF_UP) || (interface->ifa_flags & IFF_LOOPBACK))
+                continue;
+            const auto* ipv4 = reinterpret_cast<const sockaddr_in*>(interface->ifa_addr);
+            address = ntohl(ipv4->sin_addr.s_addr);
+            if (address)
+                break;
+        }
+        freeifaddrs(list);
+        return address;
+    }
+
+    static bool sendFrame(int fd, const sockaddr_in& target, unsigned universe, uint8_t seq,
+                          const uint8_t* levels, size_t count)
+    {
+        uint8_t packet[530]{'A','r','t','-','N','e','t',0,0,0x50,0,14,seq,0,
+            static_cast<uint8_t>(universe),static_cast<uint8_t>(universe >> 8),
+            static_cast<uint8_t>(count >> 8), static_cast<uint8_t>(count)};
+        std::copy_n(levels, count, packet + 18);
+        return sendto(fd, packet, 18 + count, 0,
+                      reinterpret_cast<const sockaddr*>(&target), sizeof(target)) == static_cast<ssize_t>(18 + count);
+    }
+
+    void run()
+    {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        constexpr unsigned usbUniverse = 31001;
+        constexpr char name[] = "\0schema-meter-session-v1";
+        sockaddr_un bus{};
+        bus.sun_family = AF_UNIX;
+        std::memcpy(bus.sun_path, name, sizeof(name) - 1);
+        constexpr auto busSize = offsetof(sockaddr_un, sun_path) + sizeof(name) - 1;
+        sockaddr_in target{};
+        target.sin_family = AF_INET;
+        target.sin_port = htons(6454);
+        unsigned universe = 0;
+        bool targetReady = false;
+        const auto path = mpc::contentPath("target.txt");
+        if (auto* config = std::fopen(path.c_str(), "r")) {
+            char ip[64]{};
+            targetReady = std::fscanf(config, "%63s %u", ip, &universe) == 2
+                && universe <= 32767 && inet_pton(AF_INET, ip, &target.sin_addr) == 1;
+            std::fclose(config);
+        }
+        sockaddr_in usb = target;
+        usb.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        const int lock = open("/tmp/schema-lighting-owner", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        int meter = -1;
+        bool locked = false;
+        bool requestedWeb = false;
+        int role = -1;
+        uint8_t sequence = 1;
+        MeterSources sources;
+        LiveGate gate;
+        uint32_t previousFrames = frames_.load(std::memory_order_acquire);
+        auto previous = Clock::now();
+        auto meterLease = Clock::time_point{};
+        auto refreshIpAt = Clock::time_point{};
+        static std::atomic<uint32_t> instance{0};
+        const uint64_t sender = (uint64_t(getpid()) << 32) | (++instance);
+        while (!stopped_.load(std::memory_order_relaxed)) {
+            const auto now = Clock::now();
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+            const float dt = std::chrono::duration<float>(now - previous).count();
+            previous = now;
+            const auto frames = frames_.load(std::memory_order_acquire);
+            const Meter measured{takePeak(peak_), takePeak(rms_)};
+            const int requested = getInt(Role);
+            if (requested != role) {
+                if (meter >= 0)
+                    close(meter);
+                meter = -1;
+                sources = {};
+                gate = {};
+                meterLease = {};
+                role = requested;
+            }
+            const bool live = gate.accept(playing_.load(std::memory_order_relaxed),
+                                          processLevel_.load(std::memory_order_relaxed),
+                                          frames - previousFrames, dt, rate_.load(std::memory_order_relaxed));
+            previousFrames = frames;
+            const int output = getInt(Output);
+            const bool studio = getInt(Studio) != 0;
+            if (role == 0 && now >= refreshIpAt) {
+                studioIp_.store(lanIpv4(), std::memory_order_relaxed);
+                refreshIpAt = now + 2s;
+            }
+            if (role == 0 && output != 0 && live)
+                meterLease = now + 250ms;
+            const bool eligible = role != 0 || studio || (output != 0 && now < meterLease);
+            if (!eligible && meter >= 0) {
+                close(meter);
+                meter = -1;
+                sources = {};
+            }
+            if (eligible && meter < 0) {
+                meter = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                if (role == 0 && meter >= 0 &&
+                    bind(meter, reinterpret_cast<const sockaddr*>(&bus), busSize) != 0) {
+                    close(meter);
+                    meter = -1;
+                }
+            }
+            if (role == 0 && meter >= 0) {
+                MeterPacket packet{};
+                for (int i = 0; i < 48; ++i) {
+                    const auto size = recv(meter, &packet, sizeof(packet), MSG_TRUNC);
+                    if (size < 0)
+                        break;
+                    if (size == sizeof(packet))
+                        sources.accept(packet, ms);
+                }
+            } else if (meter >= 0 && live) {
+                const MeterPacket packet{static_cast<uint32_t>(role), sender, measured.peak, measured.rms};
+                sendto(meter, &packet, sizeof(packet), MSG_DONTWAIT,
+                       reinterpret_cast<const sockaddr*>(&bus), busSize);
+            }
+            const bool useUsb = getInt(Route) == 1;
+            const bool web = role == 0 && meter >= 0 && studio;
+            if (web != requestedWeb) {
+                if (web) {
+                    if (!schema_session_start_web(graph_, pin_))
+                        mpc::log("Schema Session Studio could not listen on port %u",
+                                 static_cast<unsigned>(schema_session_web_port()));
+                } else {
+                    schema_session_stop_web(graph_);
+                }
+                requestedWeb = web;
+            }
+            if (editRequested_.exchange(false, std::memory_order_acq_rel)) {
+                const bool applied = role == 0 && schema_session_edit(graph_, getInt(Fixture), getInt(Block),
+                    getInt(Field), getInt(Type), static_cast<uint32_t>(getInt(Edit)),
+                    get(Value), static_cast<uint16_t>(getInt(Address)));
+                mpc::log("Schema Session native edit: %s", applied ? "applied" : "rejected");
+                set(Commit, 0);
+            }
+            const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
+                              lock >= 0 && udp >= 0 && (useUsb || targetReady);
+            if (emit && !locked)
+                locked = flock(lock, LOCK_EX | LOCK_NB) == 0;
+            if (!emit && locked) {
+                flock(lock, LOCK_UN);
+                locked = false;
+            }
+            if (locked) {
+                const int source = getInt(Source);
+                uint8_t values[512]{};
+                size_t count = 2;
+                if (source == 3) {
+                    const auto a = sources.read(1, ms);
+                    const auto b = sources.read(2, ms);
+                    const float peak[]{measured.peak, a.peak, b.peak};
+                    const float rms[]{measured.rms, a.rms, b.rms};
+                    if (output != 2)
+                        schema_session_pulse(graph_, peak, rms, dt, values);
+                    else
+                        schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr);
+                    count = 512;
+                } else {
+                    const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
+                    values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
+                    if (requestedWeb)
+                        schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr);
+                }
+                if (sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence, values, count))
+                    sequence = sequence == 255 ? 1 : sequence + 1;
+            } else if (requestedWeb) {
+                schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr);
+            }
+            std::this_thread::sleep_until(now + 33ms);
+        }
+        if (meter >= 0)
+            close(meter);
+        if (lock >= 0)
+            close(lock);
+        if (udp >= 0)
+            close(udp);
+        schema_session_stop_web(graph_);
+    }
+    GraphHandle* graph_ = nullptr;
+    std::atomic<uint32_t> studioIp_{0};
+#endif
+
+    uint32_t pin_ = 0;
+    std::atomic<uint32_t> peak_{0}, rms_{0}, frames_{0}, rate_{0};
+    std::atomic<int> processLevel_{0};
+    std::atomic<bool> playing_{false}, stopped_{false};
+    std::atomic<bool> editRequested_{false};
+    std::thread worker_;
+};
+
+MPC_PLUGIN_ENTRY(Session)

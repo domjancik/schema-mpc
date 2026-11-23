@@ -1,0 +1,145 @@
+use schema_rs::{
+    engine::{Command, Engine},
+    inputs::{Audio, Event},
+    model::{FixtureModel, Project},
+    scenic,
+};
+use std::collections::{BTreeMap, BTreeSet};
+
+mod bridge;
+mod editor;
+mod web;
+
+type Result<T> = std::result::Result<T, String>;
+const UNIVERSE: u16 = 31001;
+const CHANNELS: usize = 512;
+
+struct Session {
+    engine: Engine,
+    revision: u64,
+}
+
+impl Session {
+    fn new() -> Result<Self> {
+        let mut project = Project::demo();
+        project.name = "Schéma Master".into();
+        project.output.enabled = false;
+        project.output.universe = UNIVERSE;
+        project.fixtures.truncate(2);
+        project.content = BTreeMap::new();
+        project.director = vec![None];
+        for (index, fixture) in project.fixtures.iter_mut().enumerate() {
+            let slot = index + 1;
+            fixture.name = format!("Tap {slot} dimmer");
+            fixture.model = FixtureModel::Dimmer;
+            fixture.dmx_model = None;
+            fixture.universe = UNIVERSE;
+            fixture.address = slot as u16;
+            let stack = scenic::parse(&format!(
+                "name: Tap {slot}\nstack:\n  Create.Value.Audio.PeakPower:\n    Slot: {slot}\n"
+            ))?;
+            project.content.insert(fixture.id.clone(), vec![Some(stack)]);
+        }
+        Ok(Self { engine: Engine::new(project)?, revision: 0 })
+    }
+
+    fn document(&self) -> &Project {
+        self.engine.project()
+    }
+
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn replace(&mut self, expected: u64, project: Project) -> Result<u64> {
+        if expected != self.revision() {
+            return Err("The graph revision has changed".into());
+        }
+        let next = self.revision.checked_add(1).ok_or("Revision limit")?;
+        self.restore(project)?;
+        self.revision = next;
+        Ok(next)
+    }
+
+    fn restore(&mut self, mut project: Project) -> Result<()> {
+        let mut addresses = BTreeSet::new();
+        if project.fixtures.is_empty() || project.fixtures.len() > 2
+            || project.fixtures.iter().any(|fixture| {
+                fixture.universe != UNIVERSE || fixture.model != FixtureModel::Dimmer
+                    || fixture.dmx_model.is_some() || !(1..=512).contains(&fixture.address)
+                    || !addresses.insert(fixture.address)
+            })
+        {
+            return Err("Use one or two dimmers with distinct addresses in universe 31001".into());
+        }
+        project.output.enabled = false;
+        self.engine = Engine::new(project)?;
+        Ok(())
+    }
+
+    fn tick(&mut self, peak: [f32; 3], rms: [f32; 3], dt: f32) -> Result<[u8; CHANNELS]> {
+        for (slot, (peak, level)) in peak.into_iter().zip(rms).enumerate() {
+            self.engine.apply(Command::Input {
+                event: Event::Audio {
+                    slot,
+                    audio: Audio {
+                        peak: f64::from(peak.clamp(0.0, 1.0)),
+                        level: f64::from(level.clamp(0.0, 1.0)),
+                        ..Audio::default()
+                    },
+                },
+            })?;
+        }
+        self.engine.tick(f64::from(dt));
+        let snapshot = self.engine.snapshot();
+        if let Some(error) = snapshot.diagnostics.first() {
+            return Err(error.clone());
+        }
+        let mut frame = [0; CHANNELS];
+        if let Some(channels) = snapshot.universes.get(&UNIVERSE) {
+            let length = channels.len().min(CHANNELS);
+            frame[..length].copy_from_slice(&channels[..length]);
+        }
+        Ok(frame)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_two_distinct_addresses_and_rejects_overlap() {
+        let mut session = Session::new().unwrap();
+        let mut document = session.document().clone();
+        document.fixtures[0].address = 17;
+        document.fixtures[1].address = 101;
+        session.replace(0, document.clone()).unwrap();
+        let frame = session.tick([0.0, 0.2, 0.6], [0.0, 0.1, 0.5], 1.0 / 30.0).unwrap();
+        assert_eq!(frame[16], 51);
+        assert_eq!(frame[100], 153);
+        document.fixtures[1].address = 17;
+        assert!(session.replace(1, document.clone()).is_err());
+        assert!(session.replace(0, document).is_err());
+        assert_eq!(session.revision(), 1);
+        assert_eq!(session.document().fixtures[1].address, 101);
+    }
+
+    #[test]
+    fn two_taps_can_share_one_fixture_with_an_explicit_merge() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        let removed = project.fixtures.pop().unwrap();
+        project.content.remove(&removed.id);
+        let graph = scenic::parse(
+            "name: Merge\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Audio.PeakPower:\n          Slot: 1\n      - Create.Value.Audio.PeakPower:\n          Slot: 2\n",
+        ).unwrap();
+        project.content.insert(project.fixtures[0].id.clone(), vec![Some(graph)]);
+        session.replace(0, project).unwrap();
+        let frame = session.tick([0.0, 0.2, 0.6], [0.0; 3], 0.033).unwrap();
+        assert_eq!(frame[0], 204);
+        assert_eq!(frame[1], 0);
+        let frame = session.tick([0.0, 0.2, 0.0], [0.0; 3], 0.033).unwrap();
+        assert_eq!(frame[0], 51);
+    }
+}

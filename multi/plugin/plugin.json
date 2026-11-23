@@ -1,0 +1,14 @@
+{
+  "name": "Schema Session",
+  "manufacturer": "Schema Lab",
+  "version": "0.1.2",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "ScSs",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "file32": "VST/schema-session-arm32.so",
+  "description": "Two track Audio Taps and one lighting Master for Key 37.",
+  "license": "MIT"
+}

@@ -1,0 +1,127 @@
+use crate::{Result, Session, CHANNELS};
+use schema_rs::model::Project;
+use std::sync::{Arc, Mutex};
+use tokio::sync::oneshot;
+
+pub(crate) const MAX_STATE: usize = 256 * 1024;
+
+pub(crate) struct Prepared {
+    pub expected: u64,
+    pub session: Session,
+    pub reply: oneshot::Sender<Result<u64>>,
+}
+
+pub(crate) struct Shared {
+    session: Mutex<Session>,
+    pending: Mutex<Option<Prepared>>,
+}
+
+impl Shared {
+    fn new() -> Result<Arc<Self>> {
+        Ok(Arc::new(Self { session: Mutex::new(Session::new()?), pending: Mutex::new(None) }))
+    }
+
+    pub fn state(&self) -> (u64, Project) {
+        let session = self.session.lock().unwrap();
+        (session.revision(), session.document().clone())
+    }
+
+    pub(crate) fn with_session<T>(&self, operation: impl FnOnce(&mut Session) -> T) -> T {
+        operation(&mut self.session.lock().unwrap())
+    }
+
+    pub fn enqueue(&self, prepared: Prepared) -> Result<()> {
+        let mut pending = self.pending.lock().unwrap();
+        if pending.is_some() {
+            return Err("A graph is waiting to activate".into());
+        }
+        *pending = Some(prepared);
+        Ok(())
+    }
+
+    fn pulse(&self, values: Option<([f32; 3], [f32; 3], f32)>) -> Result<[u8; CHANNELS]> {
+        let pending = self.pending.lock().unwrap().take();
+        let mut live = self.session.lock().unwrap();
+        if let Some(mut pending) = pending {
+            let result = if pending.expected != live.revision() {
+                Err("The graph revision has changed".into())
+            } else if let Some(next) = live.revision().checked_add(1) {
+                pending.session.revision = next;
+                *live = pending.session;
+                Ok(next)
+            } else {
+                Err("The graph revision limit was reached".into())
+            };
+            let _ = pending.reply.send(result);
+        }
+        match values {
+            Some((peak, rms, dt)) => live.tick(peak, rms, dt),
+            None => Ok([0; CHANNELS]),
+        }
+    }
+
+    fn restore(&self, bytes: &[u8]) -> Result<()> {
+        let mut replacement = Session::new()?;
+        let project = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
+        replacement.restore(project)?;
+        let mut current = self.session.lock().unwrap();
+        replacement.revision = current.revision().checked_add(1).ok_or("Revision limit was reached")?;
+        *current = replacement;
+        Ok(())
+    }
+}
+
+pub struct Handle {
+    pub(crate) shared: Arc<Shared>,
+    pub(crate) server: Mutex<Option<crate::web::Server>>,
+}
+
+#[no_mangle]
+pub extern "C" fn schema_session_create() -> *mut Handle {
+    Shared::new().map(|shared| Box::into_raw(Box::new(Handle { shared, server: Mutex::new(None) })))
+        .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_destroy(handle: *mut Handle) {
+    if !handle.is_null() {
+        drop(Box::from_raw(handle));
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_write_state(
+    handle: *const Handle, destination: *mut u8, capacity: usize,
+) -> usize {
+    let Some(handle) = handle.as_ref() else { return 0 };
+    let (_, project) = handle.shared.state();
+    let Ok(bytes) = serde_json::to_vec(&project) else { return 0 };
+    if destination.is_null() || bytes.len() > capacity || bytes.len() > MAX_STATE {
+        return 0;
+    }
+    std::ptr::copy_nonoverlapping(bytes.as_ptr(), destination, bytes.len());
+    bytes.len()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_read_state(
+    handle: *const Handle, source: *const u8, length: usize,
+) -> bool {
+    let Some(handle) = handle.as_ref() else { return false };
+    !source.is_null() && length <= MAX_STATE
+        && handle.shared.restore(std::slice::from_raw_parts(source, length)).is_ok()
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_pulse(
+    handle: *const Handle, peak: *const [f32; 3], rms: *const [f32; 3],
+    dt: f32, destination: *mut [u8; CHANNELS],
+) -> bool {
+    let Some(handle) = handle.as_ref() else { return false };
+    let values = peak.as_ref().zip(rms.as_ref()).map(|(&peak, &rms)| (peak, rms, dt));
+    let Ok(frame) = handle.shared.pulse(values) else { return false };
+    if let Some(destination) = destination.as_mut() {
+        *destination = frame;
+    }
+    true
+}

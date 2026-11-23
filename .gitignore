@@ -1,0 +1,9 @@
+/.build/
+/multi/plugin/build/
+/multi/session_test.exe
+/multi/session_test.pdb
+/multi/relay-test.exe
+/multi/relay-test.pdb
+/multi/schema-usb-dmx-relay
+/multi/schema-session-key37-*.zip
+__pycache__/

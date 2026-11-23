@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Schéma on MPC</title>
+<h1>Schéma on MPC</h1>
+<form id="pair">
+  <label>PIN from the Master insert <input id="pin" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label>
+  <button>Pair</button>
+</form>
+<p><a href="/app">Open Schéma Studio</a></p>
+<button id="apply" disabled>Apply Studio draft to MPC</button>
+<p id="status" role="status"></p>
+<script src="/mpc/apply.js"></script>
+</html>

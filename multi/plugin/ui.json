@@ -1,0 +1,36 @@
+{
+  "kit": "cyan",
+  "qlinkGroups": "rows",
+  "pages": [
+    {
+      "name": "Session",
+      "controls": [
+        {"param": "Role", "widget": "switch"},
+        {"param": "Output", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Route", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Source", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
+    },
+    {
+      "name": "Studio",
+      "controls": [
+        {"param": "Studio", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Pair PIN", "widget": "knob", "visibleWhen": {"param": "Studio", "choice": "On"}},
+        {"param": "Studio address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
+    },
+    {
+      "name": "Edit",
+      "controls": [
+        {"param": "Fixture", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Property", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block type", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Value", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Patch address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Edit", "widget": "knob", "overlay": "menu", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Commit", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
+    }
+  ]
+}

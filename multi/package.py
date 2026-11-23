@@ -1,0 +1,27 @@
+"""Package the installed Key 37 build with its matching USB-DMX relay."""
+
+import json
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
+
+root = Path(__file__).resolve().parents[1]
+pilot = root / "multi"
+plugin = pilot / "plugin/build/Schema Lab - VST - Schema Session"
+version = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))["version"]
+output = pilot / f"schema-session-key37-{version}.zip"
+
+with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=8) as archive:
+    for file in sorted(plugin.rglob("*")):
+        if file.is_file():
+            archive.write(file, file.relative_to(plugin.parent).as_posix())
+    archive.write(pilot / "README.md", "INSTALL.md")
+    archive.write(pilot / "schema-usb-dmx-relay", "USB-DMX/schema-usb-dmx-relay")
+    for name in ("install-usb-dmx.sh", "schema-usb-dmx.service"):
+        archive.write(root / "lighting" / name, f"USB-DMX/{name}")
+    archive.write(root / "sdk/LICENSE", "LICENSE-inMusic-SDK.txt")
+    archive.write(root / "deps/schema-rs/LICENSE", "LICENSE-schema-rs.txt")
+
+with ZipFile(output) as archive:
+    if damaged := archive.testzip():
+        raise RuntimeError(f"Damaged ZIP member: {damaged}")
+    print(f"{output}: {len(archive.namelist())} files, {output.stat().st_size} bytes")

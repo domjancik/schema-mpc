@@ -1,0 +1,6 @@
+[submodule "sdk"]
+	path = sdk
+	url = https://github.com/inmusic-software/mpc-plugin-builder-sdk.git
+[submodule "deps/schema-rs"]
+	path = deps/schema-rs
+	url = https://github.com/domjancik/schema-rs.git

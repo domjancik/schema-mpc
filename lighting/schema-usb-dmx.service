@@ -1,0 +1,15 @@
+[Unit]
+Description=Schéma USB-DMX relay
+After=local-fs.target
+
+[Service]
+Type=simple
+EnvironmentFile=/data/schema-usb-dmx/device.conf
+ExecStart=/data/schema-usb-dmx/schema-usb-dmx-relay ${SCHEMA_DMX_DEVICE} 0
+RuntimeDirectory=schema-usb-dmx
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
