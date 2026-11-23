@@ -76,7 +76,11 @@ if session_probe:
         "Patch status": (320, 244),
         "New address": (30, 244),
     })
-    tui["pageData"]["replacementStrings"].append(
+    # A generated 0/1 replacement takes precedence over the VST display text.
+    readout_handles = {f"Parameter {index}" for index, _ in readouts.values()}
+    replacements = tui["pageData"]["replacementStrings"]
+    replacements[:] = [entry for entry in replacements if entry["key"] not in readout_handles]
+    replacements.append(
         {"key": "Parameter 63", "value": ["Closed", "Add input", "Insert below", "Delete block", "Exchange block"]},
     )
 
@@ -86,6 +90,9 @@ def captioned_image(original, name, label, active):
         image = source.convert("RGBA")
     draw = ImageDraw.Draw(image)
     font = ImageFont.truetype(str(fonts), 19)
+    if font.getlength(label) > image.width - 6:
+        font_size = int(19 * (image.width - 6) / font.getlength(label))
+        font = ImageFont.truetype(str(fonts), font_size)
     fill = "#082630" if active else "#f6f8fb"
     draw.text((image.width / 2, image.height / 2), label, font=font, fill=fill, anchor="mm")
     image.save(folder / name)

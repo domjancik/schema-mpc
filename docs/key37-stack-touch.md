@@ -112,3 +112,11 @@ An instrument can receive MPC pad notes through the track. Effects receive no MI
 Use a silent instrument on a dedicated control track as the first experiment. Route pad input to the active Schéma Master over local IPC. Assign the same pads to visible grid cells in selection mode and catalog entries in Add mode. Confirm note routing and whether it still works when the Master editor or another track has focus. Verify external or native pad LED feedback separately before depending on it. The Master continues to own the project graph and output.
 
 The instrument should also expose ordinary routed MIDI as graph sources. Preserve the channel and note or controller number when forwarding messages to the Master. Start with note gate, velocity, CC, pitch bend and aftertouch so played or sequenced MIDI can drive a graph independently of the pad shortcuts.
+
+## Fixture patch and Art-Net destination
+
+Schéma Session 0.1.26 exposes the fixture model, pixel count, DMX start address, and Art-Net destination on **Patch**. A fixture edit is applied as a group. Save the project to retain it and the destination. **Use SD IP** restores the package default. The Studio **Output** model editor provides custom channel layouts.
+
+The Key 37 test set Fixture A to RGB, 12 pixels, starting at DMX 091. With the test arrangement playing, the PC received 20 full ArtDMX frames at 192.168.1.106:6454, port-address 31001. DMX 091–126 carried levels of 0 and 69 during capture. The saved test project, schemapatchcheck.xpj, contains the 12-pixel RGB patch and explicit IP in the Master state. Overlap rejection and migration from older project state were verified in the worker tests.
+
+[Patch screenshot](evidence/36-key37-fixture-patch.png) · [11-second Patch demo](evidence/37-key37-fixture-patch.mp4)

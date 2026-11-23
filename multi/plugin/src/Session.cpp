@@ -625,7 +625,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 125;
+        info.version = 126;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
