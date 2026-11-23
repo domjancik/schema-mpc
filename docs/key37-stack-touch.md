@@ -81,6 +81,10 @@ Schéma Session 0.1.21 shows up to three editable parameter values on the right 
 
 Q2's playhead glides between property zones while retaining the 260 ms repeat interval. The playhead follows horizontal touch drags and settles at the center of the selected zone. Q3 uses the same labeled zones and border ticks for switches and enum values. Continuous parameters use a full-width value bar. Double-tap the displayed value for exact numeric entry.
 
+On the Key 37, moving from Crossfade's Fader to Shape showed two intermediate Q2 playhead positions in the recording. Dragging the Q3 timeline switched Shape from Linear to Sine and immediately updated the card readout. The test returned Shape to Linear. With the saved project playing, the USB-DMX relay sent 301 channel 1 frames in 10 seconds, including 156 nonzero frames.
+
+[Card values and LFO choices](evidence/30-key37-card-values.png) · [Crossfade Shape](evidence/31-key37-crossfade-shape.png) · [Hardware recording](evidence/32-key37-value-timeline.mp4)
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).
