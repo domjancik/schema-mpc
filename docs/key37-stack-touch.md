@@ -17,4 +17,12 @@ The prototype uses fixed touch slots. Unused slots keep their backgrounds, unbou
 
 Schéma Rework identified the current style source as `domjancik/schema-rs` at `366084c3b27be4d4494241a0f3cfde7bb749165c`. Use `web/stack-layout.js` for geometry and `web/stack-editor.css`, `web/interface.css` and `web/style.css` for card chrome and dark colors. Keep the top studs and bottom recess of the touching shells, the parent span across its input columns, the category palette, and the mint selection outline. Keep the selected block's properties and physical Q-Link assignments visible next to the grid.
 
+Q1 moves block selection. The selected outline is its feedback. Start property assignments at Q2. The wireframe predates this mapping. The 0.1.7 stack probe maps the first knob in the active bank to Block, the second to Property and the third to New value.
+
 The next hardware check is a two-column by three-row viewport. It needs to show the same stack before and after inserting at a seam, including a wide parent, correct hit targets over the full parent span, and a property edit on a physical Q-Link.
+
+## Instrument pad spike
+
+An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).
+
+Use a silent instrument on a dedicated control track as the first experiment. Route pad input to the active Schéma Master over local IPC. Assign the same pads to visible grid cells in selection mode and catalog entries in Add mode. Confirm note routing and whether it still works when the Master editor or another track has focus. Verify external or native pad LED feedback separately before depending on it. The Master continues to own the project graph and output.

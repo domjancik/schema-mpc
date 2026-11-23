@@ -15,6 +15,10 @@ with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=8) as archive:
         if file.is_file():
             archive.write(file, file.relative_to(plugin.parent).as_posix())
     archive.write(pilot / "README.md", "INSTALL.md")
+    for name in ("mpc_project.py", "Read-MpcText.ps1"):
+        archive.write(pilot / name, f"multi/{name}")
+    for image in sorted((pilot / "project_landmarks").glob("*.png")):
+        archive.write(image, f"multi/project_landmarks/{image.name}")
     archive.write(pilot / "schema-usb-dmx-relay", "USB-DMX/schema-usb-dmx-relay")
     for name in ("install-usb-dmx.sh", "schema-usb-dmx.service"):
         archive.write(root / "lighting" / name, f"USB-DMX/{name}")

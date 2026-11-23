@@ -123,18 +123,18 @@ def stack_tab(tab):
             "handle remapping": {"version": 1, "map": mapping}, "bounds": geometry,
         })
 
-    add("Stack heading", (24, 20, 640, 52), fixed="Block stack")
+    add("Stack heading", (24, 20, 640, 52), 7, "Block stack")
     for index in range(5):
         add(f"Block row {index + 1}", (24, 80 + 70 * index, 642, 60), 32 + index,
             action="Toggle Switch")
     add("Wrap", (24, 438, 642, 62), 37, "+ Wrap Clamp", "Toggle Switch")
     add("Previous", (24, 514, 312, 60), 38, "Previous rows", "Toggle Switch")
     add("Next", (354, 514, 312, 60), 39, "Next rows", "Toggle Switch")
-    add("Selection heading", (696, 20, 550, 52), fixed="Selected block")
+    add("Selection heading", (696, 20, 550, 52), 7, "Selected block")
     add("Selection", (696, 78, 550, 60), 7)
-    add("Property heading", (696, 160, 550, 48), fixed="Q13   Property")
+    add("Property heading", (696, 160, 550, 48), 8, "Q2   Property")
     add("Property value", (696, 214, 550, 60), 8, action="Q-Link")
-    add("New value heading", (696, 296, 550, 48), fixed="Q14   New value")
+    add("New value heading", (696, 296, 550, 48), 22, "Q3   New value")
     add("New value", (696, 350, 550, 60), 22, action="Q-Link")
     add("Apply value", (696, 438, 550, 62), 24, "Set property", "Toggle Switch")
     add("Status", (696, 514, 550, 60), 21)
@@ -208,7 +208,7 @@ if session_probe:
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
             entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
-            entry["Q-Links"].update({"Q-Link 13": 8, "Q-Link 14": 22})
+            entry["Q-Links"].update({"Q-Link 13": 7, "Q-Link 14": 8, "Q-Link 15": 22})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

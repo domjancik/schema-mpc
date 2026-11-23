@@ -24,6 +24,20 @@ Turn on Studio in the Master, then open the URL shown under **Studio address** f
 
 Save the MPC project to retain native edits. The native pages cover the first stack layer for one or two dimmers on universe 31001. Use Studio for additional layers, driver graphs, and property types such as colors and curves.
 
+## Script project saves and loads
+
+On Windows, use the connected MPC Remote Screen Viewer with Control on, scaling off, and the full 1280×800 frame visible. Start the Key 37 in Main Mode, keep the viewer in the foreground, and leave its Browser shortcut in the fourth position on the menu. Bookmark `[MPC-KEYS-37]/Projects` in slot 3. The script uses Python with Pillow, NumPy, OpenCV, and pywin32, and the Windows English OCR language pack.
+
+```powershell
+python multi/mpc_project.py save-copy schema-checkpoint
+python multi/mpc_project.py load schema-checkpoint
+python multi/mpc_project.py round-trip schema-new-test
+```
+
+Use a basename without `.xpj`. `save-copy` creates a new file. `round-trip` saves and reloads that copy in one command. Save current work first when running standalone `load`. The script verifies the filename before clicking Save or Load and verifies the project title back in Main Mode. It stops on an unexpected dialog, ambiguous browser search, or lost viewer focus, and never dismisses discard or overwrite confirmations. Use `--verify-ssh` for an independent SD file check, with `--host` and `--known-hosts` if needed.
+
+On the Key 37, the viewer-only round trip saved `mpcaudit4.xpj` in 16.6 seconds and reloaded it in 14.2 seconds. [MPC viewer screenshot after reload](../docs/evidence/09-scripted-project-reload.png)
+
 ## Build and check
 
 The source repository includes build instructions for the ARM plugin and relay, native checks, and the hardware verification screenshots.
