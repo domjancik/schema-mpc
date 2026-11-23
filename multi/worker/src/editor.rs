@@ -4,7 +4,7 @@ use serde_json::Value;
 use std::sync::OnceLock;
 
 const STACK_PAGE_ROWS: usize = 5;
-const GRID_COLUMNS: usize = 2;
+const GRID_COLUMNS: usize = 3;
 const GRID_ROWS: usize = 3;
 const GRID_CELLS: usize = GRID_COLUMNS * GRID_ROWS;
 
@@ -58,6 +58,13 @@ struct GridCard<'a> {
     depth: usize,
     width: usize,
     studs: usize,
+}
+
+struct GridLayout<'a> {
+    cards: Vec<GridCard<'a>>,
+    selection: GridCard<'a>,
+    left: usize,
+    bottom: usize,
 }
 
 fn place_cards<'a>(node: &'a Node, column: usize, depth: usize, cards: &mut Vec<GridCard<'a>>) -> usize {
@@ -139,17 +146,42 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
 }
 
 impl Session {
-    fn grid(&self, fixture: usize, selected: usize) -> [Option<GridCard<'_>>; GRID_CELLS] {
+    fn grid_layout(&self, fixture: usize, selected: usize) -> Option<GridLayout<'_>> {
         let project = self.document();
         let root = project.fixtures.get(fixture).and_then(|fixture| project.content.get(&fixture.id))
-            .and_then(|layers| layers.first()).and_then(Option::as_ref).map(|stack| &stack.root);
-        let mut viewport = [None; GRID_CELLS];
-        let Some(root) = root else { return viewport };
+            .and_then(|layers| layers.first()).and_then(Option::as_ref).map(|stack| &stack.root)?;
         let mut cards = Vec::new();
         place_cards(root, 0, 0, &mut cards);
-        let selected = cards[selected.min(cards.len() - 1)];
-        let left = selected.column.min(cards[0].width.saturating_sub(GRID_COLUMNS));
-        let bottom = selected.depth.saturating_sub(GRID_ROWS - 1);
+        let selection = cards[selected.min(cards.len() - 1)];
+        let left = selection.column.min(cards[0].width.saturating_sub(GRID_COLUMNS));
+        let bottom = selection.depth.saturating_sub(GRID_ROWS - 1);
+        Some(GridLayout { cards, selection, left, bottom })
+    }
+
+    fn grid_neighbor(&self, fixture: usize, selected: usize, edge: usize) -> Option<usize> {
+        let GridLayout { cards, selection, left, bottom } = self.grid_layout(fixture, selected)?;
+        let right = left + GRID_COLUMNS;
+        let top = bottom + GRID_ROWS;
+        cards.into_iter().take(64).filter_map(|card| {
+            let end = card.column + card.width;
+            let intersects = card.column < right && end > left;
+            // First minimize the distance to the edge, then stay in the current lane.
+            let cost = match edge {
+                0 if end <= left => (left - end, card.depth.abs_diff(selection.depth)),
+                1 if card.column >= right => (card.column - right, card.depth.abs_diff(selection.depth)),
+                2 if card.depth >= top && intersects => (card.depth - top, card.column.abs_diff(selection.column)),
+                3 if card.depth < bottom && intersects => (bottom - card.depth, card.column.abs_diff(selection.column)),
+                _ => return None,
+            };
+            Some((cost, card.block))
+        }).min().map(|(_, block)| block)
+    }
+
+    fn grid(&self, fixture: usize, selected: usize) -> [Option<GridCard<'_>>; GRID_CELLS] {
+        let mut viewport = [None; GRID_CELLS];
+        let Some(GridLayout { cards, left, bottom, .. }) = self.grid_layout(fixture, selected) else {
+            return viewport;
+        };
         for mut card in cards {
             if card.block >= 64 || card.depth < bottom || card.depth >= bottom + GRID_ROWS
                 || card.column + card.width <= left || card.column >= left + GRID_COLUMNS
@@ -313,12 +345,17 @@ impl Session {
     }
 
     fn label(&self, kind: u32, fixture: usize, block: usize, field: usize, candidate: usize) -> String {
-        if (11..11 + GRID_CELLS as u32).contains(&kind) {
-            return self.grid(fixture, block)[(kind - 11) as usize]
+        if (32..32 + GRID_CELLS as u32).contains(&kind) {
+            return self.grid(fixture, block)[(kind - 32) as usize]
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
         }
         if kind == 18 {
-            return scenic::catalog().get(candidate).map_or("", |item| grid_name(item.key)).to_owned();
+            return scenic::catalog().get(candidate).map_or("", catalog_name).to_owned();
+        }
+        if kind == 22 {
+            return scenic::catalog().get(candidate).map_or_else(String::new, |item| {
+                item.key.rsplit_once('.').map_or(String::new(), |(path, _)| path.replace('.', " / "))
+            });
         }
         if kind == 2 {
             return scenic::catalog().get(candidate).map_or("Choose type", |item| display_name(item.key)).to_owned();
@@ -403,18 +440,49 @@ pub extern "C" fn schema_session_catalog_size() -> usize {
     scenic::catalog().len()
 }
 
+fn catalog_family(key: &str) -> usize {
+    match key.split('.').next() {
+        Some("Create") => 0,
+        Some("Modify") => 1,
+        Some("Combine") => 2,
+        _ => 3,
+    }
+}
+
+fn catalog_name(item: &scenic::Behavior) -> &str {
+    item.info.get("name").and_then(Value::as_str).unwrap_or_else(|| grid_name(item.key))
+}
+
 #[no_mangle]
-pub extern "C" fn schema_session_grid_catalog(position: usize) -> usize {
-    static ORDER: OnceLock<Vec<usize>> = OnceLock::new();
+pub extern "C" fn schema_session_grid_catalog(family: usize, position: usize) -> usize {
+    static ORDER: OnceLock<[Vec<usize>; 4]> = OnceLock::new();
     let order = ORDER.get_or_init(|| {
         let catalog = scenic::catalog();
-        let favorites = ["Modify.Value.Clamp", "Create.Value.Constant", "Combine.Add",
-                         "Create.Value.Audio.PeakPower", "Combine.Multiply"];
-        let mut order: Vec<_> = favorites.iter().filter_map(|key| catalog.iter().position(|item| item.key == *key)).collect();
-        order.extend((0..catalog.len()).filter(|index| !favorites.contains(&catalog[*index].key)));
-        order
+        let favorites = ["Create.Value.Constant", "Create.Value.Audio.PeakPower", "Create.Value.LFO",
+                         "Modify.Value.Clamp", "Combine.Add", "Combine.Multiply"];
+        let mut groups: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
+        for (index, item) in catalog.iter().enumerate() {
+            groups[catalog_family(item.key)].push(index);
+        }
+        for group in &mut groups {
+            group.sort_by_key(|&index| {
+                let item = &catalog[index];
+                (favorites.iter().position(|&key| item.key == key).unwrap_or(favorites.len()),
+                 item.key.rsplit_once('.').map_or("", |(path, _)| path), catalog_name(item))
+            });
+        }
+        groups
     });
-    order.get(position).copied().unwrap_or(usize::MAX)
+    order.get(family).and_then(|items| items.get(position)).copied().unwrap_or(usize::MAX)
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_neighbor(
+    handle: *const Handle, fixture: usize, selected: usize, edge: usize,
+) -> i32 {
+    let Some(handle) = handle.as_ref() else { return -1 };
+    handle.shared.with_session(|session| session.grid_neighbor(fixture, selected, edge))
+        .map_or(-1, |block| block as i32)
 }
 
 #[no_mangle]
@@ -435,9 +503,8 @@ pub unsafe extern "C" fn schema_session_grid_cell(
     let Some(handle) = handle.as_ref() else { return -1 };
     handle.shared.with_session(|session| {
         let Some(card) = session.grid(fixture, selected).get(cell).copied().flatten() else { return -1 };
-        let category = if card.node.behavior.starts_with("Modify.") { 1 }
-            else if card.node.behavior.starts_with("Combine.") { 2 } else { 0 };
-        let style = (category * 3 + card.studs) * 2 + usize::from(card.block == selected);
+        let category = catalog_family(&card.node.behavior);
+        let style = (category * 4 + card.studs) * 2 + usize::from(card.block == selected);
         (card.block | (card.width << 6) | (style << 8)) as i32
     })
 }
@@ -561,8 +628,9 @@ mod tests {
         session.replace(session.revision(), doc).unwrap();
         let grid = session.grid(0, 1);
         assert_eq!(grid.map(|c| c.map(|c| (c.block, c.width, c.studs))), [
-            Some((2, 1, 0)), None, Some((1, 1, 1)), Some((3, 1, 0)),
-            Some((0, 2, 2)), None,
+            Some((2, 1, 0)), None, None,
+            Some((1, 1, 1)), Some((3, 1, 0)), None,
+            Some((0, 2, 2)), None, None,
         ]);
     }
 
@@ -576,7 +644,7 @@ mod tests {
         ).unwrap());
         session.replace(0, doc).unwrap();
         session.tick([0.; crate::METERS], [0.; crate::METERS], 0.03).unwrap();
-        assert_eq!(session.grid_feedback(0, 1), [0, 0, 9, 1, 9, 0]);
+        assert_eq!(session.grid_feedback(0, 1), [0, 0, 0, 9, 1, 0, 9, 0, 0]);
     }
 
     #[test]
@@ -623,14 +691,36 @@ mod tests {
     }
 
     #[test]
-    fn native_picker_reaches_all_catalog_entries() {
+    fn grid_keeps_three_inputs_visible_and_can_follow_both_horizontal_edges() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        doc.content.get_mut(&doc.fixtures[0].id).unwrap()[0] = Some(scenic::parse(
+            "name: Wide\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant\n      - Create.Value.Constant\n      - Create.Value.Constant\n      - Create.Value.Constant\n      - Create.Value.Constant\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        assert_eq!(session.grid(0, 0)[3..6].iter().flatten().count(), 3);
+        let right = session.grid_neighbor(0, 0, 1).unwrap();
+        assert_eq!(right, 4);
+        assert!(session.grid_neighbor(0, right, 0).is_some());
+        assert!(session.grid_neighbor(0, right, 1).is_none());
+    }
+
+    #[test]
+    fn native_picker_categories_partition_the_catalog() {
         let catalog = scenic::catalog();
-        assert_eq!(catalog[schema_session_grid_catalog(1)].key, "Create.Value.Constant");
-        let choices = (0..catalog.len()).map(|position| schema_session_grid_catalog(position))
-            .collect::<std::collections::BTreeSet<_>>();
+        let mut choices = std::collections::BTreeSet::new();
+        for family in 0..4 {
+            let mut offset = 0;
+            loop {
+                let index = schema_session_grid_catalog(family, offset);
+                let Some(item) = catalog.get(index) else { break };
+                assert_eq!(catalog_family(item.key), family);
+                assert!(choices.insert(index), "duplicate picker row");
+                offset += 1;
+            }
+            assert!(offset > 0);
+        }
         assert_eq!(choices.len(), catalog.len());
-        assert!(choices.contains(&(catalog.len() - 1)));
-        assert_eq!(schema_session_grid_catalog(catalog.len()), usize::MAX);
     }
 
     #[test]

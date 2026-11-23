@@ -43,6 +43,14 @@ The final build visibly showed the quiet Peak Power and Clamp signal and Timed's
 
 [Live audio Stack](evidence/21-native-live-stack.png) · [Timed rotation](evidence/20-native-rotation.png) · [Delete confirmation](evidence/17-native-delete-confirm.png) · [Branch move mode](evidence/18-native-move-branch.png) · [Live feedback off](evidence/19-native-feedback-off.png)
 
+## Three-column Stack and categorized picker
+
+Schéma Session 0.1.12 shows three columns with the property inspector alongside. Edge chevrons appear when the graph continues in that direction. Tap one to select the nearest hidden block and bring that section into view. Previous block, Next block and Q1 still step through the Stack.
+
+The add and insert pickers use Create, Modify, Combine and Other. Each category has a generated icon and a selected state. Entries use the canonical catalog title and show their behavior path underneath, such as Create / Value / Audio. Add input starts in Create and Insert below starts in Modify. Every catalog entry remains reachable.
+
+Use the Remote Screen Viewer's camera for checkpoints and its Record control for short clips that show navigation, feedback or editing. Keep the clip on the relevant MPC screen and stop recording once the interaction is visible.
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).

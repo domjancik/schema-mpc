@@ -90,6 +90,58 @@ def captioned_image(original, name, label, active):
     image.save(folder / name)
 
 
+GRID_COLUMNS = 3
+CARD_WIDTH = 214
+CARD_PITCH = 224
+CARD_HEIGHT = 142
+CATEGORIES = (
+    ("Create", "#253f38", "#77a394"),
+    ("Modify", "#383244", "#a58abb"),
+    ("Combine", "#293e4b", "#6a9da2"),
+    ("Other", "#343a32", "#a6ac87"),
+)
+
+
+def stack_controls_art():
+    font = ImageFont.truetype(str(fonts), 16)
+    for category, (label, fill, edge) in enumerate(CATEGORIES):
+        strip = Image.new("RGBA", (105, 57 * len(CATEGORIES)))
+        draw = ImageDraw.Draw(strip)
+        for selected in range(len(CATEGORIES)):
+            y = selected * 57
+            current = category == selected
+            ink = edge if current else "#a0b2a6"
+            draw.rounded_rectangle((0, y + 1, 104, y + 55), radius=8,
+                                   fill=fill if current else "#26332c", outline=edge if current else "#35463d",
+                                   width=2 if current else 1)
+            def stroke(points):
+                draw.line([(x, y + offset) for x, offset in points], fill=ink, width=2, joint="curve")
+            if category == 0:
+                stroke(((50, 10), (50, 26)))
+                stroke(((42, 18), (58, 18)))
+            elif category == 1:
+                stroke(((40, 21), (44, 21), (47, 13), (51, 24), (54, 16), (60, 16)))
+            elif category == 2:
+                stroke(((41, 11), (49, 19), (58, 19)))
+                stroke(((41, 27), (49, 19)))
+            else:
+                for x in (44, 53):
+                    for offset in (11, 20):
+                        draw.rectangle((x, y + offset, x + 5, y + offset + 5), outline=ink)
+            draw.text((52, y + 32), label, font=font, anchor="mt", fill="#e1eae3" if current else ink)
+        strip.save(folder / f"schema-category-{category}.png")
+
+    for direction, angle in enumerate((tau / 2, 0, -tau / 4, tau / 4)):
+        art = Image.new("RGBA", (44, 48))
+        draw = ImageDraw.Draw(art)
+        draw.rounded_rectangle((1, 1, 42, 46), radius=9, fill="#202a25", outline="#526e5d")
+        # Transform the same forward-facing chevron for all four edges.
+        points = [(22 + x * cos(angle) - y * sin(angle), 24 + x * sin(angle) + y * cos(angle))
+                  for x, y in ((-4, -7), (4, 0), (-4, 7))]
+        draw.line(points, fill="#72dec2", width=3, joint="curve")
+        art.save(folder / f"schema-edge-{direction}.png")
+
+
 def grid_art():
     background = Image.new("RGB", (1280, 628), "#111716")
     canvas = ImageDraw.Draw(background)
@@ -125,19 +177,22 @@ def grid_art():
         draw.line((11, y, 11 + round(7 * sin(angle)), y - round(7 * cos(angle))), fill="#72dec2", width=2)
     activity.save(folder / "schema-activity.png")
 
-    for width in (306, 624):
-        height = 142
-        strip = Image.new("RGBA", (width, height * 18))
-        for index, (label, fill, edge) in enumerate((
-            ("CREATE", "#253f38", "#77a394"),
-            ("MODIFY", "#383244", "#a58abb"),
-            ("COMBINE", "#293e4b", "#6a9da2"),
-        )):
-            for studs in range(3):
+    for span in range(1, GRID_COLUMNS + 1):
+        width = CARD_WIDTH + (span - 1) * CARD_PITCH
+        height = CARD_HEIGHT
+        tile_height = 124
+        strip = Image.new("RGBA", (width, tile_height * 32))
+        for index, (label, fill, edge) in enumerate(CATEGORIES):
+            for studs in range(4):
                 shape = Image.new("L", (width * 2, height * 2))
                 mask = ImageDraw.Draw(shape)
                 mask.rounded_rectangle((4, 24, width * 2 - 5, height * 2 - 4), radius=24, fill=255)
-                centers = [width] if studs == 1 else [306, 2 * width - 306] if studs == 2 else []
+                centers = {
+                    0: [],
+                    1: [width],
+                    2: [CARD_WIDTH, 2 * width - CARD_WIDTH],
+                    3: [CARD_WIDTH, width, 2 * width - CARD_WIDTH],
+                }[studs]
                 for center in centers:
                     mask.rounded_rectangle((center - 24, 4, center + 24, 44), radius=10, fill=255)
                 mask.rounded_rectangle((width - 24, (height - 12) * 2, width + 24, height * 2 + 10),
@@ -146,10 +201,10 @@ def grid_art():
                     frame = Image.new("RGBA", shape.size)
                     frame.paste("#72dec2" if selected else edge, (0, 0), shape)
                     frame.paste(fill, (0, 0), shape.filter(ImageFilter.MinFilter(11 if selected else 5)))
-                    ImageDraw.Draw(frame).text((44, 56), label, font=ImageFont.truetype(str(fonts), 34),
+                    ImageDraw.Draw(frame).text((32, 56), label.upper(), font=ImageFont.truetype(str(fonts), 30),
                                                fill=edge, anchor="lt")
-                    frame = frame.resize((width, height), Image.Resampling.LANCZOS)
-                    strip.paste(frame, (0, ((index * 3 + studs) * 2 + selected) * height))
+                    frame = frame.resize((width, tile_height), Image.Resampling.LANCZOS)
+                    strip.paste(frame, (0, ((index * 4 + studs) * 2 + selected) * tile_height))
         strip.save(folder / f"schema-card-{width}.png")
 
 
@@ -159,6 +214,7 @@ def stack_tab(tab):
     controls.clear()
     tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 586"]
     grid_art()
+    stack_controls_art()
 
     def artwork(name, bounds, filename, handle=None, frames=18):
         definition = {"version": 2, "imageType": "FilmStrip" if handle else "Regular",
@@ -172,7 +228,7 @@ def stack_tab(tab):
                            "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds}}
 
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
-            image=None, size=29.0, activity=None):
+            image=None, size=29.0, activity=None, strip=None, detail=None):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
@@ -193,12 +249,24 @@ def stack_tab(tab):
         fill = {"version": 1, "colour": background, "image": image or ""}
         actions = [{"version": 1, "onAction": "Mouse Down", "handler": action,
                     "handleName": "Data", "additionalData": ""}] if action else []
-        children = [] if image else [label]
+        children = [] if image or strip else [label]
         if art:
             children.insert(0, artwork("shell", f"0 0 {bounds[2]} {bounds[3]}",
-                                       f"schema-card-{bounds[2]}.png", "Art"))
+                                       f"schema-card-{bounds[2]}.png", "Art", 32))
         if activity is not None:
-            children.append(artwork("Live output", "22 105 128 21", "schema-activity.png", "Activity", 38))
+            children.append(artwork("Live output", "16 105 128 21", "schema-activity.png", "Activity", 38))
+        if strip:
+            asset, handle, frames = strip
+            children.append(artwork(name, f"0 0 {bounds[2]} {bounds[3]}", asset, "Strip", frames))
+        if detail is not None:
+            label["bounds"]["bounds"] = f"18 2 {bounds[2] - 36} 36"
+            context = deepcopy(label)
+            context["bounds"]["bounds"] = f"18 36 {bounds[2] - 36} 23"
+            context["componentData"]["data"]["handleName"] = "Detail"
+            style = context["componentData"]["data"]["textStyle"]
+            style["font"]["height"] = 20
+            style["colour"] = "ffa0b2a6"
+            children.append(context)
         if slider:
             label["bounds"]["bounds"] = "17 0 122 50"
             drag = deepcopy(label)
@@ -220,6 +288,10 @@ def stack_tab(tab):
             mapping.append({"key": "Art", "value": f"Parameter {art}"})
         if activity is not None:
             mapping.append({"key": "Activity", "value": f"Parameter {activity}"})
+        if strip:
+            mapping.append({"key": "Strip", "value": f"Parameter {handle}"})
+        if detail is not None:
+            mapping.append({"key": "Detail", "value": f"Parameter {detail}"})
         geometry = {**master_bounds, "acceptsHWFocus": "No", "bounds": " ".join(map(str, bounds))}
         if visible:
             geometry["additionalInvalidatingHandles"] = [
@@ -233,23 +305,35 @@ def stack_tab(tab):
         })
 
     controls.append(artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
-    add("Stack heading", (71, 18, 420, 50), 7, "Block stack")
-    add("Live feedback", (540, 18, 154, 50), 74, action="Toggle Switch")
+    add("Stack heading", (48, 18, 278, 50), 7, "Block stack")
+    add("Live feedback", (574, 18, 154, 50), 74, action="Toggle Switch")
+
+    def grid_parameter(base, extension, cell):
+        return base + cell if cell < 6 else extension + cell - 6
+
     seams = []
-    for cell in range(6):
-        row, column = divmod(cell, 2)
-        for state in (1, 2, 3, 4) if column == 0 else (1, 3):
-            width = 306 if state % 2 else 624
-            x, y = 71 + column * 318, 77 + row * 130
-            add(f"Cell {cell} {state}", (x, y, width, 142), 40 + cell,
-                action="Toggle Switch", art=52 + cell, visible=((46 + cell, state, 5),), size=36.0, activity=75 + cell)
-            if state >= 3:
-                seams.append((cell, state, x + width // 2 - 32, y + 116))
-    for cell, state, x, y in seams:
+    for cell in range(9):
+        row, column = divmod(cell, GRID_COLUMNS)
+        shape = grid_parameter(46, 98, cell)
+        hit = grid_parameter(40, 95, cell)
+        style = grid_parameter(52, 101, cell)
+        activity = grid_parameter(75, 104, cell)
+        for span in range(1, GRID_COLUMNS - column + 1):
+            width = CARD_WIDTH + (span - 1) * CARD_PITCH
+            x, y = 58 + column * CARD_PITCH, 77 + row * 130
+            for state in (span, span + GRID_COLUMNS):
+                add(f"Cell {cell} {state}", (x, y, width, CARD_HEIGHT), hit, action="Toggle Switch",
+                    art=style, visible=((shape, state, 7),), size=32.0, activity=activity)
+            seams.append((cell, shape, span + GRID_COLUMNS, x + width // 2 - 32, y + 116))
+    for cell, shape, state, x, y in seams:
         add(f"Insert at {cell} {state}", (x, y, 64, 50), 65, action="Toggle Switch",
-            visible=((46 + cell, state, 5), (63, 0, 4)), image="schema-insert-seam.png")
-    add("Earlier", (71, 535, 301, 57), 38, "Up the stack", "Toggle Switch")
-    add("Later", (398, 535, 297, 57), 39, "Down the stack", "Toggle Switch")
+            visible=((shape, state, 7), (63, 0, 4)), image="schema-insert-seam.png")
+    for edge, (name, x, y) in enumerate((("More left", 10, 260), ("More right", 730, 260),
+                                         ("More inputs", 363, 18), ("More outputs", 363, 542))):
+        add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",
+            visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
+    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
+    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch")
     pane = ((63, 0, 4),)
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
     add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
@@ -282,14 +366,21 @@ def stack_tab(tab):
     add("Cancel delete", (1021, 270, 219, 58), 93, "Cancel", "Toggle Switch", visible=confirm)
     for mode, title in ((1, "Add input"), (2, "Insert below")):
         available = ((63, mode, 4),)
-        add(f"Picker title {mode}", (796, 18, 444, 65), 63, title, visible=available, size=42.0)
-        for index in range(5):
-            add(f"Catalog {mode} {index}", (796, 94 + index * 75, 444, 61), 69 + index,
-                action="Toggle Switch", visible=available, size=34.0)
-        for index, label in enumerate(("Previous", "Next", "Cancel")):
-            param = (67, 68, 66)[index]
-            add(f"{label} {mode}", (796 + index * 151, 505, 142, 62), param, label, "Toggle Switch",
-                visible=available)
+        add(f"Picker title {mode}", (796, 15, 444, 59), 63, title, visible=available, size=42.0)
+        for category in range(len(CATEGORIES)):
+            add(f"Picker category {mode} {category}", (796 + category * 113, 81, 105, 57),
+                107 + category, action="Toggle Switch", visible=available,
+                strip=(f"schema-category-{category}.png", 111, len(CATEGORIES)))
+        for row in range(5):
+            add(f"Catalog {mode} {row}", (796, 153 + row * 65, 444, 60), 69 + row,
+                action="Toggle Switch", visible=(*available, (117 + row, 1, 2)),
+                size=31.0, detail=112 + row)
+        add(f"Previous {mode}", (796, 510, 107, 55), 67, "Prev", "Toggle Switch",
+            visible=(*available, (130, 1, 2)))
+        add(f"Page {mode}", (905, 511, 100, 54), 132, visible=available, size=24.0)
+        add(f"Next {mode}", (1008, 510, 100, 55), 68, "Next", "Toggle Switch",
+            visible=(*available, (131, 1, 2)))
+        add(f"Cancel {mode}", (1118, 510, 122, 55), 66, "Cancel", "Toggle Switch", visible=available)
 
 
 for tab in tui["pageData"]["tabs"]:
