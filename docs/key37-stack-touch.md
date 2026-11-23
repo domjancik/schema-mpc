@@ -45,9 +45,15 @@ The final build visibly showed the quiet Peak Power and Clamp signal and Timed's
 
 ## Three-column Stack and categorized picker
 
-Schéma Session 0.1.12 shows three columns with the property inspector alongside. Edge chevrons appear when the graph continues in that direction. Tap one to select the nearest hidden block and bring that section into view. Previous block, Next block and Q1 still step through the Stack.
+Schéma Session 0.1.14 shows three columns with the property inspector alongside. Edge chevrons appear when the graph continues in that direction. Tap one to select the nearest hidden block and bring that section into view. Previous block, Next block and Q1 still step through the Stack.
 
 The add and insert pickers use Create, Modify, Combine and Other. Each category has a generated icon and a selected state. Entries use the canonical catalog title and show their behavior path underneath, such as Create / Value / Audio. Add input starts in Create and Insert below starts in Modify. Every catalog entry remains reachable.
+
+Q2 shows a numbered position and one tick per editable property. It follows the selected block as its property count changes. Q3 still edits the active property.
+
+The Key 37 recording shows three adjacent blocks, Timed advancing from its first to its third property, the left chevron bringing the LFO branch into view, and the picker changing from Create through Modify to Combine. The demo used an older wide graph. Playback was restored afterward on the new `Projects/schemaaudioliveTT.xpj` copy with the saved 1.15-second LFO and USB-DMX route.
+
+[32-second Key 37 video](evidence/22-key37-stack-navigation.mp4) · [Property ticks](evidence/23-key37-property-ticks.png) · [Categorized picker](evidence/24-key37-categorized-picker.png)
 
 Use the Remote Screen Viewer's camera for checkpoints and its Record control for short clips that show navigation, feedback or editing. Keep the clip on the relevant MPC screen and stop recording once the interaction is visible.
 

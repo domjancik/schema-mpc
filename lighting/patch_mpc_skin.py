@@ -142,6 +142,27 @@ def stack_controls_art():
         art.save(folder / f"schema-edge-{direction}.png")
 
 
+    ruler_width, ruler_height = 417, 22
+    left, right = 6, ruler_width - 7
+    ticks = Image.new("RGBA", (ruler_width, ruler_height * 33))
+    draw = ImageDraw.Draw(ticks)
+    for count in range(1, 33):
+        y = count * ruler_height
+        if count > 1:
+            draw.line((left, y + 11, right, y + 11), fill="#526e5d", width=2)
+        for stop in range(count):
+            x = left + round((right - left) * stop / max(1, count - 1))
+            draw.line((x, y + 6, x, y + 16), fill="#92a89b", width=2)
+    ticks.save(folder / "schema-field-ticks.png")
+    cursor = Image.new("RGBA", (ruler_width, ruler_height * 65))
+    draw = ImageDraw.Draw(cursor)
+    for position in range(65):
+        x = left + round((right - left) * position / 64)
+        y = position * ruler_height + 11
+        draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill="#72dec2")
+    cursor.save(folder / "schema-field-position.png")
+
+
 def grid_art():
     background = Image.new("RGB", (1280, 628), "#111716")
     canvas = ImageDraw.Draw(background)
@@ -312,36 +333,41 @@ def stack_tab(tab):
         return base + cell if cell < 6 else extension + cell - 6
 
     seams = []
+    slot = 0
     for cell in range(9):
         row, column = divmod(cell, GRID_COLUMNS)
-        shape = grid_parameter(46, 98, cell)
         hit = grid_parameter(40, 95, cell)
         style = grid_parameter(52, 101, cell)
         activity = grid_parameter(75, 104, cell)
         for span in range(1, GRID_COLUMNS - column + 1):
             width = CARD_WIDTH + (span - 1) * CARD_PITCH
             x, y = 58 + column * CARD_PITCH, 77 + row * 130
-            for state in (span, span + GRID_COLUMNS):
-                add(f"Cell {cell} {state}", (x, y, width, CARD_HEIGHT), hit, action="Toggle Switch",
-                    art=style, visible=((shape, state, 7),), size=32.0, activity=activity)
-            seams.append((cell, shape, span + GRID_COLUMNS, x + width // 2 - 32, y + 116))
-    for cell, shape, state, x, y in seams:
-        add(f"Insert at {cell} {state}", (x, y, 64, 50), 65, action="Toggle Switch",
-            visible=((shape, state, 7), (63, 0, 4)), image="schema-insert-seam.png")
+            add(f"Cell {cell} {span}", (x, y, width, CARD_HEIGHT), hit, action="Toggle Switch",
+                art=style, visible=((135 + slot, 1, 2),), size=32.0, activity=activity)
+            seams.append((slot, x + width // 2 - 32, y + 116))
+            slot += 1
+    for slot, x, y in seams:
+        add(f"Insert at {slot}", (x, y, 64, 50), 65, action="Toggle Switch",
+            visible=((153 + slot, 1, 2), (171, 1, 2)), image="schema-insert-seam.png")
     for edge, (name, x, y) in enumerate((("More left", 10, 260), ("More right", 730, 260),
                                          ("More inputs", 363, 18), ("More outputs", 363, 542))):
         add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
     add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
     add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch")
-    pane = ((63, 0, 4),)
+    pane = ((171, 1, 2),)
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
     add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
     editable = (*pane, (83, 1, 2))
     normal = (*pane, (90, 0, 2))
     moving = (*pane, (90, 1, 2))
-    add("Property caption", (796, 146, 167, 50), 81, "Q2   Property", visible=pane)
-    add("Property next", (1004, 146, 236, 50), 85, "Next property", "Toggle Switch", visible=editable)
+    add("Property caption", (796, 134, 160, 46), 81, "Q2   Property", visible=pane)
+    add("Property count", (932, 134, 83, 46), 133, visible=editable, size=21.0)
+    add("Property next", (1004, 134, 236, 46), 85, "Next property", "Toggle Switch", visible=editable)
+    add("Property ticks", (814, 181, 417, 22), 133, visible=editable,
+        strip=("schema-field-ticks.png", 133, 33))
+    add("Property pointer", (814, 181, 417, 22), 134, visible=editable,
+        strip=("schema-field-position.png", 134, 65))
     add("Property name", (796, 205, 206, 50), 81, visible=pane, size=25.0)
     add("Property value", (1004, 205, 236, 50), 82, action="Q-Link", visible=editable, slider=True)
     add("Value caption", (796, 255, 205, 42), 82, "Q3   Edit value", visible=editable, size=24.0)
@@ -358,29 +384,28 @@ def stack_tab(tab):
     add("Cancel move", (1021, 474, 219, 54), 89, "Cancel move", "Toggle Switch", visible=moving)
     add("Move hint", (796, 537, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
     add("Edit rejected", (796, 537, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
-    confirm = ((63, 3, 4),)
+    confirm = ((173, 1, 2),)
     add("Confirm heading", (796, 18, 444, 65), 91, "Delete block?", visible=confirm, size=42.0)
     add("Confirm block", (796, 104, 444, 61), 62, visible=confirm, size=36.0)
     add("Confirm hint", (796, 172, 444, 50), 91, "Its inputs stay in the stack", visible=confirm)
     add("Confirm delete", (796, 270, 215, 58), 92, "Delete", "Toggle Switch", visible=confirm)
     add("Cancel delete", (1021, 270, 219, 58), 93, "Cancel", "Toggle Switch", visible=confirm)
-    for mode, title in ((1, "Add input"), (2, "Insert below")):
-        available = ((63, mode, 4),)
-        add(f"Picker title {mode}", (796, 15, 444, 59), 63, title, visible=available, size=42.0)
-        for category in range(len(CATEGORIES)):
-            add(f"Picker category {mode} {category}", (796 + category * 113, 81, 105, 57),
-                107 + category, action="Toggle Switch", visible=available,
-                strip=(f"schema-category-{category}.png", 111, len(CATEGORIES)))
-        for row in range(5):
-            add(f"Catalog {mode} {row}", (796, 153 + row * 65, 444, 60), 69 + row,
-                action="Toggle Switch", visible=(*available, (117 + row, 1, 2)),
-                size=31.0, detail=112 + row)
-        add(f"Previous {mode}", (796, 510, 107, 55), 67, "Prev", "Toggle Switch",
-            visible=(*available, (130, 1, 2)))
-        add(f"Page {mode}", (905, 511, 100, 54), 132, visible=available, size=24.0)
-        add(f"Next {mode}", (1008, 510, 100, 55), 68, "Next", "Toggle Switch",
-            visible=(*available, (131, 1, 2)))
-        add(f"Cancel {mode}", (1118, 510, 122, 55), 66, "Cancel", "Toggle Switch", visible=available)
+    available = ((172, 1, 2),)
+    add("Picker title", (796, 15, 444, 59), 63, visible=available, size=42.0)
+    for category in range(len(CATEGORIES)):
+        add(f"Picker category {category}", (796 + category * 113, 81, 105, 57),
+            107 + category, action="Toggle Switch", visible=available,
+            strip=(f"schema-category-{category}.png", 111, len(CATEGORIES)))
+    for row in range(5):
+        add(f"Catalog {row}", (796, 153 + row * 65, 444, 60), 69 + row,
+            action="Toggle Switch", visible=(*available, (117 + row, 1, 2)),
+            size=31.0, detail=112 + row)
+    add("Previous page", (796, 510, 107, 55), 67, "Prev", "Toggle Switch",
+        visible=(*available, (130, 1, 2)))
+    add("Page number", (905, 511, 100, 54), 132, visible=available, size=24.0)
+    add("Next page", (1008, 510, 100, 55), 68, "Next", "Toggle Switch",
+        visible=(*available, (131, 1, 2)))
+    add("Cancel picker", (1118, 510, 122, 55), 66, "Cancel", "Toggle Switch", visible=available)
 
 
 for tab in tui["pageData"]["tabs"]:

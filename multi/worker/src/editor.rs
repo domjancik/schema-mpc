@@ -450,7 +450,11 @@ fn catalog_family(key: &str) -> usize {
 }
 
 fn catalog_name(item: &scenic::Behavior) -> &str {
-    item.info.get("name").and_then(Value::as_str).unwrap_or_else(|| grid_name(item.key))
+    match item.key {
+        "Create.Value.Audio.PeakPower" => "Peak Power",
+        "Create.Value.LFO" => "Oscillator (LFO)",
+        _ => item.info.get("name").and_then(Value::as_str).unwrap_or_else(|| grid_name(item.key)),
+    }
 }
 
 #[no_mangle]
