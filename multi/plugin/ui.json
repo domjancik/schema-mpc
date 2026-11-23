@@ -20,6 +20,12 @@
       ]
     },
     {
+      "name": "Stack",
+      "controls": [
+        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
+    },
+    {
       "name": "Blocks",
       "controls": [
         {"param": "Fixture", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},

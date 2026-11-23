@@ -107,6 +107,35 @@ static bool editorSmoke(AEffect* effect, std::vector<uint8_t>& state)
     return true;
 }
 
+static bool stackSmoke(AEffect* effect)
+{
+    const auto tap = [&](int parameter) {
+        effect->setParameter(effect, parameter, 1);
+        const auto deadline = Clock::now() + 1s;
+        while (effect->getParameter(effect, parameter) != 0 && Clock::now() < deadline)
+            std::this_thread::sleep_for(5ms);
+        return effect->getParameter(effect, parameter) == 0;
+    };
+    const auto expect = [&](int parameter, const char* expected) {
+        const auto actual = display(effect, parameter);
+        if (actual == expected)
+            return true;
+        std::fprintf(stderr, "stack parameter %d: expected %s, got %s\n", parameter, expected, actual.c_str());
+        return false;
+    };
+    if (!expect(32, "> PeakPower") || !expect(33, "")
+        || !tap(37) || !expect(32, "> Clamp") || !expect(33, "·   PeakPower")
+        || !tap(33) || !expect(33, ">   PeakPower") || !expect(7, "2 .PeakPower")
+        || !tap(36) || !expect(7, "2 .PeakPower"))
+        return false;
+    for (int index = 0; index < 4; ++index) {
+        if (!tap(37))
+            return false;
+    }
+    return tap(39) && expect(32, ">           PeakPower") && expect(33, "")
+        && tap(38) && expect(7, "1 Clamp");
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 5)
@@ -140,6 +169,17 @@ int main(int argc, char** argv)
         effect->dispatcher(effect, effClose, 0, 0, nullptr, 0);
     };
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (argc == 3 && std::strcmp(argv[2], "stack") == 0) {
+        auto* effect = create();
+        if (!effect)
+            return 1;
+        const bool passed = effect->numParams >= 40 && stackSmoke(effect);
+        close(effect);
+        dlclose(module);
+        if (passed)
+            std::puts("Key 37 stack VST: dynamic labels, row selection, empty rows, and paging passed");
+        return passed ? 0 : 1;
+    }
     if (argc == 3 && std::strcmp(argv[2], "editor") == 0) {
         std::vector<uint8_t> state;
         auto* effect = create();

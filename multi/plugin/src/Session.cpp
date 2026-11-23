@@ -34,6 +34,7 @@ extern "C" void schema_session_stop_web(GraphHandle*);
 extern "C" size_t schema_session_catalog_size();
 extern "C" size_t schema_session_candidate(uint32_t, float);
 extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_t);
+extern "C" int32_t schema_session_stack_row(const GraphHandle*, size_t, size_t, size_t);
 extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
 #endif
@@ -99,6 +100,14 @@ public:
         addPanelParam(mpc::choiceParam("apply_dmx", "Set DMX", {"Idle", "Set"}, 0));
         addPanelParam(mpc::intParam("target_dmx", "New address", 0, 1, 0));
         addPanelParam(mpc::choiceParam("browse_blocks", "Browse", {"Idle", "Prev", "Next"}, 0));
+        for (unsigned row = 1; row <= 5; ++row) {
+            const auto id = "stack_row_" + std::to_string(row);
+            const auto name = "Stack row " + std::to_string(row);
+            addPanelParam(mpc::intParam(id.c_str(), name.c_str(), 0, 1, 0));
+        }
+        addPanelParam(mpc::intParam("stack_wrap_clamp", "Wrap Clamp", 0, 1, 0));
+        addPanelParam(mpc::intParam("stack_prev_page", "Previous rows", 0, 1, 0));
+        addPanelParam(mpc::intParam("stack_next_page", "Next rows", 0, 1, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -137,6 +146,8 @@ public:
         set(Pin, static_cast<float>(pin_));
         for (const int index : {Commit, Insert, Reorder, Remove, ApplyProperty, ApplyDmx, Browse})
             set(index, 0);
+        for (int index = StackFirst; index <= StackNextPage; ++index)
+            set(index, 0);
         editRequest_.store(-1, std::memory_order_release);
 #ifdef SCHEMA_SESSION_ARM
         if (count > 1 && data[0] == 2 && !schema_session_read_state(graph_, data + 1, count - 1))
@@ -151,7 +162,8 @@ public:
     {
         if (value >= 0.5f &&
             (index == Commit || index == Insert || index == Reorder ||
-             index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse)) {
+             index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
+             (index >= StackFirst && index <= StackNextPage))) {
             editRequest_.store(index * 8 + static_cast<int>(std::lround(value)), std::memory_order_release);
         }
         if (index == Category)
@@ -164,9 +176,8 @@ public:
             notifyHostParameterChanged(Block);
             notifyHostParameterChanged(CurrentDmx);
         }
-        if (index == Fixture || index == Block) {
-            refreshBlockLabels();
-        }
+        if (index == Fixture || index == Block)
+            refreshStack_.store(true, std::memory_order_release);
     }
 
     bool formatValue(int index, float, std::string& out) override
@@ -192,9 +203,11 @@ public:
             return true;
         }
         if (index == Fixture || (index >= Block && index <= Type) ||
-            index == Previous || index == Next || index == CurrentDmx) {
+            index == Previous || index == Next || index == CurrentDmx ||
+            (index >= StackFirst && index <= StackLast)) {
             uint8_t label[31]{};
-            const unsigned kind = index == Previous ? 4 : index == Next ? 5 :
+            const unsigned kind = index >= StackFirst ? 6 + static_cast<unsigned>(index - StackFirst) :
+                index == Previous ? 4 : index == Next ? 5 :
                 (index == Fixture || index == CurrentDmx) ? 3 : static_cast<unsigned>(index - Block);
             if (schema_session_editor_label(graph_, kind, getInt(Fixture), getInt(Block),
                                             getInt(Field), blockCandidate(), label, sizeof(label))) {
@@ -250,7 +263,8 @@ public:
 private:
     enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
            StudioAddress, Previous, Next, Category, Insert, Reorder, Remove, Status, Trim, Range,
-           ApplyProperty, CurrentDmx, Hundreds, Tens, Ones, ApplyDmx, TargetDmx, Browse };
+           ApplyProperty, CurrentDmx, Hundreds, Tens, Ones, ApplyDmx, TargetDmx, Browse,
+           StackFirst, StackLast = StackFirst + 4, StackWrap, StackPrevPage, StackNextPage };
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
     static_assert(std::atomic<bool>::is_always_lock_free);
     static_assert(std::atomic<int>::is_always_lock_free);
@@ -261,7 +275,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 105;
+        info.version = 106;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -276,6 +290,8 @@ private:
     void refreshBlockLabels()
     {
         for (const int index : {Field, Previous, Next})
+            notifyHostParameterChanged(index);
+        for (int index = StackFirst; index <= StackLast; ++index)
             notifyHostParameterChanged(index);
         requestDisplayUpdate();
     }
@@ -301,16 +317,25 @@ private:
     {
         const int control = request / 8;
         const int choice = request % 8;
-        if (control == Browse) {
-            const auto selection = schema_session_step(graph_, getInt(Fixture), getInt(Block), choice == 1 ? -1 : 1);
-            set(Block, static_cast<float>(selection));
+        if (control == Browse || control == StackPrevPage || control == StackNextPage ||
+            (control >= StackFirst && control <= StackLast)) {
+            int selection;
+            if (control >= StackFirst && control <= StackLast) {
+                selection = schema_session_stack_row(graph_, getInt(Fixture), getInt(Block), control - StackFirst);
+            } else {
+                const int step = control == Browse ? (choice == 1 ? -1 : 1) :
+                    (control == StackPrevPage ? -5 : 5);
+                selection = static_cast<int>(schema_session_step(graph_, getInt(Fixture), getInt(Block), step));
+            }
+            if (selection >= 0)
+                set(Block, static_cast<float>(selection));
             notifyHostParameterChanged(Block);
-            set(Browse, 0);
-            notifyHostParameterChanged(Browse);
+            set(control, 0);
+            notifyHostParameterChanged(control);
             return;
         }
         const int action = control == Insert ? choice : control == Reorder ? choice + 3 :
-            control == Remove ? 3 : control == ApplyDmx ? 6 :
+            control == Remove ? 3 : control == ApplyDmx ? 6 : control == StackWrap ? 7 :
             control == Commit ? getInt(Edit) : 0;
         const bool legacy = control == Commit;
         const auto selection = schema_session_edit(graph_, getInt(Fixture), getInt(Block), getInt(Field),
@@ -491,6 +516,8 @@ private:
             const int edit = editRequest_.exchange(-1, std::memory_order_acq_rel);
             if (role == 0 && edit >= 0)
                 runEdit(edit);
+            if (refreshStack_.exchange(false, std::memory_order_acq_rel))
+                refreshBlockLabels();
             const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
                               lock >= 0 && udp >= 0 && (useUsb || targetReady);
             if (emit && !locked)
@@ -548,6 +575,7 @@ private:
     std::atomic<bool> playing_{false}, stopped_{false};
     std::atomic<int> editRequest_{-1};
     std::atomic<int> editStatus_{0};
+    std::atomic<bool> refreshStack_{false};
     std::thread worker_;
 };
 

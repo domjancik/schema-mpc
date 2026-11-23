@@ -2,6 +2,8 @@ use crate::{bridge::Handle, Result, Session};
 use schema_rs::{engine::{Command, Engine}, model::Node, scenic};
 use serde_json::Value;
 
+const STACK_PAGE_ROWS: usize = 5;
+
 struct Row<'a> {
     node: &'a Node,
     parent: Option<&'a Node>,
@@ -35,6 +37,12 @@ fn stack_rows(session: &Session, fixture: usize) -> Vec<Row<'_>> {
     tree
 }
 
+fn stack_page_row(tree_len: usize, selected: usize, row: usize) -> Option<usize> {
+    let selected = selected.min(tree_len.saturating_sub(1));
+    let index = selected / STACK_PAGE_ROWS * STACK_PAGE_ROWS + row;
+    (row < STACK_PAGE_ROWS && index < tree_len && index < 64).then_some(index)
+}
+
 impl Session {
     fn local_edit(&mut self, fixture: usize, block: usize, field: usize,
                   candidate: usize, action: u32, value: f32, address: u16) -> Result<usize> {
@@ -49,12 +57,17 @@ impl Session {
             self.replace(self.revision(), draft.project().clone())?;
             return Ok(block);
         }
-        let behavior = || scenic::catalog().get(candidate).map(|item| item.key.to_owned())
-            .ok_or_else(|| "Choose a block type".to_owned());
+        let behavior = || {
+            if action == 7 {
+                return Ok("Modify.Value.Clamp".to_owned());
+            }
+            scenic::catalog().get(candidate).map(|item| item.key.to_owned())
+                .ok_or_else(|| "Choose a block type".to_owned())
+        };
         let stack = project.content.get(&fixture_id).and_then(|layers| layers.first())
             .and_then(Option::as_ref);
         let Some(stack) = stack else {
-            if action != 1 {
+            if action != 1 && action != 7 {
                 return Err("Use Add to start the stack".into());
             }
             let key = behavior()?;
@@ -100,7 +113,7 @@ impl Session {
                 Command::SetProperty { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), value }
             }
             1 => Command::AddInput { index: None, fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
-            2 => Command::WrapNode { fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
+            2 | 7 => Command::WrapNode { fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
             3 => Command::DeleteNode { fixture: fixture_id.clone(), layer: 0, node, branch: false },
             _ => return Err("Choose an edit".into()),
         };
@@ -134,6 +147,15 @@ impl Session {
             return format!("DMX {}", patch.address);
         }
         let tree = stack_rows(self, fixture);
+        if (6..11).contains(&kind) {
+            return stack_page_row(tree.len(), block, (kind - 6) as usize)
+                .map_or_else(String::new, |index| {
+                    let row = &tree[index];
+                    let mark = if index == block.min(tree.len() - 1) { ">" } else { "·" };
+                    let indent = "  ".repeat(row.depth.min(5));
+                    format!("{mark} {indent}{}", display_name(&row.node.behavior))
+                });
+        }
         if tree.is_empty() {
             return "Empty stack".into();
         }
@@ -189,6 +211,17 @@ pub extern "C" fn schema_session_catalog_size() -> usize {
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_stack_row(
+    handle: *const Handle, fixture: usize, selected: usize, row: usize,
+) -> i32 {
+    let Some(handle) = handle.as_ref() else { return -1 };
+    handle.shared.with_session(|session| {
+        stack_page_row(stack_rows(session, fixture).len(), selected, row)
+            .map_or(-1, |index| index as i32)
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_step(
     handle: *const Handle, fixture: usize, block: usize, step: i32,
 ) -> usize {
@@ -216,6 +249,22 @@ pub extern "C" fn schema_session_candidate(category: u32, position: f32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_rows_refresh_after_wrapping_and_leave_unused_rows_blank() {
+        let mut session = Session::new().unwrap();
+        let clamp = scenic::catalog().iter().position(|item| item.key == "Modify.Value.Clamp").unwrap();
+        assert_eq!(session.label(6, 0, 0, 0, clamp), "> PeakPower");
+        assert_eq!(session.label(7, 0, 0, 0, clamp), "");
+        session.local_edit(0, 0, 0, clamp, 2, 0.0, 1).unwrap();
+        assert_eq!(session.label(6, 0, 1, 0, clamp), "· Clamp");
+        assert_eq!(session.label(7, 0, 1, 0, clamp), ">   PeakPower");
+        for _ in 0..4 {
+            session.local_edit(0, 0, 0, clamp, 2, 0.0, 1).unwrap();
+        }
+        assert_eq!(session.label(6, 0, 5, 0, clamp), ">           PeakPower");
+        assert_eq!(session.label(7, 0, 5, 0, clamp), "");
+    }
 
     #[test]
     fn native_move_swaps_siblings_and_preserves_their_subtrees() {

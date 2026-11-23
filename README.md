@@ -5,6 +5,7 @@ Schema Session combines up to eight audio track taps, a lighting Master with an 
 - [Installation and Studio pairing](multi/README.md)
 - [Hardware verification and remote viewer screenshots](docs/studio-address.md)
 - [Key 37 tap scaling results](docs/tap-scaling.md)
+- [Key 37 stack touch test and dark grid wireframe](docs/key37-stack-touch.md)
 
 ## Build on Windows
 

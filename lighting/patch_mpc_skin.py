@@ -82,7 +82,68 @@ def captioned_image(original, name, label, active):
     image.save(folder / name)
 
 
+def stack_tab(tab):
+    controls = tab["componentDefinition"]["componentsData"]
+    master_bounds = controls[0]["bounds"]
+    controls.clear()
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["686 150 570 270"]
+
+    def add(name, bounds, parameter=None, fixed=None, action=None):
+        colour = "fff1f3f4" if fixed is None else "ff92a8b1"
+        text = {"version": 1, "textStyle": {
+            "version": 1,
+            "font": {"version": 1, "name": "Titillium Web", "style": "Regular", "height": 29.0},
+            "colour": colour, "justification": "left verticallyCentred", "case": "Original",
+        }, "type": "Text" if fixed is not None else "Value", "handleName": "Data"}
+        if fixed is not None:
+            text["text"] = fixed
+        label = {
+            "version": 2, "componentData": {"version": 1, "name": "label", "type": "Label", "data": text},
+            "handle remapping": {"version": 1, "map": []},
+            "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
+                       "whenVisible": "Always", "boundsType": "Absolute",
+                       "bounds": f"18 0 {bounds[2] - 36} {bounds[3]}"},
+        }
+        key = "schemaStack" + name.replace(" ", "")
+        background = "ff293940" if action else "00000000"
+        fill = {"version": 1, "colour": background, "image": ""}
+        actions = [{"version": 1, "onAction": "Mouse Down", "handler": action,
+                    "handleName": "Data", "additionalData": ""}] if action else []
+        definitions.append({"key": key, "value": {
+            "version": 2, "actions": actions,
+            "backgroundData": {"version": 1, "focussed": fill, "unfocussed": fill},
+            "ignoreMousePresses": not bool(action), "disableCoarseDataWheel": False,
+            "componentsData": [label],
+        }})
+        mapping = [] if parameter is None else [{"key": "Data", "value": f"Parameter {parameter}"}]
+        geometry = {**master_bounds, "acceptsHWFocus": "No", "bounds": " ".join(map(str, bounds))}
+        controls.append({
+            "version": 2, "componentData": {"version": 1, "name": name, "type": key,
+                                            "data": {"version": 1, "handleName": "Data"}},
+            "handle remapping": {"version": 1, "map": mapping}, "bounds": geometry,
+        })
+
+    add("Stack heading", (24, 20, 640, 52), fixed="Block stack")
+    for index in range(5):
+        add(f"Block row {index + 1}", (24, 80 + 70 * index, 642, 60), 32 + index,
+            action="Toggle Switch")
+    add("Wrap", (24, 438, 642, 62), 37, "+ Wrap Clamp", "Toggle Switch")
+    add("Previous", (24, 514, 312, 60), 38, "Previous rows", "Toggle Switch")
+    add("Next", (354, 514, 312, 60), 39, "Next rows", "Toggle Switch")
+    add("Selection heading", (696, 20, 550, 52), fixed="Selected block")
+    add("Selection", (696, 78, 550, 60), 7)
+    add("Property heading", (696, 160, 550, 48), fixed="Q13   Property")
+    add("Property value", (696, 214, 550, 60), 8, action="Q-Link")
+    add("New value heading", (696, 296, 550, 48), fixed="Q14   New value")
+    add("New value", (696, 350, 550, 60), 22, action="Q-Link")
+    add("Apply value", (696, 438, 550, 62), 24, "Set property", "Toggle Switch")
+    add("Status", (696, 514, 550, 60), 21)
+
+
 for tab in tui["pageData"]["tabs"]:
+    if session_probe and tab["tabName"] == "Stack":
+        stack_tab(tab)
+        continue
     controls = tab["componentDefinition"]["componentsData"]
     controls[:] = [component for component in controls
                    if not any(component["componentData"]["name"].startswith(f"{name} seg ")
@@ -141,6 +202,13 @@ if editor_probe:
 skin.write_text(skin_json + "\n", encoding="utf-8")
 qlinks = folder / "Q-Links.json"
 assignments = json.loads(qlinks.read_text(encoding="utf-8"))
+if session_probe:
+    stack_index = next((index for index, tab in enumerate(tui["pageData"]["tabs"], 1)
+                        if tab["tabName"] == "Stack"), None)
+    for entry in assignments["Screen Mode Q-Links"]["map"]:
+        if entry["Tab"] == stack_index:
+            entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
+            entry["Q-Links"].update({"Q-Link 13": 8, "Q-Link 14": 22})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],
