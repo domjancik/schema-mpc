@@ -1,4 +1,6 @@
 #include "mpc_vst2_abi.h"
+#include "meter_sources.h"
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -6,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <dlfcn.h>
+#include <sys/resource.h>
 #include <thread>
 #include <vector>
 
@@ -13,6 +16,26 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 static VstTimeInfo clockInfo{};
 static bool offline = false;
+
+static double cpuSeconds()
+{
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    return usage.ru_utime.tv_sec + usage.ru_stime.tv_sec
+        + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1e6;
+}
+
+static long residentKb()
+{
+    auto* status = std::fopen("/proc/self/status", "r");
+    long value = -1;
+    if (status) {
+        char line[256];
+        while (std::fgets(line, sizeof(line), status) && std::sscanf(line, "VmRSS: %ld", &value) != 1) {}
+        std::fclose(status);
+    }
+    return value;
+}
 
 static VstIntPtr host(AEffect*, VstInt32 opcode, VstInt32, VstIntPtr, void*, float)
 {
@@ -27,9 +50,14 @@ static VstIntPtr host(AEffect*, VstInt32 opcode, VstInt32, VstIntPtr, void*, flo
 
 int main(int argc, char** argv)
 {
-    if (argc < 2 || argc > 3)
+    if (argc < 2 || argc > 5)
         return 2;
     const bool web = argc == 3 && std::strcmp(argv[2], "web") == 0;
+    const bool bench = argc >= 4 && std::strcmp(argv[2], "bench") == 0;
+    const auto taps = bench ? std::atoi(argv[3]) : 0;
+    const bool benchStudio = bench && argc == 5 && std::strcmp(argv[4], "studio") == 0;
+    if (bench && (taps < 0 || taps > static_cast<int>(TapCount)))
+        return 2;
     void* module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
         std::fprintf(stderr, "%s\n", dlerror());
@@ -52,6 +80,51 @@ int main(int argc, char** argv)
         effect->dispatcher(effect, effMainsChanged, 0, 0, nullptr, 0);
         effect->dispatcher(effect, effClose, 0, 0, nullptr, 0);
     };
+    std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (bench) {
+        const long initialRss = residentKb();
+        std::vector<AEffect*> running(taps + 1);
+        for (int index = 0; index <= taps; ++index) {
+            auto*& effect = running[index];
+            effect = create();
+            if (!effect)
+                return 1;
+            effect->setParameter(effect, 0, static_cast<float>(index) / TapCount);
+        }
+        auto* master = running.front();
+        master->setParameter(master, 1, 0.5f);
+        if (benchStudio)
+            master->setParameter(master, 4, 1.0f);
+        clockInfo.sampleRate = 44100;
+        clockInfo.flags = kVstTransportPlaying;
+        float input[2][128]{}, output[2][128]{};
+        float* inputs[]{input[0], input[1]};
+        float* outputs[]{output[0], output[1]};
+        const auto start = Clock::now();
+        auto next = start;
+        std::printf("bench %d %d\n", taps, benchStudio);
+        const auto cpuStart = cpuSeconds();
+        while (Clock::now() < start + 10s) {
+            const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start);
+            const int step = static_cast<int>(elapsed.count() / 1000) % (taps + 1);
+            for (int index = 0; index <= taps; ++index) {
+                const float level = index && index == step ? static_cast<float>(index) / 10.0f : 0;
+                std::fill_n(input[0], 128, level);
+                std::fill_n(input[1], 128, level);
+                auto* effect = running[index];
+                effect->processReplacing(effect, inputs, outputs, 128);
+            }
+            clockInfo.samplePos += 128;
+            next += 2902us;
+            std::this_thread::sleep_until(next);
+        }
+        std::printf("result %d %d %.2f %ld\n", taps, benchStudio,
+            (cpuSeconds() - cpuStart) * 10.0, residentKb() - initialRss);
+        for (auto* effect : running)
+            close(effect);
+        dlclose(module);
+        return 0;
+    }
     std::array<AEffect*, 5> effects{};
     for (auto*& effect : effects) {
         effect = create();
@@ -60,9 +133,9 @@ int main(int argc, char** argv)
     }
     auto* master = effects[0];
     master->setParameter(master, 1, 0.5f);
-    effects[1]->setParameter(effects[1], 0, 0.5f);
-    effects[2]->setParameter(effects[2], 0, 1.0f);
-    effects[3]->setParameter(effects[3], 0, 0.5f);
+    effects[1]->setParameter(effects[1], 0, 1.0f / TapCount);
+    effects[2]->setParameter(effects[2], 0, 2.0f / TapCount);
+    effects[3]->setParameter(effects[3], 0, 1.0f / TapCount);
     effects[4]->setParameter(effects[4], 3, 1.0f / 3.0f);
     clockInfo.sampleRate = 44100;
     clockInfo.flags = kVstTransportPlaying;
@@ -95,7 +168,7 @@ int main(int argc, char** argv)
                 close(effect);
                 effect = create();
                 if (!effect || !effect->dispatcher(effect, effSetChunk, 0, size, copy.data(), 0)
-                    || effect->getParameter(effect, 0) != index * 0.5f
+                    || effect->getParameter(effect, 0) != static_cast<float>(index) / TapCount
                     || effect->getParameter(effect, 1) != 0 || effect->getParameter(effect, 4) != 0)
                     return 1;
             }

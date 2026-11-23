@@ -26,7 +26,7 @@ extern "C" GraphHandle* schema_session_create();
 extern "C" void schema_session_destroy(GraphHandle*);
 extern "C" size_t schema_session_write_state(const GraphHandle*, uint8_t*, size_t);
 extern "C" bool schema_session_read_state(const GraphHandle*, const uint8_t*, size_t);
-extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, float, uint8_t*);
+extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, float, uint8_t*);
 extern "C" uint32_t schema_session_pin();
 extern "C" bool schema_session_start_web(GraphHandle*, uint32_t);
 extern "C" uint16_t schema_session_web_port();
@@ -41,10 +41,15 @@ class Session final : public mpc::Plugin
 public:
     Session() : Plugin(makeInfo())
     {
-        addParam(mpc::choiceParam("role", "Role", {"Master", "Tap A", "Tap B"}, 0));
+        auto role = mpc::choiceParam("role", "Role", {"Master"}, 0);
+        for (unsigned i = 1; i <= TapCount; ++i)
+            role.choices.push_back("Tap " + std::to_string(i));
+        role.max = static_cast<float>(TapCount);
+        role.automatable = false;
+        addParam(role);
         addParam(mpc::choiceParam("output", "Output", {"Off", "On", "Blackout"}, 0));
         addParam(mpc::choiceParam("route", "Route", {"Art-Net", "USB-DMX"}, 0));
-        addParam(mpc::choiceParam("source", "Source", {"Maximum", "Tap A", "Tap B", "Graph"}, 0));
+        addParam(mpc::choiceParam("source", "Source", {"Max", "Tap 1", "Tap 2", "Graph"}, 0));
         auto studio = mpc::choiceParam("studio", "Studio", {"Off", "On"}, 0);
         studio.automatable = false;
         addParam(studio);
@@ -65,7 +70,7 @@ public:
 #endif
         addParam(mpc::intParam("type", "Block type", 0, lastType, 0));
         addParam(mpc::floatParam("value", "Value", -4096, 4096, 0, "", 3));
-        addParam(mpc::intParam("address", "Patch address", 1, 512, 1));
+        addParam(mpc::intParam("address", "Patch address", 0, 512, 1));
         addParam(mpc::choiceParam("action", "Edit", {
             "Set value", "Add child", "Wrap block", "Delete block", "Move up", "Move down", "Set address"
         }, 0));
@@ -126,6 +131,10 @@ public:
     {
         if (index == Commit && value >= 0.5f)
             editRequested_.store(true, std::memory_order_release);
+        if (index == Fixture || index == Block) {
+            notifyHostParameterChanged(Field);
+            requestDisplayUpdate();
+        }
     }
 
     bool formatValue(int index, float, std::string& out) override
@@ -202,7 +211,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 103;
+        info.version = 104;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -385,25 +394,29 @@ private:
                 uint8_t values[512]{};
                 size_t count = 2;
                 if (source == 3) {
-                    const auto a = sources.read(1, ms);
-                    const auto b = sources.read(2, ms);
-                    const float peak[]{measured.peak, a.peak, b.peak};
-                    const float rms[]{measured.rms, a.rms, b.rms};
+                    std::array<float, TapCount + 1> peak{}, rms{};
+                    peak[0] = measured.peak;
+                    rms[0] = measured.rms;
+                    for (unsigned slot = 1; slot <= TapCount; ++slot) {
+                        const auto tap = sources.read(slot, ms);
+                        peak[slot] = tap.peak;
+                        rms[slot] = tap.rms;
+                    }
                     if (output != 2)
-                        schema_session_pulse(graph_, peak, rms, dt, values);
+                        schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), dt, values);
                     else
-                        schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr);
+                        schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
                     count = 512;
                 } else {
                     const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
                     values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
                     if (requestedWeb)
-                        schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr);
+                        schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
                 }
                 if (sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence, values, count))
                     sequence = sequence == 255 ? 1 : sequence + 1;
             } else if (requestedWeb) {
-                schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr);
+                schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
             }
             std::this_thread::sleep_until(now + 33ms);
         }

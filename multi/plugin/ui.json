@@ -5,7 +5,7 @@
     {
       "name": "Session",
       "controls": [
-        {"param": "Role", "widget": "switch"},
+        {"param": "Role", "widget": "knob"},
         {"param": "Output", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Route", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Source", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
@@ -28,7 +28,7 @@
         {"param": "Block type", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Value", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Patch address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Edit", "widget": "knob", "overlay": "menu", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Commit", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
     }

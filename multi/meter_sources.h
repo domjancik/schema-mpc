@@ -19,6 +19,8 @@ struct MeterPacket
     float rms;
 };
 
+inline constexpr std::size_t TapCount = 8;
+
 class MeterSources
 {
 public:
@@ -40,15 +42,21 @@ public:
 
     Meter read(unsigned slot, int64_t now) const
     {
+        if (slot < 1 || slot > slots_.size())
+            return {};
         const auto& source = slots_[slot - 1];
         return now < source.expires && now >= source.conflict ? source.meter : Meter{};
     }
 
     Meter merged(int64_t now) const
     {
-        const auto a = read(1, now);
-        const auto b = read(2, now);
-        return {std::max(a.peak, b.peak), std::max(a.rms, b.rms)};
+        Meter result;
+        for (unsigned slot = 1; slot <= slots_.size(); ++slot) {
+            const auto meter = read(slot, now);
+            result.peak = std::max(result.peak, meter.peak);
+            result.rms = std::max(result.rms, meter.rms);
+        }
+        return result;
     }
 
 private:
@@ -65,5 +73,5 @@ private:
         int64_t expires = 0;
         int64_t conflict = 0;
     };
-    std::array<Source, 2> slots_{};
+    std::array<Source, TapCount> slots_{};
 };

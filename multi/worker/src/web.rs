@@ -89,6 +89,13 @@ fn routes(shared: Arc<Shared>, draft: Controller, token: String) -> Router {
         .route_layer(from_fn(restrict_studio))
         .merge(Router::new()
             .route("/mpc", get(|| async { Html(include_str!("apply.html")) }))
+            .route("/mpc/edit", get(|| async { Html(include_str!("touch.html")) }))
+            .route("/mpc/touch.css", get(|| async {
+                ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], include_str!("touch.css"))
+            }))
+            .route("/mpc/touch.js", get(|| async {
+                ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("touch.js"))
+            }))
             .route("/mpc/apply.js", get(|| async {
                 ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8")], include_str!("apply.js"))
             }))

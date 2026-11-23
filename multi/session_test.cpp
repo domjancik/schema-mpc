@@ -5,6 +5,13 @@
 
 int main()
 {
+    MeterSources expanded;
+    for (unsigned slot = 1; slot <= 8; ++slot)
+        assert(expanded.accept({slot, slot, slot / 8.0f, 0.25f}, 100));
+    assert(expanded.read(8, 101).peak == 1.0f);
+    assert(expanded.merged(101).peak == 1.0f);
+    assert(expanded.read(9, 101).peak == 0.0f);
+    assert(!expanded.accept({9, 9, 1.0f, 1.0f}, 101));
     assert(studioAddress(0, 18792) == "No LAN IPv4 address");
     assert(studioAddress(0xc0a801f4, 18792) == "http://192.168.1.244:18792/mpc");
     assert(studioAddress(0xc0a8feff, 18792) == "192.168.254.255:18792/mpc");

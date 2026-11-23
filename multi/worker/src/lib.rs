@@ -13,6 +13,7 @@ mod web;
 type Result<T> = std::result::Result<T, String>;
 const UNIVERSE: u16 = 31001;
 const CHANNELS: usize = 512;
+const METERS: usize = 9;
 
 struct Session {
     engine: Engine,
@@ -77,7 +78,7 @@ impl Session {
         Ok(())
     }
 
-    fn tick(&mut self, peak: [f32; 3], rms: [f32; 3], dt: f32) -> Result<[u8; CHANNELS]> {
+    fn tick(&mut self, peak: [f32; METERS], rms: [f32; METERS], dt: f32) -> Result<[u8; CHANNELS]> {
         for (slot, (peak, level)) in peak.into_iter().zip(rms).enumerate() {
             self.engine.apply(Command::Input {
                 event: Event::Audio {
@@ -108,6 +109,12 @@ impl Session {
 mod tests {
     use super::*;
 
+    fn meters(first: [f32; 3]) -> [f32; METERS] {
+        let mut result = [0.0; METERS];
+        result[..3].copy_from_slice(&first);
+        result
+    }
+
     #[test]
     fn renders_two_distinct_addresses_and_rejects_overlap() {
         let mut session = Session::new().unwrap();
@@ -115,7 +122,7 @@ mod tests {
         document.fixtures[0].address = 17;
         document.fixtures[1].address = 101;
         session.replace(0, document.clone()).unwrap();
-        let frame = session.tick([0.0, 0.2, 0.6], [0.0, 0.1, 0.5], 1.0 / 30.0).unwrap();
+        let frame = session.tick(meters([0.0, 0.2, 0.6]), meters([0.0, 0.1, 0.5]), 1.0 / 30.0).unwrap();
         assert_eq!(frame[16], 51);
         assert_eq!(frame[100], 153);
         document.fixtures[1].address = 17;
@@ -136,10 +143,22 @@ mod tests {
         ).unwrap();
         project.content.insert(project.fixtures[0].id.clone(), vec![Some(graph)]);
         session.replace(0, project).unwrap();
-        let frame = session.tick([0.0, 0.2, 0.6], [0.0; 3], 0.033).unwrap();
+        let frame = session.tick(meters([0.0, 0.2, 0.6]), [0.0; METERS], 0.033).unwrap();
         assert_eq!(frame[0], 204);
         assert_eq!(frame[1], 0);
-        let frame = session.tick([0.0, 0.2, 0.0], [0.0; 3], 0.033).unwrap();
+        let frame = session.tick(meters([0.0, 0.2, 0.0]), [0.0; METERS], 0.033).unwrap();
         assert_eq!(frame[0], 51);
+    }
+
+    #[test]
+    fn graph_can_read_the_eighth_tap() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        let layer = project.content.get_mut(&project.fixtures[0].id).unwrap()[0].as_mut().unwrap();
+        layer.root.properties.insert("Slot".into(), serde_json::json!(8));
+        session.replace(0, project).unwrap();
+        let mut peak = [0.0; METERS];
+        peak[8] = 0.4;
+        assert_eq!(session.tick(peak, [0.0; METERS], 0.033).unwrap()[0], 102);
     }
 }

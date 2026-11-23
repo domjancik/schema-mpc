@@ -1,9 +1,10 @@
 # Schéma Session for MPC Key 37
 
-Schema Session combines two audio track taps, a lighting Master, and a Studio editor hosted by the VST2 insert. The Gen 1 MPC Key 37 pilot targets firmware 3.10.1.12 and supports Art-Net and an FT232R USB-DMX relay.
+Schema Session combines up to eight audio track taps, a lighting Master, and Studio editors hosted by the VST2 insert. The Gen 1 MPC Key 37 pilot targets firmware 3.10.1.12 and supports Art-Net and an FT232R USB-DMX relay.
 
 - [Installation and Studio pairing](multi/README.md)
 - [Hardware verification and remote viewer screenshots](docs/studio-address.md)
+- [Key 37 tap scaling results](docs/tap-scaling.md)
 
 ## Build on Windows
 

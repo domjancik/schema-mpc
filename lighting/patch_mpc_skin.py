@@ -45,10 +45,9 @@ if editor_probe or session_probe:
     definitions.append(numeric)
 if session_probe:
     choices = {
-        "Role": ("Master", "Tap A", "Tap B"),
         "Output": ("Off", "On", "Blackout"),
         "Route": ("Art-Net", "USB-DMX"),
-        "Source": ("Maximum", "Tap A", "Tap B", "Graph"),
+        "Source": ("Max", "Tap 1", "Tap 2", "Graph"),
         "Studio": ("Off", "On"),
         "Fixture": ("Dimmer A", "Dimmer B"),
         "Commit": ("Idle", "Apply"),
