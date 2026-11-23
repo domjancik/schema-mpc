@@ -51,6 +51,8 @@ extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_
 extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, bool, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
+extern "C" bool schema_session_grid_color(const GraphHandle*, size_t, size_t, size_t, uint32_t*, uint64_t*);
+extern "C" bool schema_session_grid_set_color(const GraphHandle*, size_t, size_t, size_t, uint32_t, uint64_t);
 extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t, uint32_t);
 extern "C" size_t schema_session_grid_catalog(size_t, size_t, size_t);
 extern "C" size_t schema_session_grid_subcategory_count(size_t);
@@ -202,10 +204,10 @@ public:
             addPanelParam(mpc::intParam(dial.first, dial.second, 0, 32, StackDial::Center));
         addPanelParam(mpc::intParam("grid_exchange", "Exchange", 0, 1, 0));
         addPanelParam(mpc::intParam("grid_open_entry", "Edit property", 0, 1, 0));
-        addPanelParam(mpc::intParam("grid_property_kind", "Property editor type", 0, 4, 0));
+        addPanelParam(mpc::intParam("grid_property_kind", "Property editor type", 0, ColorEntryKind, 0));
         addPanelParam(mpc::intParam("grid_input_count", "Input slot count", 0, 63, 0));
         addPanelParam(mpc::intParam("grid_clock", "MPC clock", 0, 1, 0));
-        addPanelParam(mpc::intParam("grid_entry_kind", "Property entry", 0, 4, 0));
+        addPanelParam(mpc::intParam("grid_entry_kind", "Property entry", 0, ColorEntryKind, 0));
         addPanelParam(mpc::intParam("grid_entry_text", "Value entry", 0, 1, 0));
         for (int key = 0; key < 15; ++key)
             addPanelParam(mpc::intParam(("grid_key_" + std::to_string(key)).c_str(), "Entry key", 0, 1, 0));
@@ -257,6 +259,19 @@ public:
         addPanelParam(mpc::boolParam("subcategory_toggle", "Subcategory filter", false));
         addGridParams("subcategory_row", "Subcategory row", SubcategoryRows, 1);
         addGridParams("subcategory_available", "Subcategory available", SubcategoryRows, 1);
+        for (int channel = 0; channel < ColorChannels; ++channel) {
+            const auto id = "color_channel_" + std::to_string(channel);
+            addPanelParam(mpc::floatParam(id.c_str(), ColorChannelNames[channel], 0, 1, 1, "", 3));
+        }
+        addPanelParam(mpc::intParam("color_swatch", "Current color swatch", 0, 511, 0));
+        addPanelParam(mpc::intParam("color_draft_swatch", "Draft color swatch", 0, 511, 0));
+        addPanelParam(mpc::intParam("color_draft_label", "Draft color hex", 0, 1, 0));
+        for (int index = 0; index < static_cast<int>(ColorPresets.size()); ++index) {
+            const auto id = "color_preset_" + std::to_string(index);
+            char name[24]{};
+            std::snprintf(name, sizeof(name), "Color preset #%06X", ColorPresets[index]);
+            addPanelParam(mpc::boolParam(id.c_str(), name, false));
+        }
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -309,7 +324,7 @@ public:
             set(index, 0);
         for (int index = GridCellExtra; index <= GridConfirmVisible; ++index)
             set(index, 0);
-        for (int index = DetailClipFirst; index < SubcategoryEnd; ++index)
+        for (int index = DetailClipFirst; index < ColorPresetEnd; ++index)
             set(index, 0);
         subcategory_.store(0, std::memory_order_relaxed);
         editRequest_.store(-1, std::memory_order_release);
@@ -360,7 +375,7 @@ public:
                     set(GridValue, static_cast<float>(choice) / (count - 1));
                 }
             }
-            if (index == GridValue && getInt(GridHasField)) {
+            if (index == GridValue && getInt(GridHasField) && getInt(GridPropertyKind) != ColorEntryKind) {
                 const unsigned context = gridContext();
                 const unsigned position = static_cast<unsigned>(std::lround(value * 4095));
                 gridValueEdit_.store((1u << 24) | (context << 12) | position, std::memory_order_release);
@@ -368,7 +383,10 @@ public:
         }
         if (index >= GridMinimum && index <= GridBypass && !syncingGridProperties_.load(std::memory_order_relaxed))
             gridEdits_.fetch_or(1 << (index - GridMinimum), std::memory_order_release);
-        if (value >= 0.5f && (index == GridOpenEntry || (index >= GridKeyFirst && index <= GridKeyLast))) {
+        if (index >= GridColorChannelFirst && index < GridColorSwatch)
+            refreshColorDraft_.store(true, std::memory_order_release);
+        if (value >= 0.5f && (index == GridOpenEntry || (index >= GridKeyFirst && index <= GridKeyLast) ||
+                              (index >= GridColorPresetFirst && index < ColorPresetEnd))) {
             std::scoped_lock lock(entryMutex_);
             if (entryKeys_.size() < 32)
                 entryKeys_.push_back(index);
@@ -478,6 +496,21 @@ public:
                 out = reinterpret_cast<const char*>(label);
                 return true;
             }
+        }
+        if (index >= GridColorChannelFirst && index < GridColorSwatch) {
+            out = std::string(ColorChannelNames[index - GridColorChannelFirst]) + " " +
+                std::to_string(colorByte(index));
+            return true;
+        }
+        if (index == GridColorDraftHex) {
+            const auto rgba = draftColor();
+            char hex[10]{};
+            if ((rgba & 255) == 255)
+                std::snprintf(hex, sizeof(hex), "#%06X", rgba >> 8);
+            else
+                std::snprintf(hex, sizeof(hex), "#%08X", rgba);
+            out = hex;
+            return true;
         }
         if (index == GridEntryText) {
             std::scoped_lock lock(entryMutex_);
@@ -611,6 +644,11 @@ private:
     static constexpr int OverviewColumns = 4, OverviewCells = OverviewColumns * 5, OverviewStudMasks = 34;
     static constexpr int MaxViewCells = OverviewCells + 2 * OverviewColumns;
     static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
+    static constexpr int ColorEntryKind = 5, ColorChannels = 4;
+    static constexpr const char* ColorChannelNames[]{"Red", "Green", "Blue", "Alpha"};
+    static constexpr std::array<uint32_t, 8> ColorPresets{
+        0xff3829, 0xffae23, 0x54e23c, 0x28e6d3, 0x3778ff, 0xe548c9, 0xffffff, 0x000000,
+    };
 
     enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
            StudioAddress, Previous, Next, Category, Insert, Reorder, Remove, Status, Trim, Range,
@@ -650,7 +688,9 @@ private:
            OverviewPeekBodyFirst = OverviewPeekWidthFirst + 2 * OverviewColumns,
            GridSubcategoryMenu = OverviewPeekBodyFirst + 2 * OverviewColumns, GridSubcategoryToggle,
            GridSubcategoryFirst, GridSubcategoryAvailable = GridSubcategoryFirst + SubcategoryRows,
-           SubcategoryEnd = GridSubcategoryAvailable + SubcategoryRows };
+           GridColorChannelFirst = GridSubcategoryAvailable + SubcategoryRows,
+           GridColorSwatch = GridColorChannelFirst + ColorChannels, GridColorDraftSwatch, GridColorDraftHex,
+           GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size() };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -683,7 +723,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 128;
+        info.version = 129;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -849,7 +889,13 @@ private:
         publishPanel(GridField, static_cast<float>(selected));
         publishPanel(GridValue, model[1]);
         const int kind = static_cast<int>(model[4]);
-        publishPanel(GridPropertyKind, kind == 1 || kind == 5 ? 1.0f : static_cast<float>(kind));
+        publishPanel(GridPropertyKind, kind == 6 ? ColorEntryKind : kind == 5 ? 1 : kind);
+        if (kind == 6) {
+            uint32_t color = 0;
+            uint64_t revision = 0;
+            if (schema_session_grid_color(graph_, fixture, block, selected, &color, &revision))
+                publishPanel(GridColorSwatch, swatchFrame(color));
+        }
         if (getBool(GridEntryKind) && entryContext_ != gridContext())
             closeEntry();
         publishPanel(GridInputCount, static_cast<float>(inputs));
@@ -1097,6 +1143,61 @@ private:
         updatePicker(mode);
     }
 
+    unsigned colorByte(int parameter) const
+    {
+        return static_cast<unsigned>(std::lround(get(parameter) * 255));
+    }
+
+    uint32_t draftColor() const
+    {
+        uint32_t color = 0;
+        for (int channel = 0; channel < ColorChannels; ++channel)
+            color = (color << 8) | colorByte(GridColorChannelFirst + channel);
+        return color;
+    }
+
+    static int swatchFrame(uint32_t color)
+    {
+        int frame = 0;
+        for (int shift : {24, 16, 8}) {
+            const auto byte = (color >> shift) & 255;
+            frame = frame * 8 + static_cast<int>((byte * 7 + 127) / 255);
+        }
+        return frame;
+    }
+
+    void setDraftColor(uint32_t color, int channels)
+    {
+        for (int channel = 0; channel < channels; ++channel)
+            publishPanel(GridColorChannelFirst + channel,
+                         ((color >> (24 - channel * 8)) & 255) / 255.0f);
+    }
+
+    void refreshDraftColor()
+    {
+        publishPanel(GridColorDraftSwatch, swatchFrame(draftColor()));
+        notifyHostParameterChanged(GridColorDraftHex);
+    }
+
+    void runColorEntry(int control)
+    {
+        if (control >= GridColorPresetFirst && control < ColorPresetEnd) {
+            setDraftColor(ColorPresets[control - GridColorPresetFirst] << 8, 3);
+            refreshDraftColor();
+            return;
+        }
+        if (control != GridKeyFirst + 13)
+            return;
+        const bool applied = schema_session_grid_set_color(graph_, getInt(Fixture), getInt(Block),
+            getInt(GridField), draftColor(), colorRevision_);
+        publishPanel(GridError, applied ? 0.0f : 1.0f);
+        if (applied) {
+            refreshSelectedCardValues();
+            closeEntry();
+            refreshField_.store(true, std::memory_order_release);
+        }
+    }
+
     void closeEntry()
     {
         publishPanel(GridEntryKind, 0);
@@ -1111,6 +1212,14 @@ private:
             if (kind == 0 || kind == 3 || getInt(GridPicker) != 0)
                 return;
             entryContext_ = gridContext();
+            if (kind == ColorEntryKind) {
+                uint32_t color = 0;
+                if (!schema_session_grid_color(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
+                                               &color, &colorRevision_))
+                    return;
+                setDraftColor(color, ColorChannels);
+                refreshDraftColor();
+            }
             {
                 std::scoped_lock lock(entryMutex_);
                 entryText_.clear();
@@ -1128,6 +1237,10 @@ private:
         if (key == 14) {
             publishPanel(GridError, 0);
             closeEntry();
+            return;
+        }
+        if (kind == ColorEntryKind) {
+            runColorEntry(control);
             return;
         }
         if (kind != 1 || key == 13) {
@@ -1498,6 +1611,8 @@ private:
                 }
                 runEntry(key);
             }
+            if (refreshColorDraft_.exchange(false, std::memory_order_acq_rel) && getInt(GridEntryKind) == ColorEntryKind)
+                refreshDraftColor();
             if (role == 0 && edit >= 0)
                 runEdit(edit);
             if (role == 0)
@@ -1591,6 +1706,7 @@ private:
     int fieldBlock_ = -1, fieldFixture_ = -1;
     int enumField_ = -1, enumCount_ = 0;
     int enumGoal_ = 32;
+    uint64_t colorRevision_ = 0;
     StackPlayhead enumPlayhead_;
 #endif
 
@@ -1605,7 +1721,7 @@ private:
     std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
     std::atomic<int> enumDrag_{-1};
-    std::atomic<bool> refreshField_{true}, syncingDials_{false}, resetDials_{true};
+    std::atomic<bool> refreshField_{true}, syncingDials_{false}, resetDials_{true}, refreshColorDraft_{false};
     StackDial stackDials_[2];
     [[maybe_unused]] int timelineCount_ = -1;
     [[maybe_unused]] unsigned entryContext_ = 0;

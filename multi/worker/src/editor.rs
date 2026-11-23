@@ -138,6 +138,7 @@ struct Property<'a> {
     unit: &'static str,
     lfo_shape: bool,
     macro_lane: bool,
+    color: Option<u32>,
 }
 
 impl Property<'_> {
@@ -162,9 +163,20 @@ impl Property<'_> {
     }
 
     fn label(&self) -> String {
+        if let Some(color) = self.color {
+            return color_text(color);
+        }
         self.choice_label(self.value as usize).map(str::to_owned).unwrap_or_else(|| {
             if self.step >= 1. { format!("{:.0}", self.value) } else { format!("{:.2}{}", self.value, self.unit) }
         })
+    }
+}
+
+fn color_text(color: u32) -> String {
+    if color & 255 == 255 {
+        format!("#{:06X}", color >> 8)
+    } else {
+        format!("#{color:08X}")
     }
 }
 
@@ -175,13 +187,19 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         let options = metadata.and_then(|item| item.info.get("options")).and_then(|info| info.get(key))
             .and_then(Value::as_array).filter(|options| !options.is_empty());
         let macro_lane = node.behavior == MACRO && key == "Lane";
-        let value = if macro_lane {
+        let parameter_type = metadata.and_then(|item| item.info.get("parameter_types"))
+            .and_then(|types| types.get(key)).and_then(Value::as_str);
+        let color = (key == "Color" || parameter_type == Some("Color4"))
+            .then(|| scenic::color(current.as_str()?).ok()).flatten()
+            .map(|rgba| u32::from_be_bytes(rgba.map(|channel| (channel * 255.).round() as u8)));
+        let value = if color.is_some() {
+            0.
+        } else if macro_lane {
             MACRO_NAMES.iter().position(|name| Some(*name) == current.as_str()).unwrap_or(0) as f64
         } else {
             current.as_f64().or_else(|| current.as_bool().map(|v| if v { 1. } else { 0. }))?
         };
-        let integer = metadata.and_then(|item| item.info.get("parameter_types")).and_then(|types| types.get(key))
-            .and_then(Value::as_str).is_some_and(|kind| kind.starts_with("Int") || kind.starts_with("UInt"));
+        let integer = parameter_type.is_some_and(|kind| kind.starts_with("Int") || kind.starts_with("UInt"));
         let lfo_shape = matches!(node.behavior.as_str(), HOST_LFO | "Create.Value.LFO") && key == "Type";
         let sync = node.behavior == HOST_LFO && node.properties.get("Sync").and_then(Value::as_bool) == Some(true);
         let unit = match key.as_str() {
@@ -215,7 +233,7 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         };
         Some(Property {
             name: key, value, min: min.min(value), max: max.max(value), step, options,
-            boolean: current.is_boolean(), unit, lfo_shape, macro_lane,
+            boolean: current.is_boolean(), unit, lfo_shape, macro_lane, color,
         })
     })
 }
@@ -351,6 +369,7 @@ impl Session {
         let tree = stack_rows(self, fixture);
         let node = slot(&tree, block).ok_or("Choose a block")?.node;
         let property = properties(node).nth(field).ok_or("Choose a property")?;
+        if property.color.is_some() { return Err("Use the color editor".into()); }
         let number = if absolute {
             let raw = f64::from(position);
             if raw < property.min || raw > property.max { return Err("Value is outside this property's range".into()); }
@@ -371,6 +390,24 @@ impl Session {
         if node.properties[property.name] == value { return Ok(()); }
         self.apply_native(Command::SetProperty {
             fixture: fixture_id, layer: 0, node: node.id, key: property.name.into(), value,
+        })
+    }
+
+    fn grid_color(&self, fixture: usize, block: usize, field: usize) -> Option<u32> {
+        let tree = stack_rows(self, fixture);
+        properties(tree.get(block)?.node).nth(field)?.color
+    }
+
+    fn edit_grid_color(&mut self, fixture: usize, block: usize, field: usize, color: u32, revision: u64) -> Result<()> {
+        if self.revision() != revision { return Err("The stack changed while editing the color".into()); }
+        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
+        let tree = stack_rows(self, fixture);
+        let node = tree.get(block).ok_or("Choose a block")?.node;
+        let property = properties(node).nth(field).ok_or("Choose a property")?;
+        let before = property.color.ok_or("Choose a color property")?;
+        if before == color { return Ok(()); }
+        self.apply_native(Command::SetProperty {
+            fixture: fixture_id, layer: 0, node: node.id, key: property.name.into(), value: Value::String(color_text(color)),
         })
     }
 
@@ -819,7 +856,7 @@ pub unsafe extern "C" fn schema_session_grid_field(
         let property = properties(row.node).nth(field.min(count.saturating_sub(1)));
         let (position, actual, kind, choices) = property.map_or((0., 0., 0., 0.), |prop| (
             ((prop.value - prop.min) / (prop.max - prop.min)) as f32, prop.value as f32,
-            if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.choice_count() != 0 { 3. } else if prop.step >= 1. { 5. } else { 1. },
+            if prop.color.is_some() { 6. } else if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.choice_count() != 0 { 3. } else if prop.step >= 1. { 5. } else { 1. },
             prop.choice_count() as f32,
         ));
         [count as f32, position, row.node.children.len() as f32, actual, kind, choices]
@@ -832,6 +869,30 @@ pub unsafe extern "C" fn schema_session_grid_set_field(
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
         session.edit_grid_property(fixture, block, field, position, absolute).is_ok()
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_color(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, color: *mut u32, revision: *mut u64,
+) -> bool {
+    let (Some(handle), Some(color), Some(revision)) = (handle.as_ref(), color.as_mut(), revision.as_mut()) else {
+        return false;
+    };
+    handle.shared.with_session(|session| {
+        let Some(value) = session.grid_color(fixture, block, field) else { return false };
+        *color = value;
+        *revision = session.revision();
+        true
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_set_color(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, color: u32, revision: u64,
+) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
+        session.edit_grid_color(fixture, block, field, color, revision).is_ok()
     }))
 }
 
@@ -908,6 +969,31 @@ pub extern "C" fn schema_session_candidate(category: u32, position: f32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_color_edit_updates_rgb_pixels_and_survives_restore() {
+        let mut session = Session::new().unwrap();
+        let mut document = session.document().clone();
+        let fixture = &mut document.fixtures[0];
+        fixture.address = 10;
+        fixture.model = FixtureModel::Rgb;
+        fixture.pixel_positions.resize(2, [0.; 3]);
+        document.content.get_mut(&fixture.id).unwrap()[0] = Some(scenic::parse(
+            "name: Test color\nstack:\n  Create.Color.Color: {Color: '#ffffff'}\n",
+        ).unwrap());
+        session.replace(0, document).unwrap();
+
+        assert_eq!(session.grid_color(0, 0, 0), Some(0xffffffff));
+        assert!(session.edit_grid_property(0, 0, 0, 0.5, false).is_err());
+        session.edit_grid_color(0, 0, 0, 0x1276c4ff, 1).unwrap();
+        assert!(session.edit_grid_color(0, 0, 0, 0xff0000ff, 1).is_err());
+        assert_eq!(session.label(20, 0, 0, 0, 0), "#1276C4");
+        let mut restored = Session::new().unwrap();
+        restored.restore(session.document().clone()).unwrap();
+        assert_eq!(restored.grid_color(0, 0, 0), Some(0x1276c4ff));
+        let levels = restored.tick([0.; crate::METERS], [0.; crate::METERS], 0.03).unwrap();
+        assert_eq!(&levels[9..15], &[0x12, 0x76, 0xc4, 0x12, 0x76, 0xc4]);
+    }
 
     #[test]
     fn fixture_patch_edits_are_atomic_and_preserve_existing_pixels() {

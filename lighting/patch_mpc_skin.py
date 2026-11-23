@@ -375,6 +375,19 @@ def card_grid_art(grid):
 
 
 
+def color_controls_art(presets):
+    strip = Image.new("RGBA", (64, 512 * 8))
+    draw = ImageDraw.Draw(strip)
+    for frame in range(512):
+        color = tuple(round(255 * ((frame >> shift) & 7) / 7) for shift in (6, 3, 0))
+        draw.rectangle((0, frame * 8, 63, frame * 8 + 7), fill=color)
+    strip.save(folder / "schema-color-swatch.png")
+    for hex_color in presets:
+        image = Image.new("RGBA", (50, 44))
+        ImageDraw.Draw(image).rounded_rectangle((1, 1, 48, 42), radius=7, outline="#788f83", width=2, fill=hex_color)
+        image.save(folder / f"schema-color-{hex_color[1:]}.png")
+
+
 def stack_tab(tab):
     controls = tab["componentDefinition"]["componentsData"]
     master_bounds = controls[0]["bounds"]
@@ -387,6 +400,8 @@ def stack_tab(tab):
     params = json.loads((folder.parent.parent / "params.json").read_text(encoding="utf-8"))["params"]
     handles = {param["name"]: param["index"] for param in params}
     overview_handle = handles["Overview"]
+    presets = [name.rsplit(" ", 1)[1] for name in handles if name.startswith("Color preset ")]
+    color_controls_art(presets)
 
     def artwork(name, bounds, filename, handle=None, frames=18):
         definition = {"version": 2, "imageType": "FilmStrip" if handle else "Regular",
@@ -402,7 +417,7 @@ def stack_tab(tab):
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
             image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False,
             overlay=None, label_source=None, activate_on_focus=False, centered=False, card_values=None,
-            cursor=None, card_grid=None, span=1, clipped=None):
+            cursor=None, card_grid=None, span=1, clipped=None, slider_color="ff72dec2"):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
@@ -493,7 +508,7 @@ def stack_tab(tab):
             drag["componentData"] = {"version": 1, "name": "edit", "type": "Slider", "data": {
                 "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
                 "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
-                "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
+                "valueColour": slider_color, "isBipolar": False, "handleName": "Data",
             }}
             if scrub:
                 drag["bounds"]["bounds"] = f"{PROPERTY_RULER_MARGIN} 0 {bounds[2] - 2 * PROPERTY_RULER_MARGIN} {bounds[3]}"
@@ -502,6 +517,8 @@ def stack_tab(tab):
             elif slider == "wide":
                 drag["bounds"]["bounds"] = f"4 10 {bounds[2] - 8} 26"
                 children.remove(label)
+            elif slider == "channel":
+                drag["bounds"]["bounds"] = f"131 9 {bounds[2] - 143} 32"
             else:
                 drag["bounds"]["bounds"] = "9 13 83 23" if bounds[2] < 140 else "143 13 83 23"
                 if bounds[2] < 140:
@@ -663,12 +680,19 @@ def stack_tab(tab):
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
     for kind in (1, 2, 4):
         add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
-            visible=(*editable, (179, kind, 5)), activate_on_focus=True, label_source=82, size=26.0)
+            visible=(*editable, (179, kind, 6)), activate_on_focus=True, label_source=82, size=26.0)
     add("Other discrete property", (1004, 229, 136, 50), 82, action="Q-Link",
-        visible=(*editable, (179, 3, 5)), overlay="knob overlay", label_source=82, size=26.0)
-    add("Value caption", (1140, 229, 100, 50), 82, "Q3", visible=editable, size=24.0)
+        visible=(*editable, (179, 3, 6)), overlay="knob overlay", label_source=82, size=26.0)
+    for kind in (1, 2, 3, 4):
+        add(f"Value caption {kind}", (1140, 229, 100, 50), 82, "Q3",
+            visible=(*editable, (179, kind, 6)), size=24.0)
     add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), 82,
-        action="Q-Link", visible=(*editable, (294, 0, 2)), slider="wide")
+        action="Q-Link", visible=(*editable, (179, 1, 6)), slider="wide")
+    color_field = (*editable, (179, 5, 6))
+    add("Current color hex", (1004, 229, 236, 50), 82, visible=color_field, size=28.0)
+    add("Current color chip", (814, 279, 128, 36), handles["Current color swatch"],
+        visible=color_field, strip=("schema-color-swatch.png", handles["Current color swatch"], 512))
+    add("Edit color", (954, 273, 286, 48), 178, "Edit color", "Toggle Switch", visible=color_field)
     timeline("Value timeline", 276, 259, 262, 260, 261, (*editable, (294, 1, 2)))
     add("Bypass", (796, 326, 197, 39), 60, "Bypass", visible=pane)
     add("Bypass value", (1004, 326, 236, 39), 60, action="Toggle Switch", visible=pane)
@@ -691,7 +715,7 @@ def stack_tab(tab):
     add("Confirm delete", (796, 270, 215, 58), 92, "Delete", "Toggle Switch", visible=confirm)
     add("Cancel delete", (1021, 270, 219, 58), 93, "Cancel", "Toggle Switch", visible=confirm)
     for kind in (1, 2, 4):
-        entry = ((182, kind, 5),)
+        entry = ((182, kind, 6),)
         add(f"Entry title {kind}", (796, 18, 444, 65), 81, visible=entry, size=40.0)
         if kind == 1:
             add("Entry readout", (796, 87, 444, 57), 183, visible=entry, size=34.0)
@@ -710,6 +734,23 @@ def stack_tab(tab):
                 add(f"Entry choice {kind} {key}", (796, 122 + key * 76, 444, 66), 184 + key,
                     label, "Toggle Switch", visible=entry, size=32.0)
         add(f"Entry cancel {kind}", (796, 542, 444, 57), 198, "Cancel", "Toggle Switch", visible=entry)
+
+    color_entry = ((182, 5, 6),)
+    add("Color editor title", (796, 18, 444, 65), 81, visible=color_entry, size=40.0)
+    add("Draft color swatch", (813, 93, 158, 44), handles["Draft color swatch"],
+        visible=color_entry, strip=("schema-color-swatch.png", handles["Draft color swatch"], 512))
+    add("Draft color hex", (985, 86, 255, 57), handles["Draft color hex"], visible=color_entry, size=31.0)
+    for index, (channel, color) in enumerate((("Red", "fff7786c"), ("Green", "ff85df8f"),
+                                               ("Blue", "ff85affe"), ("Alpha", "ffb9cabe"))):
+        add(f"Adjust {channel}", (796, 160 + index * 62, 444, 52), handles[channel],
+            action="Q-Link", visible=color_entry, size=23.0, slider="channel", slider_color=color)
+    for index, hex_color in enumerate(presets):
+        add(f"Preset {hex_color}", (801 + index * 55, 420, 50, 44), handles[f"Color preset {hex_color}"],
+            action="Toggle Switch", visible=color_entry, image=f"schema-color-{hex_color[1:]}.png")
+    add("Color error", (796, 476, 444, 45), 94, "Stack changed. Reopen the color editor.",
+        visible=(*color_entry, (94, 1, 2)), size=22.0)
+    add("Cancel color", (796, 542, 215, 57), 198, "Cancel", "Toggle Switch", visible=color_entry)
+    add("Apply color", (1025, 542, 215, 57), 197, "Apply color", "Toggle Switch", visible=color_entry)
 
     available = ((172, 1, 2),)
     add("Picker title", (796, 15, 444, 59), 63, visible=available, size=42.0)
