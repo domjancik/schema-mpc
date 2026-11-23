@@ -267,7 +267,7 @@ def stack_tab(tab):
 
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
             image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False,
-            overlay=None, label_source=None, activate_on_focus=False, centered=False):
+            overlay=None, label_source=None, activate_on_focus=False, centered=False, card_values=None):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
@@ -307,6 +307,19 @@ def stack_tab(tab):
                                        f"schema-card-{bounds[2]}.png", "Art", 32))
         if activity is not None:
             children.append(artwork("Live output", "16 105 128 21", "schema-activity.png", "Activity", 38))
+        if card_values is not None:
+            label["bounds"]["bounds"] = f"18 54 {bounds[2] - 36} 30"
+            width = min(bounds[2] - 96, 170)
+            for row, y in enumerate((18, 39, 82)):
+                value = deepcopy(label)
+                value["bounds"]["bounds"] = f"{bounds[2] - width - 14} {y} {width} 22"
+                value["componentData"]["name"] = f"value {row}"
+                style = value["componentData"]["data"]["textStyle"]
+                style["font"]["height"] = 20.0
+                style["colour"] = "ffb9cabe"
+                style["justification"] = "right verticallyCentred"
+                value["componentData"]["data"]["handleName"] = f"CardValue{row}"
+                children.append(value)
         if strip:
             asset, handle, frames = strip
             children.append(artwork(name, f"0 0 {bounds[2]} {bounds[3]}", asset, "Strip", frames))
@@ -332,6 +345,9 @@ def stack_tab(tab):
                 drag["bounds"]["bounds"] = f"{PROPERTY_RULER_MARGIN} 0 {bounds[2] - 2 * PROPERTY_RULER_MARGIN} {bounds[3]}"
                 for color in ("backgroundColour", "outlineColour", "valueColour"):
                     drag["componentData"]["data"][color] = "00000000"
+            elif slider == "wide":
+                drag["bounds"]["bounds"] = f"4 10 {bounds[2] - 8} 26"
+                children.remove(label)
             else:
                 drag["bounds"]["bounds"] = "9 13 83 23" if bounds[2] < 140 else "143 13 83 23"
                 if bounds[2] < 140:
@@ -348,6 +364,9 @@ def stack_tab(tab):
             mapping.append({"key": "Art", "value": f"Parameter {art}"})
         if activity is not None:
             mapping.append({"key": "Activity", "value": f"Parameter {activity}"})
+        if card_values is not None:
+            mapping.extend({"key": f"CardValue{row}", "value": f"Parameter {parameter}"}
+                           for row, parameter in enumerate(card_values))
         if strip:
             mapping.append({"key": "Strip", "value": f"Parameter {handle}"})
         if detail is not None:
@@ -374,6 +393,38 @@ def stack_tab(tab):
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
 
+    def timeline(name, y, count_handle, label_first, slider, cursor, visible):
+        ruler = (814, y, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT)
+        add(f"{name} divisions", ruler, count_handle, visible=visible,
+            strip=("schema-field-ticks.png", count_handle, 33))
+        for count in range(1, 33):
+            cuts = property_cuts(count)
+            for index, (left, right) in enumerate(zip(cuts, cuts[1:])):
+                width = right - left
+                controls.append({
+                    "version": 2,
+                    "componentData": {"version": 1, "name": f"{name} zone {count}.{index}", "type": "Label",
+                                      "data": {"version": 1, "type": "Value", "handleName": "Data",
+                                               "textStyle": {"version": 1,
+                                                             "font": {"version": 1, "name": "Titillium Web",
+                                                                      "style": "Regular", "height": min(21, width * 0.45)},
+                                                             "colour": "ffe1eae3",
+                                                             "justification": "horizontallyCentred verticallyCentred",
+                                                             "case": "Original"}}},
+                    "handle remapping": {"version": 1, "map": [
+                        {"key": "Data", "value": f"Parameter {label_first + index}"},
+                    ]},
+                    "bounds": {**master_bounds, "acceptsHWFocus": "No",
+                               "bounds": f"{ruler[0] + left + 2} {ruler[1] + 10} {width - 4} 26",
+                               "additionalInvalidatingHandles": [
+                                   *master_bounds["additionalInvalidatingHandles"],
+                                   *(f"IndexedEnabling/{step}/{steps}/Parameter {handle}"
+                                     for handle, step, steps in (*visible, (count_handle, count, 33))),
+                               ]},
+                })
+        add(name, ruler, slider, action="Q-Link", visible=visible,
+            strip=("schema-field-position.png", cursor, 65), scrub=True)
+
     seams = []
     slot = 0
     for cell in range(9):
@@ -385,7 +436,8 @@ def stack_tab(tab):
             width = CARD_WIDTH + (span - 1) * CARD_PITCH
             x, y = 58 + column * CARD_PITCH, 77 + row * 130
             add(f"Cell {cell} {span}", (x, y, width, CARD_HEIGHT), hit, action="Toggle Switch",
-                art=style, visible=((135 + slot, 1, 2),), size=32.0, activity=activity)
+                art=style, visible=((135 + slot, 1, 2),), size=32.0, activity=activity,
+                card_values=range(231 + cell * 3, 234 + cell * 3))
             seams.append((slot, x + width // 2 - 32, y + 116))
             slot += 1
     for slot, x, y in seams:
@@ -407,58 +459,31 @@ def stack_tab(tab):
     add("Property caption", (796, 134, 160, 46), 81, "Q2   Property", visible=pane)
     add("Property count", (932, 134, 83, 46), 133, visible=editable, size=21.0)
     add("Property next", (1004, 134, 236, 46), 85, "Next property", "Toggle Switch", visible=editable)
-    ruler = (814, 181, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT)
-    add("Property timeline divisions", ruler, 133, visible=editable,
-        strip=("schema-field-ticks.png", 133, 33))
-    for count in range(1, 33):
-        cuts = property_cuts(count)
-        for index, (left, right) in enumerate(zip(cuts, cuts[1:])):
-            width = right - left
-            controls.append({
-                "version": 2,
-                "componentData": {"version": 1, "name": f"Zone {count}.{index}", "type": "Label",
-                                  "data": {"version": 1, "type": "Value", "handleName": "Data",
-                                           "textStyle": {"version": 1,
-                                                         "font": {"version": 1, "name": "Titillium Web",
-                                                                  "style": "Regular", "height": min(21, width * 0.45)},
-                                                         "colour": "ffe1eae3",
-                                                         "justification": "horizontallyCentred verticallyCentred",
-                                                         "case": "Original"}}},
-                "handle remapping": {"version": 1, "map": [
-                    {"key": "Data", "value": f"Parameter {199 + index}"},
-                ]},
-                "bounds": {**master_bounds, "acceptsHWFocus": "No",
-                           "bounds": f"{ruler[0] + left + 2} {ruler[1] + 10} {width - 4} 26",
-                           "additionalInvalidatingHandles": [
-                               *master_bounds["additionalInvalidatingHandles"],
-                               *(f"IndexedEnabling/{step}/{steps}/Parameter {handle}"
-                                 for handle, step, steps in (*editable, (133, count, 33))),
-                           ]},
-            })
-    add("Property timeline", ruler, 134, action="Q-Link", visible=editable,
-        strip=("schema-field-position.png", 134, 65), scrub=True)
+    timeline("Property timeline", 181, 133, 199, 134, 258, editable)
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
     for kind in (1, 2, 4):
         add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
             visible=(*editable, (179, kind, 5)), activate_on_focus=True, label_source=82, size=26.0)
     add("Other discrete property", (1004, 229, 136, 50), 82, action="Q-Link",
         visible=(*editable, (179, 3, 5)), overlay="knob overlay", label_source=82, size=26.0)
-    add("Property slider", (1139, 229, 101, 50), 82, action="Q-Link", visible=editable, slider=True)
-    add("Value caption", (796, 277, 205, 30), 82, "Q3   Edit value", visible=editable, size=24.0)
-    add("Bypass", (796, 306, 197, 39), 60, "Bypass", visible=pane)
-    add("Bypass value", (1004, 306, 236, 39), 60, action="Toggle Switch", visible=pane)
-    add("Slot label", (796, 350, 132, 46), 84, "Q4   Slot", visible=pane)
-    add("Slot next", (1100, 350, 140, 46), 86, "Next slot", "Toggle Switch", visible=pane)
-    add("Slot value", (910, 350, 183, 46), 84, visible=pane, size=21.0)
-    add("Add input", (796, 408, 139, 54), 64, "Add input", "Toggle Switch", visible=pane, size=24.0)
-    add("Insert below", (945, 408, 142, 54), 65, "Insert below", "Toggle Switch", visible=pane, size=24.0)
-    add("Exchange", (1097, 408, 143, 54), 177, "Exchange", "Toggle Switch", visible=pane, size=24.0)
-    add("Mark branch", (796, 474, 215, 54), 87, "Move branch", "Toggle Switch", visible=normal)
-    add("Delete block", (1021, 474, 219, 54), 91, "Delete block", "Toggle Switch", visible=normal)
-    add("Paste branch", (796, 474, 215, 54), 88, "Paste as input", "Toggle Switch", visible=moving)
-    add("Cancel move", (1021, 474, 219, 54), 89, "Cancel move", "Toggle Switch", visible=moving)
-    add("Move hint", (796, 537, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
-    add("Edit rejected", (796, 537, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
+    add("Value caption", (1140, 229, 100, 50), 82, "Q3", visible=editable, size=24.0)
+    add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), 82,
+        action="Q-Link", visible=(*editable, (294, 0, 2)), slider="wide")
+    timeline("Value timeline", 276, 259, 262, 260, 261, (*editable, (294, 1, 2)))
+    add("Bypass", (796, 326, 197, 39), 60, "Bypass", visible=pane)
+    add("Bypass value", (1004, 326, 236, 39), 60, action="Toggle Switch", visible=pane)
+    add("Slot label", (796, 370, 132, 46), 84, "Q4   Slot", visible=pane)
+    add("Slot next", (1100, 370, 140, 46), 86, "Next slot", "Toggle Switch", visible=pane)
+    add("Slot value", (910, 370, 183, 46), 84, visible=pane, size=21.0)
+    add("Add input", (796, 428, 139, 54), 64, "Add input", "Toggle Switch", visible=pane, size=24.0)
+    add("Insert below", (945, 428, 142, 54), 65, "Insert below", "Toggle Switch", visible=pane, size=24.0)
+    add("Exchange", (1097, 428, 143, 54), 177, "Exchange", "Toggle Switch", visible=pane, size=24.0)
+    add("Mark branch", (796, 494, 215, 54), 87, "Move branch", "Toggle Switch", visible=normal)
+    add("Delete block", (1021, 494, 219, 54), 91, "Delete block", "Toggle Switch", visible=normal)
+    add("Paste branch", (796, 494, 215, 54), 88, "Paste as input", "Toggle Switch", visible=moving)
+    add("Cancel move", (1021, 494, 219, 54), 89, "Cancel move", "Toggle Switch", visible=moving)
+    add("Move hint", (796, 557, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
+    add("Edit rejected", (796, 557, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
     confirm = ((173, 1, 2),)
     add("Confirm heading", (796, 18, 444, 65), 91, "Delete block?", visible=confirm, size=42.0)
     add("Confirm block", (796, 104, 444, 61), 62, visible=confirm, size=36.0)

@@ -25,6 +25,20 @@ int main()
     assert(stackStep(2, 2, 1) == 2);
     assert(stackStep(31, 2, -1) == 1);
     assert(stackStep(0, 2, -1) == 0);
+    StackPlayhead playhead;
+    playhead.reset(16);
+    assert(playhead.update(48, 100) == 16);
+    const int midway = playhead.update(48, 180);
+    assert(midway > 16 && midway < 48);
+    assert(playhead.update(48, 280) == 48);
+    assert(playhead.update(16, 300) == 48);
+    assert(playhead.update(16, 480) == 16);
+    assert(stackZoneAt(64, 3) == 2);
+    assert(stackZoneAt(stackZoneCenter(1, 3), 3) == 1);
+    assert(playhead.update(16, 500, 28) == 28);
+    assert(playhead.update(16, 620) == 28);
+    assert(playhead.update(16, 680) == 28);
+    assert(playhead.update(16, 850) == 16);
     MeterSources expanded;
     for (unsigned slot = 1; slot <= 8; ++slot)
         assert(expanded.accept({slot, slot, slot / 8.0f, 0.25f}, 100));

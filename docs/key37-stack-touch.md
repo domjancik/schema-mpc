@@ -75,6 +75,12 @@ On the Key 37, a test copy accepted 0.86 seconds, kept the value through Exchang
 
 [Centered property zones](evidence/28-key37-labeled-property-zones.png) · [Keypad and waveform video](evidence/29-key37-property-entry.mp4) · [Exchange and Sync video](evidence/27-key37-clock-exchange.mp4)
 
+## Parameter values on cards
+
+Schéma Session 0.1.21 shows up to three editable parameter values on the right side of each Stack card. The values update when the block is edited on the MPC or in Studio. Blocks without editable parameters leave that space clear.
+
+Q2's playhead glides between property zones while retaining the 260 ms repeat interval. The playhead follows horizontal touch drags and settles at the center of the selected zone. Q3 uses the same labeled zones and border ticks for switches and enum values. Continuous parameters use a full-width value bar. Double-tap the displayed value for exact numeric entry.
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).

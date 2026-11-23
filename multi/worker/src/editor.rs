@@ -108,15 +108,26 @@ struct Property<'a> {
 }
 
 impl Property<'_> {
-    fn label(&self) -> String {
-        if self.boolean { return if self.value >= 0.5 { "On" } else { "Off" }.into(); }
-        if self.lfo_shape {
-            return ["Sawtooth", "Triangle", "Sine"].get(self.value as usize).unwrap_or(&"Sawtooth").to_string();
+    fn choice_count(&self) -> usize {
+        if self.boolean { 2 }
+        else if self.lfo_shape { 3 }
+        else { self.options.map_or(0, Vec::len) }
+    }
+
+    fn choice_label(&self, index: usize) -> Option<&str> {
+        if self.boolean {
+            return ["Off", "On"].get(index).copied();
         }
-        self.options.and_then(|options| options.get(self.value as usize)).and_then(Value::as_str)
-            .map(str::to_owned).unwrap_or_else(|| {
-                if self.step >= 1. { format!("{:.0}", self.value) } else { format!("{:.2}{}", self.value, self.unit) }
-            })
+        if self.lfo_shape {
+            return ["Sawtooth", "Triangle", "Sine"].get(index).copied();
+        }
+        self.options.and_then(|options| options.get(index)).and_then(Value::as_str)
+    }
+
+    fn label(&self) -> String {
+        self.choice_label(self.value as usize).map(str::to_owned).unwrap_or_else(|| {
+            if self.step >= 1. { format!("{:.0}", self.value) } else { format!("{:.2}{}", self.value, self.unit) }
+        })
     }
 }
 
@@ -396,6 +407,11 @@ impl Session {
             return self.grid(fixture, block)[(kind - 32) as usize]
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
         }
+        if (48..48 + GRID_CELLS as u32).contains(&kind) {
+            return self.grid(fixture, block)[(kind - 48) as usize]
+                .and_then(|card| properties(card.node).nth(candidate))
+                .map_or_else(String::new, |property| format!("{} {}", property.name, property.label()));
+        }
         if kind == 18 {
             return catalog_title(candidate).to_owned();
         }
@@ -437,6 +453,10 @@ impl Session {
         let row = &tree[block];
         if kind == 17 {
             return grid_name(&row.node.behavior).to_owned();
+        }
+        if kind == 23 {
+            return properties(row.node).nth(field)
+                .and_then(|property| property.choice_label(candidate).map(str::to_owned)).unwrap_or_default();
         }
         if kind == 19 || kind == 20 {
             return properties(row.node).nth(field).map_or_else(
@@ -593,19 +613,20 @@ pub unsafe extern "C" fn schema_session_grid_feedback(
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_field(
-    handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 5],
+    handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 6],
 ) {
     let (Some(handle), Some(result)) = (handle.as_ref(), result.as_mut()) else { return };
     *result = handle.shared.with_session(|session| {
         let tree = stack_rows(session, fixture);
-        let Some(row) = slot(&tree, block) else { return [0.; 5] };
+        let Some(row) = slot(&tree, block) else { return [0.; 6] };
         let count = properties(row.node).count();
         let property = properties(row.node).nth(field.min(count.saturating_sub(1)));
-        let (position, actual, kind) = property.map_or((0., 0., 0.), |prop| (
+        let (position, actual, kind, choices) = property.map_or((0., 0., 0., 0.), |prop| (
             ((prop.value - prop.min) / (prop.max - prop.min)) as f32, prop.value as f32,
-            if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.options.is_some() { 3. } else if prop.step >= 1. { 5. } else { 1. }
+            if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.options.is_some() { 3. } else if prop.step >= 1. { 5. } else { 1. },
+            prop.choice_count() as f32,
         ));
-        [count as f32, position, row.node.children.len() as f32, actual, kind]
+        [count as f32, position, row.node.children.len() as f32, actual, kind, choices]
     });
 }
 
@@ -771,6 +792,33 @@ mod tests {
         session.replace(0, doc).unwrap();
         session.tick([0.; crate::METERS], [0.; crate::METERS], 0.03).unwrap();
         assert_eq!(session.grid_feedback(0, 1), [0, 0, 0, 9, 1, 0, 9, 0, 0]);
+    }
+
+    #[test]
+    fn neighboring_cards_show_their_own_values_after_an_edit() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        let fixture = &doc.fixtures[0].id;
+        doc.content.get_mut(fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Card values\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant: {Value: 0.25}\n      - Create.Value.Constant: {Value: 0}\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        assert_eq!(session.label(48 + 3, 0, 1, 0, 0), "Value 0.25");
+        assert_eq!(session.label(48 + 4, 0, 1, 0, 0), "Value 0.00");
+        assert_eq!(session.label(48 + 6, 0, 1, 0, 0), "");
+        session.edit_grid_property(0, 1, 0, 0.75, true).unwrap();
+        assert_eq!(session.label(48 + 3, 0, 1, 0, 0), "Value 0.75");
+    }
+
+    #[test]
+    fn enum_ruler_names_each_choice_independently_of_selection() {
+        let mut session = Session::new().unwrap();
+        let lfo = catalog_index(HOST_LFO).unwrap();
+        session.local_edit(0, 0, 0, lfo, 12, 0., 0).unwrap();
+        assert_eq!(session.label(23, 0, 0, 1, 0), "Off");
+        assert_eq!(session.label(23, 0, 0, 1, 1), "On");
+        assert_eq!(session.label(23, 0, 0, 2, 1), "Triangle");
+        assert_eq!(session.label(23, 0, 0, 2, 3), "");
     }
 
     #[test]

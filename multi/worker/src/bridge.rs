@@ -1,5 +1,6 @@
 use crate::{ClockInput, Result, Session, CHANNELS, METERS};
 use schema_rs::model::Project;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
@@ -14,11 +15,16 @@ pub(crate) struct Prepared {
 pub(crate) struct Shared {
     session: Mutex<Session>,
     pending: Mutex<Option<Prepared>>,
+    web_changed: AtomicBool,
 }
 
 impl Shared {
     fn new() -> Result<Arc<Self>> {
-        Ok(Arc::new(Self { session: Mutex::new(Session::new()?), pending: Mutex::new(None) }))
+        Ok(Arc::new(Self {
+            session: Mutex::new(Session::new()?),
+            pending: Mutex::new(None),
+            web_changed: AtomicBool::new(false),
+        }))
     }
 
     pub fn state(&self) -> (u64, Project) {
@@ -48,6 +54,7 @@ impl Shared {
             } else if let Some(next) = live.revision().checked_add(1) {
                 pending.session.revision = next;
                 *live = pending.session;
+                self.web_changed.store(true, Ordering::Release);
                 Ok(next)
             } else {
                 Err("The graph revision limit was reached".into())
@@ -87,6 +94,11 @@ pub unsafe extern "C" fn schema_session_destroy(handle: *mut Handle) {
     if !handle.is_null() {
         drop(Box::from_raw(handle));
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_take_web_change(handle: *const Handle) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.web_changed.swap(false, Ordering::AcqRel))
 }
 
 #[no_mangle]
