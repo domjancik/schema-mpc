@@ -228,17 +228,35 @@ pub unsafe extern "C" fn schema_session_stop_web(handle: *const Handle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tower::ServiceExt;
 
-    #[test]
-    fn accepts_the_block_pickers_layer_replacement_batch() {
-        let project = Session::new().unwrap();
-        let (fixture, layers) = project.document().content.first_key_value().unwrap();
-        let batch: Command = serde_json::from_value(json!({
-            "type": "batch",
-            "commands": [{"type": "replace_layer", "fixture": fixture, "layer": 0, "stack": layers[0]}]
-        })).unwrap();
-
-        assert!(allows_studio_command(&batch));
+    #[tokio::test]
+    async fn commits_a_block_picker_batch_through_the_studio_router() {
+        let session = Session::new().unwrap();
+        let project = session.document().clone();
+        let fixture = project.fixtures[0].id.clone();
+        let draft = Runtime::start(project).unwrap();
+        let studio = AppState::new(draft.controller.clone(), std::env::temp_dir(), Some("1234".into()));
+        let router = server::router(studio).route_layer(from_fn(restrict_studio));
+        let stack = schema_rs::scenic::parse(
+            "name: Tap 1\nstack:\n  Modify.Value.Clamp:\n    in:\n      - Create.Value.Audio.PeakPower:\n          Slot: 1\n"
+        ).unwrap();
+        let request = Request::post("/api/command")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-schema-token", "1234")
+            .body(Body::from(json!({
+                "expected_revision": 0,
+                "command": {
+                    "type": "batch",
+                    "commands": [{"type": "replace_layer", "fixture": fixture, "layer": 0, "stack": stack}]
+                }
+            }).to_string()))
+            .unwrap();
+        let response = router.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated = draft.controller.current();
+        assert_eq!(updated.snapshot.revision, 1);
+        assert_eq!(updated.project.content[&fixture][0].as_ref().unwrap().root.behavior, "Modify.Value.Clamp");
     }
 
     #[test]
