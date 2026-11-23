@@ -66,6 +66,19 @@
         {"param": "Ones", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Set DMX", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
+    },
+    {
+      "name": "Macros",
+      "controls": [
+        {"param": "Macro 1", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 2", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 3", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 4", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 5", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 6", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 7", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Macro 8", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
     }
   ]
 }

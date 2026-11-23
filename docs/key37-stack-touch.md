@@ -89,12 +89,26 @@ On the Key 37, moving from Crossfade's Fader to Shape showed two intermediate Q2
 
 Schéma Session 0.1.22 places each input stud directly under its child block's output notch. Odd-width branches use a column center and even-width branches use the midpoint between columns. Panning keeps these positions anchored to the full graph. A connector outside the viewport is hidden until it comes into view. The insert button follows the selected block's output notch.
 
+[Aligned joints on the Key 37](evidence/36-key37-aligned-joints.png)
+
 ## Continuous Q2 position
 
 Schéma Session 0.1.23 binds Q2 and touch scrubbing to the same continuous position across the property ruler. The playhead follows that position within each zone and stays where you leave it. A zone boundary changes the active Q3 property. Selecting a different block or pressing Next property positions the playhead at the chosen zone's center.
+
+## Macro automation
+
+Schéma Session 0.1.24 exposes eight fixed, continuous automation lanes on the Master insert. The MPC caches the VST lane definitions when it loads the plugin. The Stack's Q3 edit control changes meaning with the selection, so it is unsuitable as the identity of an automation lane.
+
+Open **Macros** to drag the eight values or use Q-Links in two banks of four. Open the same soft key again to reach the legacy Props subtab. To use a lane in the graph, add **Create → Macro** and choose **Lane**. Multiple blocks can read the same lane. The Macros remain independent of the currently selected block and follow the MPC's recorded values in Read mode.
+
+On the Key 37, the Audio 001 insert was set to Write in `schemamacrocheck.xpj`. Two moves were recorded on each of Macro 1 and Macro 2. Both faders moved independently in Read. The saved XPJ had three events per lane, including its initial point. The test Macro source read Macro 1. The VST state check separately verified that all eight values survive a state round trip.
+
+[Macro faders](evidence/33-key37-macros.png) · [Macro source](evidence/34-key37-macro-source.png) · [Write and Read recording](evidence/35-key37-macro-automation.mp4)
 
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).
 
 Use a silent instrument on a dedicated control track as the first experiment. Route pad input to the active Schéma Master over local IPC. Assign the same pads to visible grid cells in selection mode and catalog entries in Add mode. Confirm note routing and whether it still works when the Master editor or another track has focus. Verify external or native pad LED feedback separately before depending on it. The Master continues to own the project graph and output.
+
+The instrument should also expose ordinary routed MIDI as graph sources. Preserve the channel and note or controller number when forwarding messages to the Master. Start with note gate, velocity, CC, pitch bend and aftertouch so played or sequenced MIDI can drive a graph independently of the pad shortcuts.

@@ -1,4 +1,4 @@
-use crate::{ClockInput, Result, Session, CHANNELS, METERS};
+use crate::{ClockInput, Result, Session, CHANNELS, MACRO_NAMES, METERS};
 use schema_rs::model::Project;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,8 @@ impl Shared {
         Ok(())
     }
 
-    fn pulse(&self, values: Option<([f32; METERS], [f32; METERS], f32, ClockInput)>) -> Result<[u8; CHANNELS]> {
+    fn pulse(&self, values: Option<([f32; METERS], [f32; METERS], [f32; MACRO_NAMES.len()], f32, ClockInput)>)
+             -> Result<[u8; CHANNELS]> {
         let pending = self.pending.lock().unwrap().take();
         let mut live = self.session.lock().unwrap();
         if let Some(mut pending) = pending {
@@ -62,7 +63,7 @@ impl Shared {
             let _ = pending.reply.send(result);
         }
         match values {
-            Some((peak, rms, dt, clock)) => live.tick_clock(peak, rms, dt, clock),
+            Some((peak, rms, macros, dt, clock)) => live.tick_inputs(peak, rms, macros, dt, clock),
             None => Ok([0; CHANNELS]),
         }
     }
@@ -127,18 +128,19 @@ pub unsafe extern "C" fn schema_session_read_state(
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_pulse(
     handle: *const Handle, peak: *const f32, rms: *const f32,
-    count: usize, dt: f32, bpm: f32, beats: f32, playing: bool, destination: *mut [u8; CHANNELS],
+    count: usize, macros: *const [f32; MACRO_NAMES.len()],
+    dt: f32, bpm: f32, beats: f32, playing: bool, destination: *mut [u8; CHANNELS],
 ) -> bool {
     let Some(handle) = handle.as_ref() else { return false };
     let values = if count == 0 {
         None
-    } else if count == METERS && !peak.is_null() && !rms.is_null() {
+    } else if count == METERS && !peak.is_null() && !rms.is_null() && !macros.is_null() {
         let clock = ClockInput {
             beats: beats.is_finite().then_some(f64::from(beats)),
             bpm: (bpm.is_finite() && bpm > 0.0).then_some(f64::from(bpm)),
             playing,
         };
-        Some((*peak.cast::<[f32; METERS]>(), *rms.cast::<[f32; METERS]>(), dt, clock))
+        Some((*peak.cast::<[f32; METERS]>(), *rms.cast::<[f32; METERS]>(), *macros, dt, clock))
     } else {
         return false;
     };

@@ -1,4 +1,4 @@
-use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, CLOCK, GAIN, HOST_LFO};
+use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, CLOCK, GAIN, HOST_LFO, MACRO, MACRO_NAMES};
 use schema_rs::{engine::Command, model::{Bank, Node}, scenic};
 use serde_json::Value;
 use std::sync::OnceLock;
@@ -116,12 +116,14 @@ struct Property<'a> {
     boolean: bool,
     unit: &'static str,
     lfo_shape: bool,
+    macro_lane: bool,
 }
 
 impl Property<'_> {
     fn choice_count(&self) -> usize {
         if self.boolean { 2 }
         else if self.lfo_shape { 3 }
+        else if self.macro_lane { MACRO_NAMES.len() }
         else { self.options.map_or(0, Vec::len) }
     }
 
@@ -131,6 +133,9 @@ impl Property<'_> {
         }
         if self.lfo_shape {
             return ["Sawtooth", "Triangle", "Sine"].get(index).copied();
+        }
+        if self.macro_lane {
+            return MACRO_NAMES.get(index).copied();
         }
         self.options.and_then(|options| options.get(index)).and_then(Value::as_str)
     }
@@ -148,7 +153,12 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         if node.drivers.contains_key(key) { return None; }
         let options = metadata.and_then(|item| item.info.get("options")).and_then(|info| info.get(key))
             .and_then(Value::as_array).filter(|options| !options.is_empty());
-        let value = current.as_f64().or_else(|| current.as_bool().map(|v| if v { 1. } else { 0. }))?;
+        let macro_lane = node.behavior == MACRO && key == "Lane";
+        let value = if macro_lane {
+            MACRO_NAMES.iter().position(|name| Some(*name) == current.as_str()).unwrap_or(0) as f64
+        } else {
+            current.as_f64().or_else(|| current.as_bool().map(|v| if v { 1. } else { 0. }))?
+        };
         let integer = metadata.and_then(|item| item.info.get("parameter_types")).and_then(|types| types.get(key))
             .and_then(Value::as_str).is_some_and(|kind| kind.starts_with("Int") || kind.starts_with("UInt"));
         let lfo_shape = matches!(node.behavior.as_str(), HOST_LFO | "Create.Value.LFO") && key == "Type";
@@ -158,7 +168,9 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
             "Period" if node.behavior == HOST_LFO => if sync { " beats" } else { " s" },
             _ => "",
         };
-        let (min, max, step): (f64, f64, f64) = if lfo_shape {
+        let (min, max, step): (f64, f64, f64) = if macro_lane {
+            (0., (MACRO_NAMES.len() - 1) as f64, 1.)
+        } else if lfo_shape {
             (0., 2., 1.)
         } else if let Some(options) = options {
             (0., options.len().saturating_sub(1).max(1) as f64, 1.)
@@ -180,7 +192,10 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
                 _ => (0., 1., 0.01),
             }
         };
-        Some(Property { name: key, value, min: min.min(value), max: max.max(value), step, options, boolean: current.is_boolean(), unit, lfo_shape })
+        Some(Property {
+            name: key, value, min: min.min(value), max: max.max(value), step, options,
+            boolean: current.is_boolean(), unit, lfo_shape, macro_lane,
+        })
     })
 }
 
@@ -290,7 +305,9 @@ impl Session {
             let raw = property.min + f64::from(position.clamp(0., 1.)) * (property.max - property.min);
             ((raw / property.step).round() * property.step).clamp(property.min, property.max)
         };
-        let value = if node.properties[property.name].is_boolean() {
+        let value = if property.macro_lane {
+            serde_json::json!(MACRO_NAMES[number as usize])
+        } else if node.properties[property.name].is_boolean() {
             Value::Bool(number >= 0.5)
         } else if property.step >= 1. {
             serde_json::json!(number as i64)
@@ -441,6 +458,7 @@ impl Session {
             return match catalog_key(candidate) {
                 Some(GAIN) => "Modify / Value".into(),
                 Some(CLOCK | HOST_LFO) => "Create / Value / MPC Clock".into(),
+                Some(MACRO) => "Create / Value / MPC Automation".into(),
                 Some(key) => key.rsplit_once('.').map_or(String::new(), |(path, _)| path.replace('.', " / ")),
                 None => String::new(),
             };
@@ -532,7 +550,7 @@ pub extern "C" fn schema_session_catalog_size() -> usize {
     scenic::catalog().len() + MPC_TYPES.len()
 }
 
-const MPC_TYPES: [&str; 3] = [GAIN, CLOCK, HOST_LFO];
+const MPC_TYPES: [&str; 4] = [GAIN, CLOCK, HOST_LFO, MACRO];
 
 fn catalog_key(index: usize) -> Option<&'static str> {
     let catalog = scenic::catalog();
@@ -553,7 +571,7 @@ fn catalog_title(index: usize) -> &'static str {
 
 fn catalog_family(key: &str) -> usize {
     if key == GAIN { return 1; }
-    if matches!(key, CLOCK | HOST_LFO) { return 0; }
+    if matches!(key, CLOCK | HOST_LFO | MACRO) { return 0; }
     match key.split('.').next() {
         Some("Create") => 0,
         Some("Modify") => 1,
@@ -574,7 +592,7 @@ fn catalog_name(item: &scenic::Behavior) -> &str {
 pub extern "C" fn schema_session_grid_catalog(family: usize, position: usize) -> usize {
     static ORDER: OnceLock<[Vec<usize>; 4]> = OnceLock::new();
     let order = ORDER.get_or_init(|| {
-        let favorites = ["Create.Value.Constant", "Create.Value.Audio.PeakPower", HOST_LFO, CLOCK,
+        let favorites = ["Create.Value.Constant", "Create.Value.Audio.PeakPower", HOST_LFO, CLOCK, MACRO,
                          "Modify.Value.Clamp", GAIN, "Combine.Add", "Combine.Multiply"];
         let mut groups: [Vec<usize>; 4] = std::array::from_fn(|_| Vec::new());
         for (index, key) in (0..schema_session_catalog_size()).filter_map(|index| catalog_key(index).map(|key| (index, key))) {
@@ -648,7 +666,7 @@ pub unsafe extern "C" fn schema_session_grid_field(
         let property = properties(row.node).nth(field.min(count.saturating_sub(1)));
         let (position, actual, kind, choices) = property.map_or((0., 0., 0., 0.), |prop| (
             ((prop.value - prop.min) / (prop.max - prop.min)) as f32, prop.value as f32,
-            if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.options.is_some() { 3. } else if prop.step >= 1. { 5. } else { 1. },
+            if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.choice_count() != 0 { 3. } else if prop.step >= 1. { 5. } else { 1. },
             prop.choice_count() as f32,
         ));
         [count as f32, position, row.node.children.len() as f32, actual, kind, choices]
@@ -852,6 +870,25 @@ mod tests {
         assert_eq!(session.label(48 + 6, 0, 1, 0, 0), "");
         session.edit_grid_property(0, 1, 0, 0.75, true).unwrap();
         assert_eq!(session.label(48 + 3, 0, 1, 0, 0), "Value 0.75");
+    }
+
+    #[test]
+    fn macro_source_exposes_eight_selectable_lanes() {
+        let mut session = Session::new().unwrap();
+        let macro_source = catalog_index("Plugin.mpc.Macro").expect("Macro source is in the Create picker");
+        session.local_edit(0, 0, 0, macro_source, 12, 0., 0).unwrap();
+        assert_eq!(session.label(20, 0, 0, 0, 0), "Macro 1");
+        assert_eq!(session.label(23, 0, 0, 0, 7), "Macro 8");
+        let mut macros = [0.; 8];
+        macros[0] = 0.2;
+        macros[7] = 0.75;
+        let silence = [0.; crate::METERS];
+        assert_eq!(session.tick_inputs(silence, silence, macros, 0.03, crate::ClockInput::default()).unwrap()[0], 51);
+        session.edit_grid_property(0, 0, 0, 1.0, false).unwrap();
+        assert_eq!(session.label(20, 0, 0, 0, 0), "Macro 8");
+        assert_eq!(session.tick_inputs(silence, silence, macros, 0.03, crate::ClockInput::default()).unwrap()[0], 191);
+        macros[7] = 0.4;
+        assert_eq!(session.tick_inputs(silence, silence, macros, 0.03, crate::ClockInput::default()).unwrap()[0], 102);
     }
 
     #[test]

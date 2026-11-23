@@ -31,7 +31,8 @@ extern "C" GraphHandle* schema_session_create();
 extern "C" void schema_session_destroy(GraphHandle*);
 extern "C" size_t schema_session_write_state(const GraphHandle*, uint8_t*, size_t);
 extern "C" bool schema_session_read_state(const GraphHandle*, const uint8_t*, size_t);
-extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, float, float, float, bool, uint8_t*);
+extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, const float*,
+                                     float, float, float, bool, uint8_t*);
 extern "C" bool schema_session_take_web_change(const GraphHandle*);
 extern "C" uint32_t schema_session_pin();
 extern "C" bool schema_session_start_web(GraphHandle*, uint32_t);
@@ -216,6 +217,11 @@ public:
         for (int cell = 0; cell < GridCells; ++cell) {
             const auto id = "grid_socket_" + std::to_string(cell);
             addPanelParam(mpc::intParam(id.c_str(), "Block socket", 0, 47, 0));
+        }
+        for (int slot = 1; slot <= MacroCount; ++slot) {
+            const auto id = "macro_" + std::to_string(slot);
+            const auto name = "Macro " + std::to_string(slot);
+            addParam(mpc::floatParam(id.c_str(), name.c_str(), 0.0f, 1.0f, 0.0f, "", 3));
         }
 #ifdef SCHEMA_SESSION_ARM
         try {
@@ -530,8 +536,9 @@ private:
            GridTitleFirst, GridCardValueFirst = GridTitleFirst + 32,
            GridFieldCursor = GridCardValueFirst + 27,
            GridEnumCount, GridEnumScrub, GridEnumCursor, GridEnumTitleFirst, GridEnumVisible = GridEnumTitleFirst + 32,
-           GridSocketFirst };
+           GridSocketFirst, MacroFirst = GridSocketFirst + 9 };
     static constexpr int GridCells = 9, GridSpanSlots = 18, PickerRows = 5, CardValueRows = 3;
+    static constexpr int MacroCount = 8;
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -564,7 +571,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 123;
+        info.version = 124;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1240,6 +1247,7 @@ private:
             const bool renderGraph = locked && source == 3 && output != 2;
             if (renderGraph || activity) {
                 std::array<float, TapCount + 1> peak{}, rms{};
+                std::array<float, MacroCount> macros{};
                 peak[0] = measured.peak;
                 rms[0] = measured.rms;
                 for (unsigned slot = 1; slot <= TapCount; ++slot) {
@@ -1247,14 +1255,16 @@ private:
                     peak[slot] = tap.peak;
                     rms[slot] = tap.rms;
                 }
-                schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), dt,
+                for (int slot = 0; slot < MacroCount; ++slot)
+                    macros[slot] = get(MacroFirst + slot);
+                schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), macros.data(), dt,
                                      tempo_.load(std::memory_order_relaxed),
                                      beatPosition_.load(std::memory_order_relaxed),
                                      playing_.load(std::memory_order_relaxed) && (live || frames != priorClockFrames),
                                      renderGraph ? values : nullptr);
                 priorClockFrames = frames;
             } else if (requestedWeb || (locked && source == 3)) {
-                schema_session_pulse(graph_, nullptr, nullptr, 0, 0, 0, 0, false, nullptr);
+                schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr);
             }
             if (requestedWeb && schema_session_take_web_change(graph_))
                 refreshStack_.store(true, std::memory_order_release);

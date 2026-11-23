@@ -577,9 +577,71 @@ def stack_tab(tab):
     add("Cancel picker", (1118, 510, 122, 55), 66, "Cancel", "Toggle Switch", visible=available)
 
 
-for tab in tui["pageData"]["tabs"]:
+def macro_tab(tab):
+    controls = tab["componentDefinition"]["componentsData"]
+    width, height = 280, 146
+    canvas = Image.new("RGB", (1280, 628), "#111716")
+    grid = ImageDraw.Draw(canvas)
+    for y in range(11, 628, 20):
+        for x in range(11, 1280, 20):
+            grid.ellipse((x, y, x + 1, y + 1), fill="#35463d")
+    canvas.save(folder / "schema-macros-grid.png")
+    card = Image.new("RGBA", (width, height))
+    ImageDraw.Draw(card).rounded_rectangle((1, 1, width - 2, height - 2), radius=12,
+                                            fill="#202a25", outline="#526e5d", width=2)
+    card.save(folder / "schema-macro-card.png")
+
+    def child(name, widget, bounds, data):
+        return {
+            "version": 2,
+            "componentData": {"version": 1, "name": name, "type": widget, "data": data},
+            "handle remapping": {"version": 1, "map": []},
+            "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
+                       "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds},
+        }
+
+    def label(kind, size, color, alignment, bounds):
+        return child(kind, "Label", bounds, {
+            "version": 1, "type": kind, "handleName": "Data",
+            "textStyle": {"version": 1, "font": {"version": 1, "name": "Titillium Web",
+                                                 "style": "Regular", "height": size},
+                          "colour": color, "justification": alignment, "case": "Original"},
+        })
+
+    definition = deepcopy(entries[controls[0]["componentData"]["type"]])
+    definition["key"] = "schemaMacroCard"
+    focus = definition["value"]["componentsData"][0]
+    focus["bounds"]["bounds"] = f"0 0 {width} {height}"
+    definition["value"]["componentsData"] = [
+        child("Card", "Image", f"0 0 {width} {height}",
+              {"version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macro-card.png"}),
+        focus,
+        label("Name", 29, "ffe1eae3", "left verticallyCentred", "19 18 138 48"),
+        label("Value", 29, "ff72dec2", "right verticallyCentred", "146 18 115 48"),
+        child("Value bar", "Slider", "20 84 240 36", {
+            "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
+            "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
+            "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
+        }),
+    ]
+    definitions.append(definition)
+    for index, control in enumerate(controls):
+        row, col = divmod(index, 4)
+        control["componentData"]["type"] = definition["key"]
+        control["bounds"]["bounds"] = f"{50 + col * 300} {122 + row * 186} {width} {height}"
+    tab["qlinkBoundsData"] = ["40 112 1200 166", "40 298 1200 166"]
+    controls.insert(0, child("Grid", "Image", "0 0 1280 628", {
+        "version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macros-grid.png",
+    }))
+
+
+tabs = tui["pageData"]["tabs"]
+for tab in tabs:
     if session_probe and tab["tabName"] == "Stack":
         stack_tab(tab)
+        continue
+    if session_probe and tab["tabName"] == "Macros":
+        macro_tab(tab)
         continue
     controls = tab["componentDefinition"]["componentsData"]
     controls[:] = [component for component in controls
@@ -631,6 +693,14 @@ for tab in tui["pageData"]["tabs"]:
                 filename = f"schema_{name.lower().replace(' ', '_')}_{index}_{state}.png"
                 captioned_image(button[key], filename, choices[name][index], state == "on")
                 button[key] = filename
+if session_probe:
+    props = next(tab for tab in tabs if tab["tabName"] == "Props")
+    macros = next(tab for tab in tabs if tab["tabName"] == "Macros")
+    macro_original_key = macros["fnKeyIndex"]
+    macros["fnKeyIndex"] = props["fnKeyIndex"]
+    props["fnKeySubIndex"] = 1
+    tabs.remove(macros)
+    tabs.insert(tabs.index(props), macros)
 skin_json = json.dumps(tui, ensure_ascii=False, indent=4)
 if editor_probe:
     numeric_key = '"type": "NumericOverlay",'
@@ -640,12 +710,15 @@ skin.write_text(skin_json + "\n", encoding="utf-8")
 qlinks = folder / "Q-Links.json"
 assignments = json.loads(qlinks.read_text(encoding="utf-8"))
 if session_probe:
-    stack_index = next((index for index, tab in enumerate(tui["pageData"]["tabs"], 1)
-                        if tab["tabName"] == "Stack"), None)
+    stack_index = next(tab["fnKeyIndex"] + 1 for tab in tabs if tab["tabName"] == "Stack")
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
             entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
             entry["Q-Links"].update({"Q-Link 13": 174, "Q-Link 14": 134, "Q-Link 15": 82, "Q-Link 16": 176})
+        elif entry["Tab"] == props["fnKeyIndex"] + 1:
+            entry["SubTab"] = 2
+        elif entry["Tab"] == macro_original_key + 1:
+            entry["Tab"] = macros["fnKeyIndex"] + 1
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

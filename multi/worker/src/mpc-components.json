@@ -4,6 +4,14 @@
   "version": "1.0.0",
   "components": [
     {
+      "name": "Macro",
+      "category": "Create",
+      "domain": "Value",
+      "description": "Read an MPC automation macro from this Schéma Session Master.",
+      "defaults": {"Lane": "Macro 1"},
+      "graph": {"Create.Value.Global": {"Name": "$Lane"}}
+    },
+    {
       "name": "Gain",
       "category": "Modify",
       "domain": "Value",

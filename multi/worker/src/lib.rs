@@ -15,10 +15,14 @@ type Result<T> = std::result::Result<T, String>;
 const UNIVERSE: u16 = 31001;
 const CHANNELS: usize = 512;
 const METERS: usize = 9;
+const MACRO_NAMES: [&str; 8] = [
+    "Macro 1", "Macro 2", "Macro 3", "Macro 4", "Macro 5", "Macro 6", "Macro 7", "Macro 8",
+];
 
 const GAIN: &str = "Plugin.mpc.Gain";
 const CLOCK: &str = "Plugin.mpc.Clock";
 const HOST_LFO: &str = "Plugin.mpc.LFO";
+const MACRO: &str = "Plugin.mpc.Macro";
 
 fn mpc_components() -> Result<Arc<Registry>> {
     static REGISTRY: OnceLock<Result<Arc<Registry>>> = OnceLock::new();
@@ -43,6 +47,7 @@ struct Session {
     marked_branch: Option<(usize, u64, u64)>,
     beats: f64,
     bpm: f64,
+    macros: Option<[f32; MACRO_NAMES.len()]>,
 }
 
 impl Session {
@@ -66,7 +71,7 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, beats: 0., bpm: 120. })
+        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, beats: 0., bpm: 120., macros: None })
     }
 
     fn document(&self) -> &Project {
@@ -100,6 +105,7 @@ impl Session {
         }
         project.output.enabled = false;
         self.engine = mpc_engine(project)?;
+        self.macros = None;
         Ok(())
     }
 
@@ -108,8 +114,14 @@ impl Session {
         self.tick_clock(peak, rms, dt, ClockInput::default())
     }
 
+    #[cfg(test)]
     fn tick_clock(&mut self, peak: [f32; METERS], rms: [f32; METERS], dt: f32, clock: ClockInput)
                   -> Result<[u8; CHANNELS]> {
+        self.tick_inputs(peak, rms, [0.; MACRO_NAMES.len()], dt, clock)
+    }
+
+    fn tick_inputs(&mut self, peak: [f32; METERS], rms: [f32; METERS], macros: [f32; MACRO_NAMES.len()],
+                   dt: f32, clock: ClockInput) -> Result<[u8; CHANNELS]> {
         if let Some(bpm) = clock.bpm { self.bpm = bpm; }
         self.beats = clock.beats.unwrap_or_else(|| {
             self.beats + if clock.playing { f64::from(dt) * self.bpm / 60. } else { 0. }
@@ -117,6 +129,16 @@ impl Session {
         self.engine.apply(Command::Input {
             event: Event::Value { name: "mpc_clock_beats".into(), value: self.beats },
         })?;
+        let macros = macros.map(|value| if value.is_finite() { value.clamp(0., 1.) } else { 0. });
+        for (index, (name, value)) in MACRO_NAMES.into_iter().zip(macros).enumerate() {
+            if self.macros.is_some_and(|last| last[index] == value) {
+                continue;
+            }
+            self.engine.apply(Command::Input {
+                event: Event::Value { name: name.into(), value: f64::from(value) },
+            })?;
+        }
+        self.macros = Some(macros);
         for (slot, (peak, level)) in peak.into_iter().zip(rms).enumerate() {
             self.engine.apply(Command::Input {
                 event: Event::Audio {
