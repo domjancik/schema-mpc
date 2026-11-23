@@ -1,12 +1,13 @@
 """Put captions on the segment images used by the Key 37 skin."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
 import sys
 from math import cos, sin, tau
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 
 folder = Path(sys.argv[1]) / "Plugin Skins"
@@ -98,7 +99,6 @@ def captioned_image(original, name, label, active):
     image.save(folder / name)
 
 
-GRID_COLUMNS = 3
 PROPERTY_RULER_WIDTH = 417
 PROPERTY_RULER_HEIGHT = 44
 PROPERTY_RULER_MARGIN = 4
@@ -109,17 +109,45 @@ PROPERTY_CURSOR_HEIGHT = 8
 def property_cuts(count):
     usable_width = PROPERTY_RULER_WIDTH - 2 * PROPERTY_RULER_MARGIN
     return [PROPERTY_RULER_MARGIN + round(usable_width * i / count) for i in range(count + 1)]
-CARD_WIDTH = 214
-CARD_PITCH = 224
-CARD_HEIGHT = 142
-CARD_TOP_HEIGHT = 28
-CARD_BOTTOM_Y = 116
-CARD_STUD_MASKS = [mask for mask in range(1 << (2 * GRID_COLUMNS - 1)) if not mask & (mask >> 1)]
-CARD_SOCKET_STATES = 2 * GRID_COLUMNS
 
 
-def connector_x(position):
-    return (CARD_WIDTH + position * CARD_PITCH) // 2
+@dataclass(frozen=True)
+class CardGrid:
+    name: str
+    columns: int
+    rows: int
+    card_width: int
+    column_pitch: int
+    height: int
+    row_pitch: int
+    first_y: int
+    top_height: int
+    bottom_y: int
+    peek_above: int
+    peek_below: int
+
+    @property
+    def stud_masks(self):
+        return [mask for mask in range(1 << (2 * self.columns - 1)) if not mask & (mask >> 1)]
+
+    @property
+    def socket_states(self):
+        return 2 * self.columns
+
+    def width(self, span):
+        return self.card_width + (span - 1) * self.column_pitch
+
+    def connector_x(self, position):
+        return (self.card_width + position * self.column_pitch) // 2
+
+    def peek_slice(self, side):
+        return (self.row_pitch - self.peek_above, self.height) if side == "above" else (0, self.peek_below)
+
+
+DETAIL = CardGrid("detail", 3, 3, 214, 224, 142, 130, 77, 28, 116, 9, 38)
+OVERVIEW = CardGrid("overview", 4, 5, 158, 168, 92, 84, 84, 15, 76, 13, 24)
+STACK_LEFT = 58
+EDGE_TILE_WIDTH = 16
 
 
 CATEGORIES = (
@@ -246,43 +274,105 @@ def grid_art():
         draw.line((11, y, 11 + round(7 * sin(angle)), y - round(7 * cos(angle))), fill="#72dec2", width=2)
     activity.save(folder / "schema-activity.png")
 
-    for span in range(1, GRID_COLUMNS + 1):
-        width = CARD_WIDTH + (span - 1) * CARD_PITCH
-        positions = [2 * connector_x(pos) for pos in range(2 * span - 1)]
+def shell_mask(grid, width, studs=0, socket=0, clip=0):
+    # Keep extra width outside the image when a viewport edge cuts the shell.
+    padding = EDGE_TILE_WIDTH * 2
+    shape = Image.new("L", (width * 2 + 2 * padding, grid.height * 2))
+    mask = ImageDraw.Draw(shape)
+    overview = grid == OVERVIEW
+    radius = 16 if overview else 24
+    tab = 16 if overview else 24
+    mask.rounded_rectangle((padding + (-padding if clip & 1 else 4), 16 if overview else 24,
+                            padding + width * 2 + (padding - 1 if clip & 2 else -5),
+                            grid.height * 2 - 4), radius=radius, fill=255)
+    for position in range(2 * grid.columns - 1):
+        center = padding + 2 * grid.connector_x(position)
+        if studs & (1 << position):
+            mask.rounded_rectangle((center - tab, 4, center + tab, 30 if overview else 44),
+                                   radius=8 if overview else 10, fill=255)
+        if socket == position + 1:
+            mask.rounded_rectangle((center - tab, (grid.height - (8 if overview else 12)) * 2,
+                                    center + tab, grid.height * 2 + 10),
+                                   radius=8 if overview else 10, fill=0)
+    return shape
+
+
+def shell_masks(shape, crop):
+    return shape.crop(crop), tuple(shape.filter(ImageFilter.MinFilter(radius)).crop(crop) for radius in (5, 11))
+
+
+def shell_frame(masks, body, outline_only=False):
+    category, selected = divmod(body, 2)
+    _, fill, edge = CATEGORIES[category]
+    edge_mask, interior = masks
+    frame = Image.new("RGBA", edge_mask.size)
+    fill_mask = interior[selected]
+    if outline_only:
+        contour = ImageChops.subtract(edge_mask, fill_mask)
+        frame.paste("#72dec2" if selected else edge, (0, 0), contour)
+    else:
+        frame.paste("#72dec2" if selected else edge, (0, 0), edge_mask)
+        frame.paste(fill, (0, 0), fill_mask)
+    return frame
+
+
+def card_grid_art(grid):
+    padding = EDGE_TILE_WIDTH * 2
+    for span in range(1, grid.columns + 1):
+        width = grid.width(span)
+        prefix = f"schema-{grid.name}-{span}"
         sections = (
-            ("top-", 0, CARD_TOP_HEIGHT, [(studs, 0) for studs in CARD_STUD_MASKS]),
-            ("", CARD_TOP_HEIGHT, CARD_BOTTOM_Y, [(0, 0)]),
-            ("bottom-", CARD_BOTTOM_Y, CARD_HEIGHT, [(0, socket) for socket in range(CARD_SOCKET_STATES)]),
+            ("studs", 0, grid.top_height, [(studs, 0) for studs in grid.stud_masks]),
+            ("body", grid.top_height, grid.bottom_y, [(0, 0)]),
+            ("socket", grid.bottom_y, grid.height, [(0, socket) for socket in range(grid.socket_states)]),
         )
-        for part, top, bottom, variants in sections:
+        for piece, top, bottom, variants in sections:
             tile_height = bottom - top
-            strip = Image.new("RGBA", (width, tile_height * len(variants) * len(CATEGORIES) * 2))
+            strip = Image.new("RGBA", (width, tile_height * len(variants) * 8))
             for variant, (studs, socket) in enumerate(variants):
-                shape = Image.new("L", (width * 2, CARD_HEIGHT * 2))
-                mask = ImageDraw.Draw(shape)
-                mask.rounded_rectangle((4, 24, width * 2 - 5, CARD_HEIGHT * 2 - 4), radius=24, fill=255)
-                for position, center in enumerate(positions):
-                    if studs & (1 << position):
-                        mask.rounded_rectangle((center - 24, 4, center + 24, 44), radius=10, fill=255)
-                if 0 < socket <= len(positions):
-                    center = positions[socket - 1]
-                    mask.rounded_rectangle((center - 24, (CARD_HEIGHT - 12) * 2,
-                                            center + 24, CARD_HEIGHT * 2 + 10), radius=10, fill=0)
-                crop = (0, top * 2, width * 2, bottom * 2)
-                edge_mask = shape.crop(crop)
-                for selected in (0, 1):
-                    fill_mask = shape.filter(ImageFilter.MinFilter(11 if selected else 5)).crop(crop)
-                    for category, (label, fill, edge) in enumerate(CATEGORIES):
-                        frame = Image.new("RGBA", edge_mask.size)
-                        frame.paste("#72dec2" if selected else edge, (0, 0), edge_mask)
-                        frame.paste(fill, (0, 0), fill_mask)
-                        if not part:
-                            ImageDraw.Draw(frame).text((32, 6), label.upper(),
-                                                       font=ImageFont.truetype(str(fonts), 30), fill=edge, anchor="lt")
-                        frame = frame.resize((width, tile_height), Image.Resampling.LANCZOS)
-                        index = (category * 2 + selected) * len(variants) + variant
-                        strip.paste(frame, (0, index * tile_height))
-            strip.save(folder / f"schema-card-{part}{width}.png")
+                shape = shell_mask(grid, width, studs, socket)
+                crop = (padding, top * 2, padding + width * 2, bottom * 2)
+                masks = shell_masks(shape, crop)
+                for body in range(8):
+                    frame = shell_frame(masks, body)
+                    if piece == "body" and grid == DETAIL:
+                        label, _, edge = CATEGORIES[body // 2]
+                        ImageDraw.Draw(frame).text((32, 6), label.upper(),
+                                                   font=ImageFont.truetype(str(fonts), 30), fill=edge, anchor="lt")
+                    frame = frame.resize((width, tile_height), Image.Resampling.LANCZOS)
+                    strip.paste(frame, (0, (body * len(variants) + variant) * tile_height))
+            strip.save(folder / f"{prefix}-{piece}.png")
+
+        for side in ("above", "below"):
+            top, bottom = grid.peek_slice(side)
+            tile_height = bottom - top
+            strip = Image.new("RGBA", (width, tile_height * 32))
+            crop = (padding, top * 2, padding + width * 2, bottom * 2)
+            for clip in range(4):
+                masks = shell_masks(shell_mask(grid, width, clip=clip), crop)
+                for body in range(8):
+                    frame = shell_frame(masks, body, outline_only=True)
+                    strip.paste(frame.resize((width, tile_height), Image.Resampling.LANCZOS),
+                                (0, (clip * 8 + body) * tile_height))
+            strip.save(folder / f"{prefix}-peek-{side}.png")
+
+    # Blend square continuations over the rounded ends of horizontally cropped shells.
+    # True studs and sockets are centered farther inside the frame than these tiles.
+    for side, bit in (("left", 1), ("right", 2)):
+        strip = Image.new("RGBA", (EDGE_TILE_WIDTH, grid.height * 25))
+        offset = 0 if bit == 1 else grid.card_width - EDGE_TILE_WIDTH
+        crop = (padding + offset * 2, 0, padding + (offset + EDGE_TILE_WIDTH) * 2, grid.height * 2)
+        for clip in range(1, 4):
+            if clip & bit:
+                shape = shell_mask(grid, grid.card_width, clip=bit)
+                masks = shell_masks(shape, crop)
+                for body in range(8):
+                    frame = shell_frame(masks, body)
+                    strip.paste(frame.resize((EDGE_TILE_WIDTH, grid.height), Image.Resampling.LANCZOS),
+                                (0, (1 + (clip - 1) * 8 + body) * grid.height))
+        strip.save(folder / f"schema-{grid.name}-edge-{side}.png")
+
+
 
 
 def stack_tab(tab):
@@ -291,7 +381,12 @@ def stack_tab(tab):
     controls.clear()
     tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 600"]
     grid_art()
+    card_grid_art(DETAIL)
+    card_grid_art(OVERVIEW)
     stack_controls_art()
+    params = json.loads((folder.parent.parent / "params.json").read_text(encoding="utf-8"))["params"]
+    handles = {param["name"]: param["index"] for param in params}
+    overview_handle = handles["Overview"]
 
     def artwork(name, bounds, filename, handle=None, frames=18):
         definition = {"version": 2, "imageType": "FilmStrip" if handle else "Regular",
@@ -307,7 +402,7 @@ def stack_tab(tab):
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
             image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False,
             overlay=None, label_source=None, activate_on_focus=False, centered=False, card_values=None,
-            cursor=None):
+            cursor=None, card_grid=None, span=1, clipped=None):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
@@ -343,17 +438,24 @@ def stack_tab(tab):
                                 "handleName": "Data", "additionalData": overlay_name})
         children = [] if image or strip or scrub else [label]
         if art:
+            grid = card_grid
             width = bounds[2]
+            prefix = f"schema-{grid.name}-{span}"
             children[:0] = [
-                artwork("studs", f"0 0 {width} {CARD_TOP_HEIGHT}",
-                        f"schema-card-top-{width}.png", "Studs", len(CARD_STUD_MASKS) * 8),
-                artwork("shell", f"0 {CARD_TOP_HEIGHT} {width} {CARD_BOTTOM_Y - CARD_TOP_HEIGHT}",
-                        f"schema-card-{width}.png", "Body", 8),
-                artwork("socket", f"0 {CARD_BOTTOM_Y} {width} {CARD_HEIGHT - CARD_BOTTOM_Y}",
-                        f"schema-card-bottom-{width}.png", "Socket", CARD_SOCKET_STATES * 8),
+                artwork("studs", f"0 0 {width} {grid.top_height}",
+                        f"{prefix}-studs.png", "Studs", len(grid.stud_masks) * 8),
+                artwork("shell", f"0 {grid.top_height} {width} {grid.bottom_y - grid.top_height}",
+                        f"{prefix}-body.png", "Body", 8),
+                artwork("socket", f"0 {grid.bottom_y} {width} {grid.height - grid.bottom_y}",
+                        f"{prefix}-socket.png", "Socket", grid.socket_states * 8),
             ]
+            if clipped is not None:
+                for side, x in (("left", 0), ("right", width - EDGE_TILE_WIDTH)):
+                    children.insert(-1, artwork(f"Clipped {side}", f"{x} 0 {EDGE_TILE_WIDTH} {grid.height}",
+                                               f"schema-{grid.name}-edge-{side}.png", "Clip", 25))
         if activity is not None:
-            children.append(artwork("Live output", "16 105 128 21", "schema-activity.png", "Activity", 38))
+            activity_bounds = "16 105 128 21" if card_grid == DETAIL else "14 62 100 16"
+            children.append(artwork("Live output", activity_bounds, "schema-activity.png", "Activity", 38))
         if card_values is not None:
             label["bounds"]["bounds"] = f"18 54 {bounds[2] - 36} 30"
             width = min(bounds[2] - 96, 170)
@@ -415,6 +517,8 @@ def stack_tab(tab):
         if art:
             mapping.extend({"key": region, "value": f"Parameter {handle}"}
                            for region, handle in zip(("Body", "Studs", "Socket"), art))
+        if clipped is not None:
+            mapping.append({"key": "Clip", "value": f"Parameter {clipped}"})
         if activity is not None:
             mapping.append({"key": "Activity", "value": f"Parameter {activity}"})
         if card_values is not None:
@@ -444,6 +548,10 @@ def stack_tab(tab):
     controls.append(artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
     add("Stack heading", (48, 18, 278, 50), 7, "Block stack")
     add("Live feedback", (574, 18, 154, 50), 74, action="Toggle Switch")
+    detail_only = ((overview_handle, 0, 2),)
+    overview_only = ((overview_handle, 1, 2),)
+    add("Zoom out", (352, 18, 172, 50), overview_handle, "Zoom out", "Toggle Switch", visible=detail_only)
+    add("Zoom in", (352, 18, 172, 50), overview_handle, "Zoom in", "Toggle Switch", visible=overview_only)
 
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
@@ -483,28 +591,60 @@ def stack_tab(tab):
             add(name, ruler, slider, action="Q-Link", visible=visible,
                 strip=("schema-field-position.png", cursor, 65), scrub=True)
 
+    def peek(grid, name, visible):
+        for row, side in enumerate(("above", "below")):
+            top, bottom = grid.peek_slice(side)
+            card_y = grid.first_y + (-1 if row == 0 else grid.rows) * grid.row_pitch
+            for column in range(grid.columns):
+                index = row * grid.columns + column
+                width_handle = handles[f"{name} peek span {index}"]
+                body_handle = handles[f"{name} peek shell {index}"]
+                for span in range(1, grid.columns - column + 1):
+                    bounds = (STACK_LEFT + column * grid.column_pitch, card_y + top,
+                              grid.width(span), bottom - top)
+                    add(f"{name} peek {side} {column}.{span}", bounds, body_handle,
+                        visible=(*visible, (width_handle, span, grid.columns + 1)),
+                        strip=(f"schema-{grid.name}-{span}-peek-{side}.png", body_handle, 32))
+
+    peek(DETAIL, "Detail", detail_only)
+    peek(OVERVIEW, "Overview", overview_only)
+
     seams = []
     slot = 0
-    for cell in range(9):
-        row, column = divmod(cell, GRID_COLUMNS)
+    for cell in range(DETAIL.columns * DETAIL.rows):
+        row, column = divmod(cell, DETAIL.columns)
         hit = grid_parameter(40, 95, cell)
         art = (grid_parameter(46, 98, cell), grid_parameter(52, 101, cell), 295 + cell)
         activity = grid_parameter(75, 104, cell)
-        for span in range(1, GRID_COLUMNS - column + 1):
-            width = CARD_WIDTH + (span - 1) * CARD_PITCH
-            x, y = 58 + column * CARD_PITCH, 77 + row * 130
-            add(f"Cell {cell} {span}", (x, y, width, CARD_HEIGHT), hit, action="Toggle Switch",
-                art=art, visible=((135 + slot, 1, 2),), size=32.0, activity=activity,
-                card_values=range(231 + cell * 3, 234 + cell * 3))
+        for span in range(1, DETAIL.columns - column + 1):
+            x, y = STACK_LEFT + column * DETAIL.column_pitch, DETAIL.first_y + row * DETAIL.row_pitch
+            add(f"Cell {cell} {span}", (x, y, DETAIL.width(span), DETAIL.height), hit, action="Toggle Switch",
+                art=art, visible=(*detail_only, (135 + slot, 1, 2)), size=32.0, activity=activity,
+                card_values=range(231 + cell * 3, 234 + cell * 3), card_grid=DETAIL, span=span,
+                clipped=handles[f"Detail edge {cell}"])
             for position in range(2 * span - 1):
-                seams.append((slot, position, x + connector_x(position) - 32, y + 116))
+                seams.append((slot, position, x + DETAIL.connector_x(position) - 32, y + 116))
             slot += 1
     for slot, position, x, y in seams:
         add(f"Insert at {slot} {position}", (x, y, 64, 50), 65, action="Toggle Switch",
-            visible=((153 + slot, position + 1, CARD_SOCKET_STATES), (171, 1, 2)),
+            visible=(*detail_only, (153 + slot, position + 1, DETAIL.socket_states), (171, 1, 2)),
             image="schema-insert-seam.png")
+
+    for cell in range(OVERVIEW.columns * OVERVIEW.rows):
+        row, column = divmod(cell, OVERVIEW.columns)
+        hit = handles[f"Overview block {cell}"]
+        art = tuple(handles[f"Overview {part} {cell}"] for part in ("body", "studs", "socket"))
+        for span in range(1, OVERVIEW.columns - column + 1):
+            x = STACK_LEFT + column * OVERVIEW.column_pitch
+            y = OVERVIEW.first_y + row * OVERVIEW.row_pitch
+            add(f"Overview cell {cell} {span}", (x, y, OVERVIEW.width(span), OVERVIEW.height),
+                hit, action="Toggle Switch", art=art, size=22.0, centered=True,
+                visible=(*overview_only, (handles[f"Overview span {cell}"], span, OVERVIEW.columns + 1)),
+                activity=handles[f"Overview activity {cell}"], card_grid=OVERVIEW, span=span,
+                clipped=handles[f"Overview edge {cell}"])
+
     for edge, (name, x, y) in enumerate((("More left", 10, 260), ("More right", 730, 260),
-                                         ("More inputs", 363, 18), ("More outputs", 363, 542))):
+                                         ("More inputs", 10, 78), ("More outputs", 363, 542))):
         add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
     add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")

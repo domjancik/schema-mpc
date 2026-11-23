@@ -7,6 +7,26 @@ const STACK_PAGE_ROWS: usize = 5;
 const GRID_COLUMNS: usize = 3;
 const GRID_ROWS: usize = 3;
 const GRID_CELLS: usize = GRID_COLUMNS * GRID_ROWS;
+const MAX_VIEW_CELLS: usize = 4 * (5 + 2);
+
+#[derive(Clone, Copy)]
+enum GridView {
+    Detail,
+    Overview,
+}
+
+impl GridView {
+    fn size(self) -> (usize, usize) {
+        match self {
+            Self::Detail => (GRID_COLUMNS, GRID_ROWS),
+            Self::Overview => (4, 5),
+        }
+    }
+
+    fn from_overview(overview: bool) -> Self {
+        if overview { Self::Overview } else { Self::Detail }
+    }
+}
 
 struct Row<'a> {
     node: &'a Node,
@@ -60,13 +80,14 @@ struct GridCard<'a> {
     width: usize,
     studs: u8,
     socket: Option<usize>,
+    clip: u8,
 }
 
 impl GridCard<'_> {
-    fn connector(&self, left: usize) -> Option<usize> {
+    fn connector(&self, left: usize, columns: usize) -> Option<usize> {
         // Half-column coordinates keep an even-width child's true center.
         (2 * self.column + self.width - 1).checked_sub(2 * left)
-            .filter(|offset| *offset < 2 * GRID_COLUMNS - 1)
+            .filter(|offset| *offset < 2 * columns - 1)
     }
 }
 
@@ -80,7 +101,7 @@ struct GridLayout<'a> {
 fn place_cards<'a>(node: &'a Node, parent: Option<usize>, column: usize, depth: usize,
                   cards: &mut Vec<GridCard<'a>>) -> usize {
     let block = cards.len();
-    cards.push(GridCard { node, block, parent, column, depth, width: 1, studs: 0, socket: None });
+    cards.push(GridCard { node, block, parent, column, depth, width: 1, studs: 0, socket: None, clip: 0 });
     let mut width = 0;
     for child in &node.children {
         width += place_cards(child, Some(block), column + width, depth + 1, cards);
@@ -200,22 +221,24 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
 }
 
 impl Session {
-    fn grid_layout(&self, fixture: usize, selected: usize) -> Option<GridLayout<'_>> {
+    fn grid_layout(&self, fixture: usize, selected: usize, view: GridView) -> Option<GridLayout<'_>> {
+        let (columns, rows) = view.size();
         let project = self.document();
         let root = project.fixtures.get(fixture).and_then(|fixture| project.content.get(&fixture.id))
             .and_then(|layers| layers.first()).and_then(Option::as_ref).map(|stack| &stack.root)?;
         let mut cards = Vec::new();
         place_cards(root, None, 0, 0, &mut cards);
         let selection = cards[selected.min(cards.len() - 1)];
-        let left = selection.column.min(cards[0].width.saturating_sub(GRID_COLUMNS));
-        let bottom = selection.depth.saturating_sub(GRID_ROWS - 1);
+        let left = selection.column.min(cards[0].width.saturating_sub(columns));
+        let bottom = selection.depth.saturating_sub(rows - 1);
         Some(GridLayout { cards, selection, left, bottom })
     }
 
-    fn grid_neighbor(&self, fixture: usize, selected: usize, edge: usize) -> Option<usize> {
-        let GridLayout { cards, selection, left, bottom } = self.grid_layout(fixture, selected)?;
-        let right = left + GRID_COLUMNS;
-        let top = bottom + GRID_ROWS;
+    fn grid_neighbor(&self, fixture: usize, selected: usize, edge: usize, view: GridView) -> Option<usize> {
+        let (columns, rows) = view.size();
+        let GridLayout { cards, selection, left, bottom } = self.grid_layout(fixture, selected, view)?;
+        let right = left + columns;
+        let top = bottom + rows;
         cards.into_iter().take(64).filter_map(|card| {
             let end = card.column + card.width;
             let intersects = card.column < right && end > left;
@@ -232,13 +255,28 @@ impl Session {
     }
 
     fn grid(&self, fixture: usize, selected: usize) -> [Option<GridCard<'_>>; GRID_CELLS] {
-        let mut viewport: [Option<GridCard<'_>>; GRID_CELLS] = [None; GRID_CELLS];
-        let Some(GridLayout { cards, left, bottom, .. }) = self.grid_layout(fixture, selected) else {
+        let view = self.grid_view(fixture, selected, GridView::Detail, false);
+        std::array::from_fn(|cell| view[cell])
+    }
+
+    fn grid_view(&self, fixture: usize, selected: usize, view: GridView, previews: bool)
+        -> [Option<GridCard<'_>>; MAX_VIEW_CELLS]
+    {
+        let mut viewport: [Option<GridCard<'_>>; MAX_VIEW_CELLS] = [None; MAX_VIEW_CELLS];
+        let Some(GridLayout { cards, left, bottom, .. }) = self.grid_layout(fixture, selected, view) else {
             return viewport;
         };
+        let (columns, rows) = view.size();
+        let top = bottom + rows - 1 + usize::from(previews);
+        let right = left + columns;
+        let last_row = rows - 1 + 2 * usize::from(previews);
         let mut slots: [Option<usize>; 64] = [None; 64];
         for mut card in cards.into_iter().take(slots.len()) {
-            if let Some(socket) = card.connector(left) {
+            let end = card.column + card.width;
+            if card.column >= right || end <= left {
+                continue;
+            }
+            if let Some(socket) = card.connector(left, columns) {
                 if let Some(parent) = card.parent.and_then(|parent| slots[parent])
                     .and_then(|slot| viewport[slot].as_mut())
                 {
@@ -247,26 +285,24 @@ impl Session {
                 }
                 card.socket = Some(socket - 2 * (card.column.max(left) - left));
             }
-            if card.depth < bottom || card.depth >= bottom + GRID_ROWS
-                || card.column + card.width <= left || card.column >= left + GRID_COLUMNS
-            {
+            let Some(row) = top.checked_sub(card.depth).filter(|row| *row <= last_row) else {
                 continue;
-            }
-            let column = card.column.max(left) - left;
-            card.width = (card.column + card.width).min(left + GRID_COLUMNS) - (left + column);
-            let row = bottom + GRID_ROWS - 1 - card.depth;
-            let slot = row * GRID_COLUMNS + column;
+            };
+            let start = card.column.max(left);
+            card.clip = u8::from(card.column < left) | (u8::from(end > right) << 1);
+            card.width = end.min(right) - start;
+            let slot = row * columns + start - left;
             slots[card.block] = Some(slot);
             viewport[slot] = Some(card);
         }
         viewport
     }
 
-    fn grid_feedback(&self, fixture: usize, selected: usize) -> [u8; GRID_CELLS] {
+    fn grid_feedback(&self, fixture: usize, selected: usize, view: GridView) -> [u8; MAX_VIEW_CELLS] {
         let snapshot = self.engine.snapshot();
-        let Some(frame) = snapshot.fixtures.get(fixture) else { return [0; GRID_CELLS] };
-        self.grid(fixture, selected).map(|card| {
-            card.and_then(|card| frame.nodes.get(&format!("0/{}", card.node.id)))
+        let Some(frame) = snapshot.fixtures.get(fixture) else { return [0; MAX_VIEW_CELLS] };
+        self.grid_view(fixture, selected, view, false).map(|card| {
+            card.filter(|card| card.clip == 0).and_then(|card| frame.nodes.get(&format!("0/{}", card.node.id)))
                 .map_or(0, activity_frame)
         })
     }
@@ -460,12 +496,17 @@ impl Session {
     }
 
     fn label(&self, kind: u32, fixture: usize, block: usize, field: usize, candidate: usize) -> String {
+        if kind == 24 {
+            return self.grid_view(fixture, block, GridView::Overview, false).get(candidate).copied().flatten()
+                .filter(|card| card.clip == 0)
+                .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
+        }
         if (32..32 + GRID_CELLS as u32).contains(&kind) {
-            return self.grid(fixture, block)[(kind - 32) as usize]
+            return self.grid(fixture, block)[(kind - 32) as usize].filter(|card| card.clip == 0)
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
         }
         if (48..48 + GRID_CELLS as u32).contains(&kind) {
-            return self.grid(fixture, block)[(kind - 48) as usize]
+            return self.grid(fixture, block)[(kind - 48) as usize].filter(|card| card.clip == 0)
                 .and_then(|card| properties(card.node).nth(candidate))
                 .map_or_else(String::new, |property| format!("{} {}", property.name, property.label()));
         }
@@ -659,10 +700,10 @@ pub extern "C" fn schema_session_grid_catalog(family: usize, position: usize) ->
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_neighbor(
-    handle: *const Handle, fixture: usize, selected: usize, edge: usize,
+    handle: *const Handle, fixture: usize, selected: usize, edge: usize, overview: bool,
 ) -> i32 {
     let Some(handle) = handle.as_ref() else { return -1 };
-    handle.shared.with_session(|session| session.grid_neighbor(fixture, selected, edge))
+    handle.shared.with_session(|session| session.grid_neighbor(fixture, selected, edge, GridView::from_overview(overview)))
         .map_or(-1, |block| block as i32)
 }
 
@@ -678,27 +719,29 @@ pub unsafe extern "C" fn schema_session_stack_row(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn schema_session_grid_cell(
-    handle: *const Handle, fixture: usize, selected: usize, cell: usize,
-) -> i32 {
-    let Some(handle) = handle.as_ref() else { return -1 };
-    handle.shared.with_session(|session| {
-        let Some(card) = session.grid(fixture, selected).get(cell).copied().flatten() else { return -1 };
-        let category = catalog_family(&card.node.behavior);
-        let body = category * 2 + usize::from(card.block == selected);
-        // Non-overlapping child spans never put two studs on adjacent half-columns.
-        let studs = (0..card.studs).filter(|mask| mask & (mask >> 1) == 0).count();
-        let socket = card.socket.map_or(0, |offset| offset + 1);
-        (card.block | (card.width << 6) | (body << 8) | (studs << 11) | (socket << 15)) as i32
-    })
+pub unsafe extern "C" fn schema_session_grid_view(
+    handle: *const Handle, fixture: usize, selected: usize, overview: bool, destination: *mut [i32; MAX_VIEW_CELLS],
+) {
+    let (Some(handle), Some(destination)) = (handle.as_ref(), destination.as_mut()) else { return };
+    *destination = handle.shared.with_session(|session| {
+        session.grid_view(fixture, selected, GridView::from_overview(overview), true).map(|card| {
+            let Some(card) = card else { return -1 };
+            let body = catalog_family(&card.node.behavior) * 2 + usize::from(card.block == selected);
+            // Non-overlapping child spans never put two studs on adjacent half-columns.
+            let studs = (0..card.studs).filter(|mask| mask & (mask >> 1) == 0).count();
+            let socket = card.socket.map_or(0, |offset| offset + 1);
+            (card.block | (card.width << 6) | (body << 9) | (studs << 12) | (socket << 18) |
+                (usize::from(card.clip) << 21)) as i32
+        })
+    });
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_feedback(
-    handle: *const Handle, fixture: usize, selected: usize, frames: *mut [u8; GRID_CELLS],
+    handle: *const Handle, fixture: usize, selected: usize, overview: bool, frames: *mut [u8; MAX_VIEW_CELLS],
 ) {
     let (Some(handle), Some(frames)) = (handle.as_ref(), frames.as_mut()) else { return };
-    *frames = handle.shared.with_session(|session| session.grid_feedback(fixture, selected));
+    *frames = handle.shared.with_session(|session| session.grid_feedback(fixture, selected, GridView::from_overview(overview)));
 }
 
 #[no_mangle]
@@ -914,6 +957,39 @@ mod tests {
     }
 
     #[test]
+    fn compact_grid_shows_four_columns_and_preserves_real_connectors_at_the_clip() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        doc.content.get_mut(&doc.fixtures[0].id).unwrap()[0] = Some(scenic::parse(
+            "name: Wide\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant\n      - Create.Value.Constant\n      - Create.Value.Constant\n      - Create.Value.Constant\n      - Create.Value.Constant\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        let view = session.grid_view(0, 0, GridView::Overview, false);
+        let root = view[16].unwrap();
+        assert_eq!((root.width, root.clip, root.socket, root.studs), (4, 2, Some(4), 0b1010101));
+        assert_eq!(view[12..16].iter().flatten().count(), 4);
+
+        let panned = session.grid_view(0, 5, GridView::Overview, false);
+        assert_eq!(panned[16].unwrap().clip, 1);
+        assert_eq!(panned[16].unwrap().socket, Some(2));
+        assert_eq!(panned[12].unwrap().block, 2);
+        assert_eq!(panned[15].unwrap().block, 5);
+    }
+
+    #[test]
+    fn preview_projects_only_the_two_rows_touching_the_viewport() {
+        use GridView::Detail;
+        let mut session = Session::new().unwrap();
+        let clamp = scenic::catalog().iter().position(|item| item.key == "Modify.Value.Clamp").unwrap();
+        for _ in 0..7 {
+            session.local_edit(0, 0, 0, clamp, 2, 0., 0).unwrap();
+        }
+        let view = session.grid_view(0, 5, Detail, true);
+        assert_eq!(view.iter().flatten().map(|card| card.block).collect::<Vec<_>>(), [6, 5, 4, 3, 2]);
+        assert!(session.grid_view(0, 0, Detail, true)[12..].iter().all(Option::is_none));
+    }
+
+    #[test]
     fn grid_feedback_uses_each_cards_actual_output_and_distinguishes_zero() {
         let mut session = Session::new().unwrap();
         let mut doc = session.document().clone();
@@ -923,7 +999,7 @@ mod tests {
         ).unwrap());
         session.replace(0, doc).unwrap();
         session.tick([0.; crate::METERS], [0.; crate::METERS], 0.03).unwrap();
-        assert_eq!(session.grid_feedback(0, 1), [0, 0, 0, 9, 1, 0, 9, 0, 0]);
+        assert_eq!(session.grid_feedback(0, 1, GridView::Detail)[..GRID_CELLS], [0, 0, 0, 9, 1, 0, 9, 0, 0]);
     }
 
     #[test]
@@ -1024,10 +1100,10 @@ mod tests {
         ).unwrap());
         session.replace(0, doc).unwrap();
         assert_eq!(session.grid(0, 0)[3..6].iter().flatten().count(), 3);
-        let right = session.grid_neighbor(0, 0, 1).unwrap();
+        let right = session.grid_neighbor(0, 0, 1, GridView::Detail).unwrap();
         assert_eq!(right, 4);
-        assert!(session.grid_neighbor(0, right, 0).is_some());
-        assert!(session.grid_neighbor(0, right, 1).is_none());
+        assert!(session.grid_neighbor(0, right, 0, GridView::Detail).is_some());
+        assert!(session.grid_neighbor(0, right, 1, GridView::Detail).is_none());
     }
 
     #[test]

@@ -18,6 +18,7 @@ Turn on Studio in the Master, then open the URL shown under **Studio address** f
 
 ## Edit on the Key 37
 
+- In **Stack**, tap **Zoom out** to see four columns and five rows with compact cards. Tap **Zoom in** for the three-by-three view and per-card property values. Both views follow the selected block and keep the inspector available. The outlines at the viewport edges show the visible ends of cards that continue out of view.
 - **Blocks** shows the selected block and its neighbors. Use **Prev** and **Next** to step through the stack, or turn **Block** to jump. Choose a **Category** and **Block type**, then use **Add** to append an input or start an empty stack, or **Wrap** to put a block around the selection. **Up** and **Down** move a block among its siblings. **Delete** removes a block and follows the engine's rules for retaining its inputs.
 - **Props** shows the selected block's current property and value. Choose a **Range** and use **New value** to set a numeric or boolean property. For boolean properties, use 0 or 1.
 - **Patch** shows the active model, pixel count, and DMX start address for the selected fixture. Choose **Dimmer**, **RGB**, or **RGBW**, set **Pixels** and the three address digits, then tap **Set patch**. Each pixel occupies one, three, or four consecutive channels, respectively. Schéma rejects overlaps and footprints that exceed channel 512.

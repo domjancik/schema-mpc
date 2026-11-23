@@ -46,14 +46,14 @@ extern "C" size_t schema_session_catalog_size();
 extern "C" size_t schema_session_candidate(uint32_t, float);
 extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" int32_t schema_session_stack_row(const GraphHandle*, size_t, size_t, size_t);
-extern "C" int32_t schema_session_grid_cell(const GraphHandle*, size_t, size_t, size_t);
+extern "C" void schema_session_grid_view(const GraphHandle*, size_t, size_t, bool, int32_t*);
 extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_t, float*);
-extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, uint8_t*);
+extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, bool, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t, uint32_t);
 extern "C" size_t schema_session_grid_catalog(size_t, size_t);
-extern "C" int32_t schema_session_grid_neighbor(const GraphHandle*, size_t, size_t, size_t);
+extern "C" int32_t schema_session_grid_neighbor(const GraphHandle*, size_t, size_t, size_t, bool);
 extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
 #endif
@@ -238,6 +238,19 @@ public:
         addPanelParam(mpc::choiceParam("apply_artnet", "Apply IP", {"Idle", "Apply"}, 0));
         addPanelParam(mpc::intParam("patch_status", "Patch status", 0, 1, 0));
         addPanelParam(mpc::choiceParam("reset_artnet", "Use SD IP", {"Idle", "Reset"}, 0));
+        addPanelParam(mpc::boolParam("grid_overview", "Overview", false));
+        addGridParams("detail_clip", "Detail edge", GridCells, 24);
+        addGridParams("overview_hit", "Overview block", OverviewCells, 1);
+        addGridParams("overview_width", "Overview span", OverviewCells, OverviewColumns);
+        addGridParams("overview_body", "Overview body", OverviewCells, 7);
+        addGridParams("overview_studs", "Overview studs", OverviewCells, 8 * OverviewStudMasks - 1);
+        addGridParams("overview_socket", "Overview socket", OverviewCells, 63);
+        addGridParams("overview_clip", "Overview edge", OverviewCells, 24);
+        addGridParams("overview_activity", "Overview activity", OverviewCells, 37);
+        addGridParams("detail_peek_width", "Detail peek span", 2 * DetailColumns, DetailColumns);
+        addGridParams("detail_peek_body", "Detail peek shell", 2 * DetailColumns, 31);
+        addGridParams("overview_peek_width", "Overview peek span", 2 * OverviewColumns, OverviewColumns);
+        addGridParams("overview_peek_body", "Overview peek shell", 2 * OverviewColumns, 31);
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -289,6 +302,8 @@ public:
         for (int index = GridNextField; index <= GridError; ++index)
             set(index, 0);
         for (int index = GridCellExtra; index <= GridConfirmVisible; ++index)
+            set(index, 0);
+        for (int index = DetailClipFirst; index < GridViewEnd; ++index)
             set(index, 0);
         editRequest_.store(-1, std::memory_order_release);
         set(GridInspectorVisible, 1);
@@ -356,6 +371,7 @@ public:
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
              index == ApplyArtTarget || index == ResetArtTarget ||
              (index >= StackFirst && index <= StackNextPage) || gridCellControl(index) >= 0 ||
+             (index >= OverviewHitFirst && index < OverviewWidthFirst) ||
              (index >= GridAdd && index <= GridTypeLast) ||
              (index >= GridCategoryFirst && index < GridSelectedCategory) ||
              (index >= GridEdgeFirst && index < GridEdgeAvailable) || index == GridExchange ||
@@ -374,6 +390,8 @@ public:
         }
         if (index == Fixture || index == Block)
             refreshStack_.store(true, std::memory_order_release);
+        if (index == GridOverview)
+            refreshGridView_.store(true, std::memory_order_release);
     }
 
     bool formatValue(int index, float, std::string& out) override
@@ -490,6 +508,13 @@ public:
                 std::to_string(gridCatalogPages_.load(std::memory_order_relaxed));
             return true;
         }
+        if (index >= OverviewHitFirst && index < OverviewWidthFirst) {
+            uint8_t label[48]{};
+            schema_session_editor_label(graph_, 24, getInt(Fixture), getInt(Block), 0,
+                                        index - OverviewHitFirst, label, sizeof(label));
+            out = reinterpret_cast<const char*>(label);
+            return true;
+        }
         const int cell = gridCellControl(index);
         const int row = index >= GridTypeFirst && index <= GridTypeLast ? index - GridTypeFirst :
                         index >= GridPathFirst && index < GridRowAvailable ? index - GridPathFirst : -1;
@@ -563,6 +588,11 @@ public:
     }
 
 private:
+    static constexpr int DetailColumns = 3, GridCells = DetailColumns * 3, GridSpanSlots = 18;
+    static constexpr int OverviewColumns = 4, OverviewCells = OverviewColumns * 5, OverviewStudMasks = 34;
+    static constexpr int MaxViewCells = OverviewCells + 2 * OverviewColumns;
+    static constexpr int MacroCount = 8, PickerRows = 5, CardValueRows = 3;
+
     enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
            StudioAddress, Previous, Next, Category, Insert, Reorder, Remove, Status, Trim, Range,
            ApplyProperty, CurrentDmx, Hundreds, Tens, Ones, ApplyDmx, TargetDmx, Browse,
@@ -590,9 +620,16 @@ private:
            GridEnumCount, GridEnumScrub, GridEnumCursor, GridEnumTitleFirst, GridEnumVisible = GridEnumTitleFirst + 32,
            GridSocketFirst, MacroFirst = GridSocketFirst + 9,
            PatchModel = MacroFirst + 8, PatchPixels, ArtOctetFirst, ArtTargetReadout = ArtOctetFirst + 4,
-           ApplyArtTarget, PatchStatus, ResetArtTarget };
-    static constexpr int GridCells = 9, GridSpanSlots = 18, PickerRows = 5, CardValueRows = 3;
-    static constexpr int MacroCount = 8;
+           ApplyArtTarget, PatchStatus, ResetArtTarget, GridOverview, DetailClipFirst,
+           OverviewHitFirst = DetailClipFirst + GridCells, OverviewWidthFirst = OverviewHitFirst + OverviewCells,
+           OverviewBodyFirst = OverviewWidthFirst + OverviewCells, OverviewStudsFirst = OverviewBodyFirst + OverviewCells,
+           OverviewSocketFirst = OverviewStudsFirst + OverviewCells, OverviewClipFirst = OverviewSocketFirst + OverviewCells,
+           OverviewActivityFirst = OverviewClipFirst + OverviewCells,
+           DetailPeekWidthFirst = OverviewActivityFirst + OverviewCells,
+           DetailPeekBodyFirst = DetailPeekWidthFirst + 2 * DetailColumns,
+           OverviewPeekWidthFirst = DetailPeekBodyFirst + 2 * DetailColumns,
+           OverviewPeekBodyFirst = OverviewPeekWidthFirst + 2 * OverviewColumns,
+           GridViewEnd = OverviewPeekBodyFirst + 2 * OverviewColumns };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -625,7 +662,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 126;
+        info.version = 127;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -635,6 +672,15 @@ private:
     {
         parameter.automatable = false;
         addParam(parameter);
+    }
+
+    void addGridParams(const char* prefix, const char* label, int count, int max)
+    {
+        for (int index = 0; index < count; ++index) {
+            const auto id = std::string(prefix) + "_" + std::to_string(index);
+            const auto name = std::string(label) + " " + std::to_string(index);
+            addPanelParam(mpc::intParam(id.c_str(), name.c_str(), 0, max, 0));
+        }
     }
 
     void refreshBlockLabels()
@@ -649,26 +695,7 @@ private:
         notifyHostParameterChanged(GridTitle);
         if (getInt(GridPicker) && (getInt(Block) != pickerBlock_ || getInt(Fixture) != pickerFixture_))
             updatePicker(0);
-        int slot = 0;
-        for (int cell = 0; cell < GridCells; ++cell) {
-            const int model = schema_session_grid_cell(graph_, getInt(Fixture), getInt(Block), cell);
-            const int body = model < 0 ? 0 : (model >> 8) & 7;
-            const int studs = model < 0 ? 0 : (model >> 11) & 15;
-            const int socket = model < 0 ? 0 : model >> 15;
-            const int width = model < 0 ? 0 : (model >> 6) & 3;
-            publishPanel(gridParameter(GridShape, GridShapeExtra, cell), static_cast<float>(body));
-            publishPanel(gridParameter(GridStyle, GridStyleExtra, cell), static_cast<float>(body * 13 + studs));
-            publishPanel(GridSocketFirst + cell, static_cast<float>(body * 6 + socket));
-            for (int span = 1; span <= 3 - cell % 3; ++span, ++slot) {
-                publishPanel(GridSpanVisible + slot, span == width ? 1.0f : 0.0f);
-                publishPanel(GridSeamVisible + slot, span == width && (body & 1) ? static_cast<float>(socket) : 0.0f);
-            }
-            notifyHostParameterChanged(gridParameter(GridFirst, GridCellExtra, cell));
-            notifyCardValues(cell);
-        }
-        for (int edge = 0; edge < 4; ++edge)
-            publishPanel(GridEdgeAvailable + edge,
-                schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block), edge) >= 0 ? 1.0f : 0.0f);
+        refreshGridView();
         float values[3]{0, 1, 0};
         const bool clamp = schema_session_grid_properties(graph_, getInt(Fixture), getInt(Block), values);
         syncingGridProperties_.store(true, std::memory_order_relaxed);
@@ -686,6 +713,69 @@ private:
     }
 
 #ifdef SCHEMA_SESSION_ARM
+    struct ProjectedCard {
+        int block, width, body, studs, socket, clip;
+        explicit ProjectedCard(int32_t packed)
+            : block(packed < 0 ? -1 : packed & 63),
+              width(packed < 0 ? 0 : (packed >> 6) & 7),
+              body(packed < 0 ? 0 : (packed >> 9) & 7),
+              studs(packed < 0 ? 0 : (packed >> 12) & 63),
+              socket(packed < 0 ? 0 : (packed >> 18) & 7),
+              clip(packed < 0 ? 0 : (packed >> 21) & 3)
+        {}
+
+        int edgeFrame() const { return clip == 0 ? 0 : 1 + (clip - 1) * 8 + body; }
+    };
+
+    std::array<int32_t, MaxViewCells> projectGrid(bool overview) const
+    {
+        std::array<int32_t, MaxViewCells> cards;
+        schema_session_grid_view(graph_, getInt(Fixture), getInt(Block), overview, cards.data());
+        return cards;
+    }
+
+    void refreshGridView()
+    {
+        const bool overview = getBool(GridOverview);
+        const auto cards = projectGrid(overview);
+        const int columns = overview ? OverviewColumns : DetailColumns;
+        const int cells = overview ? OverviewCells : GridCells;
+        int spanSlot = 0;
+        for (int cell = 0; cell < cells; ++cell) {
+            const ProjectedCard card(cards[columns + cell]);
+            if (overview) {
+                publishPanel(OverviewWidthFirst + cell, card.width);
+                publishPanel(OverviewBodyFirst + cell, card.body);
+                publishPanel(OverviewStudsFirst + cell, card.body * OverviewStudMasks + card.studs);
+                publishPanel(OverviewSocketFirst + cell, card.body * 8 + card.socket);
+                publishPanel(OverviewClipFirst + cell, card.edgeFrame());
+                notifyHostParameterChanged(OverviewHitFirst + cell);
+            } else {
+                publishPanel(gridParameter(GridShape, GridShapeExtra, cell), card.body);
+                publishPanel(gridParameter(GridStyle, GridStyleExtra, cell), card.body * 13 + card.studs);
+                publishPanel(GridSocketFirst + cell, card.body * 6 + card.socket);
+                publishPanel(DetailClipFirst + cell, card.edgeFrame());
+                for (int span = 1; span <= columns - cell % columns; ++span, ++spanSlot) {
+                    publishPanel(GridSpanVisible + spanSlot, span == card.width);
+                    publishPanel(GridSeamVisible + spanSlot, span == card.width && (card.body & 1) ? card.socket : 0);
+                }
+                notifyHostParameterChanged(gridParameter(GridFirst, GridCellExtra, cell));
+                notifyCardValues(cell);
+            }
+        }
+        const int peekWidth = overview ? OverviewPeekWidthFirst : DetailPeekWidthFirst;
+        const int peekBody = overview ? OverviewPeekBodyFirst : DetailPeekBodyFirst;
+        for (int index = 0; index < 2 * columns; ++index) {
+            const ProjectedCard card(cards[index < columns ? index : cells + index]);
+            publishPanel(peekWidth + index, card.width);
+            publishPanel(peekBody + index, card.clip * 8 + card.body);
+        }
+        for (int edge = 0; edge < 4; ++edge)
+            publishPanel(GridEdgeAvailable + edge,
+                schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block), edge, overview) >= 0 ? 1.0f : 0.0f);
+        refreshActivity(getBool(GridActivity));
+    }
+
     void notifyCardValues(int cell)
     {
         for (int row = 0; row < CardValueRows; ++row)
@@ -694,10 +784,12 @@ private:
 
     void refreshSelectedCardValues()
     {
+        if (getBool(GridOverview))
+            return;
         const int block = getInt(Block);
+        const auto cards = projectGrid(false);
         for (int cell = 0; cell < GridCells; ++cell) {
-            const int model = schema_session_grid_cell(graph_, getInt(Fixture), block, cell);
-            if (model >= 0 && (model & 63) == block) {
+            if (ProjectedCard(cards[DetailColumns + cell]).block == block) {
                 notifyCardValues(cell);
                 break;
             }
@@ -813,11 +905,14 @@ private:
 
     void refreshActivity(bool visible)
     {
-        uint8_t frames[GridCells]{};
+        uint8_t frames[MaxViewCells]{};
+        const bool overview = getBool(GridOverview);
         if (visible)
-            schema_session_grid_feedback(graph_, getInt(Fixture), getInt(Block), frames);
-        for (int cell = 0; cell < GridCells; ++cell)
-            publishPanel(gridParameter(GridActivityFirst, GridActivityExtra, cell), frames[cell]);
+            schema_session_grid_feedback(graph_, getInt(Fixture), getInt(Block), overview, frames);
+        const int cells = overview ? OverviewCells : GridCells;
+        for (int cell = 0; cell < cells; ++cell)
+            publishPanel(overview ? OverviewActivityFirst + cell : gridParameter(GridActivityFirst, GridActivityExtra, cell),
+                         frames[cell]);
     }
 
     void runGridAction(int control)
@@ -1089,20 +1184,22 @@ private:
         }
         if (control >= GridEdgeFirst && control < GridEdgeAvailable) {
             const int target = schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block),
-                                                            control - GridEdgeFirst);
+                                                            control - GridEdgeFirst, getBool(GridOverview));
             if (target >= 0)
                 publishPanel(Block, static_cast<float>(target));
             publishPanel(control, 0);
             return;
         }
-        if (const int cell = gridCellControl(control); cell >= 0) {
-            const int model = schema_session_grid_cell(graph_, getInt(Fixture), getInt(Block), cell);
-            if (model >= 0) {
-                set(Block, static_cast<float>(model & 63));
-                notifyHostParameterChanged(Block);
+        const bool overviewCell = control >= OverviewHitFirst && control < OverviewWidthFirst;
+        const int cell = overviewCell ? control - OverviewHitFirst : gridCellControl(control);
+        if (cell >= 0) {
+            if (overviewCell == getBool(GridOverview)) {
+                const auto cards = projectGrid(overviewCell);
+                const auto target = ProjectedCard(cards[(overviewCell ? OverviewColumns : DetailColumns) + cell]).block;
+                if (target >= 0)
+                    publishPanel(Block, static_cast<float>(target));
             }
-            set(control, 0);
-            notifyHostParameterChanged(control);
+            publishPanel(control, 0);
             return;
         }
         if (control == Browse || control == StackPrevPage || control == StackNextPage ||
@@ -1342,8 +1439,13 @@ private:
                 runEdit(edit);
             if (role == 0)
                 runStackDials(ms);
+            const bool zoomChanged = refreshGridView_.exchange(false, std::memory_order_acq_rel);
             if (refreshStack_.exchange(false, std::memory_order_acq_rel))
                 refreshBlockLabels();
+            else if (zoomChanged) {
+                refreshGridView();
+                requestDisplayUpdate();
+            }
             if (refreshField_.exchange(false, std::memory_order_acq_rel))
                 refreshGridField();
             if (role == 0) {
@@ -1436,7 +1538,7 @@ private:
     std::atomic<int> editRequest_{-1};
     std::atomic<int> editStatus_{0}, patchStatus_{0};
     std::atomic<bool> refreshPatch_{true}, refreshTarget_{true};
-    std::atomic<bool> refreshStack_{true}, syncingGridProperties_{false};
+    std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
     std::atomic<int> enumDrag_{-1};
     std::atomic<bool> refreshField_{true}, syncingDials_{false}, resetDials_{true};
