@@ -179,7 +179,7 @@ public:
         for (const auto* id : {"grid_previous_available", "grid_next_available", "grid_page"})
             addPanelParam(mpc::intParam(id, id, 0, 1, 0));
         addPanelParam(mpc::intParam("grid_field_count", "Editable properties", 0, 32, 0));
-        addPanelParam(mpc::intParam("grid_field_progress", "Property position", 0, 64, 0));
+        addPanelParam(mpc::floatParam("grid_field_progress", "Property position", 0, 1, 0.5f, "", 3));
         for (const auto& group : {std::pair{"grid_span_", 1}, std::pair{"grid_seam_", 5}}) {
             for (int slot = 0; slot < GridSpanSlots; ++slot) {
                 const auto id = std::string(group.first) + std::to_string(slot);
@@ -206,7 +206,7 @@ public:
             addPanelParam(mpc::intParam(("grid_zone_" + std::to_string(field)).c_str(), "Property title", 0, 1, 0));
         for (int line = 0; line < GridCells * CardValueRows; ++line)
             addPanelParam(mpc::intParam(("grid_card_value_" + std::to_string(line)).c_str(), "Card value", 0, 1, 0));
-        addPanelParam(mpc::intParam("grid_field_cursor", "Property playhead", 0, 64, 32));
+        addPanelParam(mpc::intParam("grid_field_cursor", "Property playhead", 0, FieldCursorSteps, FieldCursorSteps / 2));
         addPanelParam(mpc::intParam("grid_enum_count", "Value choices", 0, 32, 0));
         addPanelParam(mpc::intParam("grid_enum_scrub", "Choice position", 0, 64, 32));
         addPanelParam(mpc::intParam("grid_enum_cursor", "Value playhead", 0, 64, 32));
@@ -281,7 +281,6 @@ public:
             if (index == GridOpenEntry || index >= GridKeyFirst)
                 set(index, 0);
         resetDials_.store(true, std::memory_order_release);
-        fieldDrag_.store(-1, std::memory_order_relaxed);
         enumDrag_.store(-1, std::memory_order_relaxed);
 #ifdef SCHEMA_SESSION_ARM
         if (count > 1 && data[0] == 2 && !schema_session_read_state(graph_, data + 1, count - 1))
@@ -295,23 +294,22 @@ public:
 
     void parameterChanged(int index, float value) override
     {
-        if (index >= StackBlockDial && index <= StackInputDial && !syncingDials_.load(std::memory_order_relaxed))
-            stackDials_[index - StackBlockDial].move(static_cast<int>(value));
+        if ((index == StackBlockDial || index == StackInputDial) && !syncingDials_.load(std::memory_order_relaxed))
+            stackDials_[index == StackInputDial].move(static_cast<int>(value));
         if (!syncingGridProperties_.load(std::memory_order_relaxed)) {
             if (index == GridField || index == GridInput)
                 refreshField_.store(true, std::memory_order_release);
             if (index == GridFieldProgress && std::isfinite(value)) {
                 const int count = getInt(GridFieldCount);
-                if (count > 1) {
-                    fieldDrag_.store(static_cast<int>(value), std::memory_order_relaxed);
-                    set(GridField, static_cast<float>(stackZoneAt(static_cast<int>(value), count)));
-                }
+                const int field = stackZoneAt(value, count);
+                if (count > 1 && field != getInt(GridField))
+                    set(GridField, static_cast<float>(field));
             }
             if (index == GridEnumScrub && std::isfinite(value)) {
                 const int count = getInt(GridEnumCount);
                 if (count > 1) {
                     enumDrag_.store(static_cast<int>(value), std::memory_order_relaxed);
-                    const int choice = stackZoneAt(static_cast<int>(value), count);
+                    const int choice = stackZoneAt(value / 64.0f, count);
                     set(GridValue, static_cast<float>(choice) / (count - 1));
                 }
             }
@@ -386,7 +384,7 @@ public:
             return true;
         }
         if (index == GridField || index == GridValue || index == GridInput ||
-            (index >= StackBlockDial && index <= StackInputDial)) {
+            index == StackBlockDial || index == StackInputDial) {
             uint8_t label[48]{};
             const bool slot = index == GridInput || index == StackInputDial;
             const unsigned kind = index == StackBlockDial ? 17 : slot ? 21 : index == GridValue ? 20 : 19;
@@ -534,6 +532,7 @@ private:
            GridEnumCount, GridEnumScrub, GridEnumCursor, GridEnumTitleFirst, GridEnumVisible = GridEnumTitleFirst + 32,
            GridSocketFirst };
     static constexpr int GridCells = 9, GridSpanSlots = 18, PickerRows = 5, CardValueRows = 3;
+    static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
     static int gridParameter(int base, int extension, int cell)
@@ -565,7 +564,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 122;
+        info.version = 123;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -665,6 +664,7 @@ private:
         const int prior = changedSelection ? 0 : getInt(GridField);
         schema_session_grid_field(graph_, fixture, block, prior, model);
         const int count = std::min(static_cast<int>(model[0]), 32);
+        const bool changedCount = count != getInt(GridFieldCount);
         const int inputs = std::min(static_cast<int>(model[2]), 63);
         const int selected = !count ? 0 : stepField ? (prior + 1) % count : std::min(prior, count - 1);
         const int input = changedSelection ? inputs : stepInput ? (getInt(GridInput) + 1) % (inputs + 1) :
@@ -681,11 +681,10 @@ private:
         publishPanel(GridInputCount, static_cast<float>(inputs));
         publishPanel(GridHasField, count > 0 ? 1.0f : 0.0f);
         publishPanel(GridFieldCount, static_cast<float>(count));
-        fieldGoal_ = stackZoneCenter(selected, count);
-        if (changedSelection) {
-            fieldPlayhead_.reset(fieldGoal_);
-            fieldDrag_.store(-1, std::memory_order_relaxed);
-        }
+        // Establish a new position when navigating by buttons or opening a
+        // different ruler. Knob and touch movement keep their fractional value.
+        if (changedSelection || changedCount || stepField)
+            publishPanel(GridFieldProgress, count ? (selected + 0.5f) / count : 0.5f);
         notifyHostParameterChanged(GridFieldCount);
         if (changedSelection || timelineCount_ != count) {
             timelineCount_ = count;
@@ -728,9 +727,9 @@ private:
     void runStackDials(int64_t now)
     {
         const bool reset = resetDials_.exchange(false, std::memory_order_acq_rel);
-        for (int i = 0; i < 3; ++i) {
-            auto& dial = stackDials_[i];
-            const int step = dial.take(now, i == 1 ? 260 : 95);
+        for (const int parameter : {StackBlockDial, StackInputDial}) {
+            auto& dial = stackDials_[parameter == StackInputDial];
+            const int step = dial.take(now);
             if (!step && !reset)
                 continue;
             syncingDials_.store(true, std::memory_order_relaxed);
@@ -738,17 +737,15 @@ private:
                 dial.clear();
             else
                 dial.recenter();
-            publishPanel(StackBlockDial + i, StackDial::Center);
+            publishPanel(parameter, StackDial::Center);
             syncingDials_.store(false, std::memory_order_relaxed);
             if (!step || reset)
                 continue;
-            if (i == 0) {
+            if (parameter == StackBlockDial) {
                 const auto target = schema_session_step(graph_, getInt(Fixture), getInt(Block), step);
                 publishPanel(Block, static_cast<float>(target));
             } else {
-                const int parameter = i == 1 ? GridField : GridInput;
-                const int last = i == 1 ? std::max(0, getInt(GridFieldCount) - 1) : getInt(GridInputCount);
-                publishPanel(parameter, static_cast<float>(stackStep(getInt(parameter), last, step)));
+                publishPanel(GridInput, static_cast<float>(stackStep(getInt(GridInput), getInt(GridInputCount), step)));
             }
         }
     }
@@ -1226,7 +1223,7 @@ private:
             if (refreshField_.exchange(false, std::memory_order_acq_rel))
                 refreshGridField();
             if (role == 0) {
-                tickTimeline(fieldPlayhead_, fieldDrag_, fieldGoal_, GridFieldProgress, GridFieldCursor, ms);
+                publishPanel(GridFieldCursor, static_cast<float>(std::lround(FieldCursorSteps * get(GridFieldProgress))));
                 tickTimeline(enumPlayhead_, enumDrag_, enumGoal_, GridEnumScrub, GridEnumCursor, ms);
             }
             const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
@@ -1291,8 +1288,8 @@ private:
     int pickerBlock_ = 0, pickerFixture_ = 0, pickerInput_ = 0;
     int fieldBlock_ = -1, fieldFixture_ = -1;
     int enumField_ = -1, enumCount_ = 0;
-    int fieldGoal_ = 32, enumGoal_ = 32;
-    StackPlayhead fieldPlayhead_, enumPlayhead_;
+    int enumGoal_ = 32;
+    StackPlayhead enumPlayhead_;
 #endif
 
     uint32_t pin_ = 0;
@@ -1303,9 +1300,9 @@ private:
     std::atomic<int> editStatus_{0};
     std::atomic<bool> refreshStack_{true}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
-    std::atomic<int> fieldDrag_{-1}, enumDrag_{-1};
+    std::atomic<int> enumDrag_{-1};
     std::atomic<bool> refreshField_{true}, syncingDials_{false}, resetDials_{true};
-    StackDial stackDials_[3];
+    StackDial stackDials_[2];
     [[maybe_unused]] int timelineCount_ = -1;
     [[maybe_unused]] unsigned entryContext_ = 0;
     std::mutex entryMutex_;

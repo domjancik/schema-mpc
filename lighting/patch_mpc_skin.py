@@ -90,6 +90,8 @@ GRID_COLUMNS = 3
 PROPERTY_RULER_WIDTH = 417
 PROPERTY_RULER_HEIGHT = 44
 PROPERTY_RULER_MARGIN = 4
+PROPERTY_CURSOR_STEPS = 208
+PROPERTY_CURSOR_HEIGHT = 8
 
 
 def property_cuts(count):
@@ -184,6 +186,17 @@ def stack_controls_art():
         draw.polygon(((x - 5, y + 2), (x + 5, y + 2), (x, y + 8)), fill="#72dec2")
         draw.line((x - 5, y + 37, x + 5, y + 37), fill="#72dec2", width=2)
     cursor.save(folder / "schema-field-position.png")
+    for filename, marker in (("schema-field-pointer.png", True), ("schema-field-dash.png", False)):
+        artwork = Image.new("RGBA", (ruler_width, PROPERTY_CURSOR_HEIGHT * (PROPERTY_CURSOR_STEPS + 1)))
+        draw = ImageDraw.Draw(artwork)
+        for position in range(PROPERTY_CURSOR_STEPS + 1):
+            x = margin + round((ruler_width - 1 - 2 * margin) * position / PROPERTY_CURSOR_STEPS)
+            y = position * PROPERTY_CURSOR_HEIGHT
+            if marker:
+                draw.polygon(((x - 5, y + 1), (x + 5, y + 1), (x, y + 7)), fill="#72dec2")
+            else:
+                draw.line((x - 5, y + 1, x + 5, y + 1), fill="#72dec2", width=2)
+        artwork.save(folder / filename)
 
 
 def grid_art():
@@ -281,7 +294,8 @@ def stack_tab(tab):
 
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
             image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False,
-            overlay=None, label_source=None, activate_on_focus=False, centered=False, card_values=None):
+            overlay=None, label_source=None, activate_on_focus=False, centered=False, card_values=None,
+            cursor=None):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
@@ -315,7 +329,7 @@ def stack_tab(tab):
             for event in ("Double Click", "Enter Pressed"):
                 actions.append({"version": 1, "onAction": event, "handler": "Show Overlay",
                                 "handleName": "Data", "additionalData": overlay_name})
-        children = [] if image or strip else [label]
+        children = [] if image or strip or scrub else [label]
         if art:
             width = bounds[2]
             children[:0] = [
@@ -344,6 +358,11 @@ def stack_tab(tab):
         if strip:
             asset, handle, frames = strip
             children.append(artwork(name, f"0 0 {bounds[2]} {bounds[3]}", asset, "Strip", frames))
+        if cursor is not None:
+            for marker, top, asset in (("Playhead", 1, "schema-field-pointer.png"),
+                                       ("Playhead underline", 36, "schema-field-dash.png")):
+                children.append(artwork(marker, f"0 {top} {bounds[2]} {PROPERTY_CURSOR_HEIGHT}",
+                                        asset, "Cursor", PROPERTY_CURSOR_STEPS + 1))
         if detail is not None:
             label["bounds"]["bounds"] = f"18 2 {bounds[2] - 36} 36"
             context = deepcopy(label)
@@ -391,6 +410,8 @@ def stack_tab(tab):
                            for row, parameter in enumerate(card_values))
         if strip:
             mapping.append({"key": "Strip", "value": f"Parameter {handle}"})
+        if cursor is not None:
+            mapping.append({"key": "Cursor", "value": f"Parameter {cursor}"})
         if detail is not None:
             mapping.append({"key": "Detail", "value": f"Parameter {detail}"})
         if label_source is not None:
@@ -415,7 +436,7 @@ def stack_tab(tab):
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
 
-    def timeline(name, y, count_handle, label_first, slider, cursor, visible):
+    def timeline(name, y, count_handle, label_first, slider, cursor, visible, fine_cursor=False):
         ruler = (814, y, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT)
         add(f"{name} divisions", ruler, count_handle, visible=visible,
             strip=("schema-field-ticks.png", count_handle, 33))
@@ -444,8 +465,11 @@ def stack_tab(tab):
                                      for handle, step, steps in (*visible, (count_handle, count, 33))),
                                ]},
                 })
-        add(name, ruler, slider, action="Q-Link", visible=visible,
-            strip=("schema-field-position.png", cursor, 65), scrub=True)
+        if fine_cursor:
+            add(name, ruler, slider, action="Q-Link", visible=visible, cursor=cursor, scrub=True)
+        else:
+            add(name, ruler, slider, action="Q-Link", visible=visible,
+                strip=("schema-field-position.png", cursor, 65), scrub=True)
 
     seams = []
     slot = 0
@@ -483,7 +507,7 @@ def stack_tab(tab):
     add("Property caption", (796, 134, 160, 46), 81, "Q2   Property", visible=pane)
     add("Property count", (932, 134, 83, 46), 133, visible=editable, size=21.0)
     add("Property next", (1004, 134, 236, 46), 85, "Next property", "Toggle Switch", visible=editable)
-    timeline("Property timeline", 181, 133, 199, 134, 258, editable)
+    timeline("Property timeline", 181, 133, 199, 134, 258, editable, fine_cursor=True)
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
     for kind in (1, 2, 4):
         add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
@@ -621,7 +645,7 @@ if session_probe:
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
             entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
-            entry["Q-Links"].update({"Q-Link 13": 174, "Q-Link 14": 175, "Q-Link 15": 82, "Q-Link 16": 176})
+            entry["Q-Links"].update({"Q-Link 13": 174, "Q-Link 14": 134, "Q-Link 15": 82, "Q-Link 16": 176})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

@@ -10,9 +10,9 @@ inline int stackStep(int current, int last, int direction)
     return std::clamp(std::clamp(current, 0, last) + std::clamp(direction, -1, 1), 0, last);
 }
 
-inline int stackZoneAt(int position, int count)
+inline int stackZoneAt(float position, int count)
 {
-    return std::max(0, std::min(count - 1, std::clamp(position, 0, 64) * count / 64));
+    return std::max(0, std::min(count - 1, static_cast<int>(std::clamp(position, 0.0f, 1.0f) * count)));
 }
 
 inline int stackZoneCenter(int index, int count)

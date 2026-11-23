@@ -33,8 +33,13 @@ int main()
     assert(playhead.update(48, 280) == 48);
     assert(playhead.update(16, 300) == 48);
     assert(playhead.update(16, 480) == 16);
-    assert(stackZoneAt(64, 3) == 2);
-    assert(stackZoneAt(stackZoneCenter(1, 3), 3) == 1);
+    assert(stackZoneAt(0.249f, 4) == 0);
+    assert(stackZoneAt(0.250f, 4) == 1);
+    assert(stackZoneAt(0.499f, 4) == 1);
+    assert(stackZoneAt(0.500f, 4) == 2);
+    assert(stackZoneAt(1.0f, 4) == 3);
+    assert(stackZoneAt(1.25f, 4) == 3);
+    assert(stackZoneAt(-0.1f, 4) == 0);
     assert(playhead.update(16, 500, 28) == 28);
     assert(playhead.update(16, 620) == 28);
     assert(playhead.update(16, 680) == 28);
