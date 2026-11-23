@@ -32,7 +32,9 @@ extern "C" bool schema_session_start_web(GraphHandle*, uint32_t);
 extern "C" uint16_t schema_session_web_port();
 extern "C" void schema_session_stop_web(GraphHandle*);
 extern "C" size_t schema_session_catalog_size();
-extern "C" bool schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
+extern "C" size_t schema_session_candidate(uint32_t, float);
+extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_t);
+extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
 #endif
 
@@ -80,6 +82,23 @@ public:
         auto address = mpc::intParam("studio_address", "Studio address", 0, 9999, 0);
         address.automatable = false;
         addParam(address);
+        addPanelParam(mpc::intParam("previous_block", "Previous block", 0, 1, 0));
+        addPanelParam(mpc::intParam("next_block", "Next block", 0, 1, 0));
+        addPanelParam(mpc::choiceParam("block_category", "Category", {"All", "Audio", "Value FX", "Combine", "Values"}, 0));
+        addPanelParam(mpc::choiceParam("insert_block", "Insert", {"Idle", "Add", "Wrap"}, 0));
+        addPanelParam(mpc::choiceParam("move_block", "Reorder", {"Idle", "Up", "Down"}, 0));
+        addPanelParam(mpc::choiceParam("remove_block", "Remove", {"Idle", "Delete"}, 0));
+        addPanelParam(mpc::intParam("editor_status", "Last edit", 0, 1, 0));
+        addPanelParam(mpc::floatParam("property_trim", "New value", -1, 1, 0, "", 3));
+        addPanelParam(mpc::choiceParam("property_scale", "Range", {"1", "10", "100", "1000"}, 0));
+        addPanelParam(mpc::choiceParam("apply_property", "Set property", {"Idle", "Set"}, 0));
+        addPanelParam(mpc::intParam("current_dmx", "Current address", 0, 1, 0));
+        addPanelParam(mpc::intParam("dmx_hundreds", "Hundreds", 0, 5, 0));
+        addPanelParam(mpc::intParam("dmx_tens", "Tens", 0, 9, 0));
+        addPanelParam(mpc::intParam("dmx_ones", "Ones", 0, 9, 1));
+        addPanelParam(mpc::choiceParam("apply_dmx", "Set DMX", {"Idle", "Set"}, 0));
+        addPanelParam(mpc::intParam("target_dmx", "New address", 0, 1, 0));
+        addPanelParam(mpc::choiceParam("browse_blocks", "Browse", {"Idle", "Prev", "Next"}, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -116,8 +135,9 @@ public:
         set(Output, 0);
         set(Studio, 0);
         set(Pin, static_cast<float>(pin_));
-        set(Commit, 0);
-        editRequested_.store(false, std::memory_order_relaxed);
+        for (const int index : {Commit, Insert, Reorder, Remove, ApplyProperty, ApplyDmx, Browse})
+            set(index, 0);
+        editRequest_.store(-1, std::memory_order_release);
 #ifdef SCHEMA_SESSION_ARM
         if (count > 1 && data[0] == 2 && !schema_session_read_state(graph_, data + 1, count - 1))
             mpc::log("Schema Session project graph rejected");
@@ -129,11 +149,23 @@ public:
 
     void parameterChanged(int index, float value) override
     {
-        if (index == Commit && value >= 0.5f)
-            editRequested_.store(true, std::memory_order_release);
+        if (value >= 0.5f &&
+            (index == Commit || index == Insert || index == Reorder ||
+             index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse)) {
+            editRequest_.store(index * 8 + static_cast<int>(std::lround(value)), std::memory_order_release);
+        }
+        if (index == Category)
+            notifyHostParameterChanged(Type);
+        if (index == Hundreds || index == Tens || index == Ones)
+            notifyHostParameterChanged(TargetDmx);
+        if (index == Range)
+            notifyHostParameterChanged(Trim);
+        if (index == Fixture) {
+            notifyHostParameterChanged(Block);
+            notifyHostParameterChanged(CurrentDmx);
+        }
         if (index == Fixture || index == Block) {
-            notifyHostParameterChanged(Field);
-            requestDisplayUpdate();
+            refreshBlockLabels();
         }
     }
 
@@ -144,11 +176,28 @@ public:
             out = studioAddress(studioIp_.load(std::memory_order_relaxed), schema_session_web_port());
             return true;
         }
-        if (index == Fixture || (index >= Block && index <= Type)) {
+        if (index == Status) {
+            const int status = editStatus_.load(std::memory_order_relaxed);
+            out = status == 0 ? "Ready" : status > 0 ? "Applied" : "Edit rejected";
+            return true;
+        }
+        if (index == TargetDmx) {
+            out = "DMX " + std::to_string(dmxAddress());
+            return true;
+        }
+        if (index == Trim) {
+            char value[24]{};
+            std::snprintf(value, sizeof(value), "%.3f", stagedValue());
+            out = value;
+            return true;
+        }
+        if (index == Fixture || (index >= Block && index <= Type) ||
+            index == Previous || index == Next || index == CurrentDmx) {
             uint8_t label[31]{};
-            const unsigned kind = index == Fixture ? 3 : static_cast<unsigned>(index - Block);
+            const unsigned kind = index == Previous ? 4 : index == Next ? 5 :
+                (index == Fixture || index == CurrentDmx) ? 3 : static_cast<unsigned>(index - Block);
             if (schema_session_editor_label(graph_, kind, getInt(Fixture), getInt(Block),
-                                            getInt(Field), getInt(Type), label, sizeof(label))) {
+                                            getInt(Field), blockCandidate(), label, sizeof(label))) {
                 out = reinterpret_cast<const char*>(label);
                 return true;
             }
@@ -200,7 +249,8 @@ public:
 
 private:
     enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
-           StudioAddress };
+           StudioAddress, Previous, Next, Category, Insert, Reorder, Remove, Status, Trim, Range,
+           ApplyProperty, CurrentDmx, Hundreds, Tens, Ones, ApplyDmx, TargetDmx, Browse };
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
     static_assert(std::atomic<bool>::is_always_lock_free);
     static_assert(std::atomic<int>::is_always_lock_free);
@@ -211,11 +261,75 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 104;
+        info.version = 105;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
     }
+
+    void addPanelParam(mpc::Param parameter)
+    {
+        parameter.automatable = false;
+        addParam(parameter);
+    }
+
+    void refreshBlockLabels()
+    {
+        for (const int index : {Field, Previous, Next})
+            notifyHostParameterChanged(index);
+        requestDisplayUpdate();
+    }
+
+#ifdef SCHEMA_SESSION_ARM
+    size_t blockCandidate() const
+    {
+        return schema_session_candidate(static_cast<uint32_t>(getInt(Category)), getNormalised(Type));
+    }
+
+    int dmxAddress() const
+    {
+        return 100 * getInt(Hundreds) + 10 * getInt(Tens) + getInt(Ones);
+    }
+
+    float stagedValue() const
+    {
+        constexpr float scales[] = {1, 10, 100, 1000};
+        return get(Trim) * scales[getInt(Range)];
+    }
+
+    void runEdit(int request)
+    {
+        const int control = request / 8;
+        const int choice = request % 8;
+        if (control == Browse) {
+            const auto selection = schema_session_step(graph_, getInt(Fixture), getInt(Block), choice == 1 ? -1 : 1);
+            set(Block, static_cast<float>(selection));
+            notifyHostParameterChanged(Block);
+            set(Browse, 0);
+            notifyHostParameterChanged(Browse);
+            return;
+        }
+        const int action = control == Insert ? choice : control == Reorder ? choice + 3 :
+            control == Remove ? 3 : control == ApplyDmx ? 6 :
+            control == Commit ? getInt(Edit) : 0;
+        const bool legacy = control == Commit;
+        const auto selection = schema_session_edit(graph_, getInt(Fixture), getInt(Block), getInt(Field),
+            legacy ? static_cast<size_t>(getInt(Type)) : blockCandidate(), static_cast<uint32_t>(action),
+            legacy ? get(Value) : stagedValue(), static_cast<uint16_t>(legacy ? getInt(Address) : dmxAddress()));
+        editStatus_.store(selection >= 0 ? 1 : -1, std::memory_order_relaxed);
+        if (selection >= 0 && selection != getInt(Block)) {
+            set(Block, static_cast<float>(selection));
+            notifyHostParameterChanged(Block);
+        }
+        set(control, 0);
+        notifyHostParameterChanged(control);
+        notifyHostParameterChanged(Block);
+        notifyHostParameterChanged(Status);
+        notifyHostParameterChanged(CurrentDmx);
+        refreshBlockLabels();
+        mpc::log("Schema Session native edit %d: %s", action, selection >= 0 ? "applied" : "rejected");
+    }
+#endif
 
     static void publishPeak(std::atomic<uint32_t>& window, float sample)
     {
@@ -374,13 +488,9 @@ private:
                 }
                 requestedWeb = web;
             }
-            if (editRequested_.exchange(false, std::memory_order_acq_rel)) {
-                const bool applied = role == 0 && schema_session_edit(graph_, getInt(Fixture), getInt(Block),
-                    getInt(Field), getInt(Type), static_cast<uint32_t>(getInt(Edit)),
-                    get(Value), static_cast<uint16_t>(getInt(Address)));
-                mpc::log("Schema Session native edit: %s", applied ? "applied" : "rejected");
-                set(Commit, 0);
-            }
+            const int edit = editRequest_.exchange(-1, std::memory_order_acq_rel);
+            if (role == 0 && edit >= 0)
+                runEdit(edit);
             const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
                               lock >= 0 && udp >= 0 && (useUsb || targetReady);
             if (emit && !locked)
@@ -436,7 +546,8 @@ private:
     std::atomic<uint32_t> peak_{0}, rms_{0}, frames_{0}, rate_{0};
     std::atomic<int> processLevel_{0};
     std::atomic<bool> playing_{false}, stopped_{false};
-    std::atomic<bool> editRequested_{false};
+    std::atomic<int> editRequest_{-1};
+    std::atomic<int> editStatus_{0};
     std::thread worker_;
 };
 

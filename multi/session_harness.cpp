@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <dlfcn.h>
+#include <string>
 #include <sys/resource.h>
 #include <thread>
 #include <vector>
@@ -48,6 +49,64 @@ static VstIntPtr host(AEffect*, VstInt32 opcode, VstInt32, VstIntPtr, void*, flo
     return 0;
 }
 
+static std::string display(AEffect* effect, int parameter)
+{
+    char text[64]{};
+    effect->dispatcher(effect, effGetParamDisplay, parameter, 0, text, 0);
+    return text;
+}
+
+static bool editorSmoke(AEffect* effect, std::vector<uint8_t>& state)
+{
+    auto set = [&](int parameter, float value) { effect->setParameter(effect, parameter, value); };
+    auto expect = [&](int parameter, const char* value) {
+        const auto actual = display(effect, parameter);
+        if (actual == value)
+            return true;
+        std::fprintf(stderr, "parameter %d: expected %s, got %s\n", parameter, value, actual.c_str());
+        return false;
+    };
+    auto press = [&](int parameter, float value) {
+        set(parameter, value);
+        const auto deadline = Clock::now() + 1s;
+        while (effect->getParameter(effect, parameter) != 0 && Clock::now() < deadline)
+            std::this_thread::sleep_for(5ms);
+        return expect(parameter, "Idle");
+    };
+    auto choose = [&](int category, const char* type) {
+        set(17, category / 4.0f);
+        for (int index = 0; index <= 256; ++index) {
+            set(9, index / 256.0f);
+            if (display(effect, 9) == type)
+                return true;
+        }
+        std::fprintf(stderr, "could not find %s in category %d\n", type, category);
+        return false;
+    };
+    if (!choose(2, "Clamp") || !press(18, 1) || !expect(7, "1 Clamp")
+        || !press(31, 1) || !expect(7, "2 .PeakPower")
+        || !press(31, 0.5f) || !expect(7, "1 Clamp"))
+        return false;
+    set(22, 0.875f);
+    if (!press(24, 1) || display(effect, 8).find("0.75") == std::string::npos)
+        return false;
+    if (!choose(3, "Add") || !press(18, 1) || !expect(7, "1 Add")
+        || !choose(2, "Clamp") || !press(18, 0.5f) || !expect(7, "4 .Clamp")
+        || !press(19, 0.5f) || !expect(7, "2 .Clamp"))
+        return false;
+    set(27, 1.0f / 9);
+    set(28, 7.0f / 9);
+    if (!expect(30, "DMX 17") || !press(29, 1) || !expect(25, "DMX 17"))
+        return false;
+    void* pointer = nullptr;
+    const auto size = effect->dispatcher(effect, effGetChunk, 0, 0, &pointer, 0);
+    if (!pointer || size <= 0)
+        return false;
+    auto* bytes = static_cast<const uint8_t*>(pointer);
+    state.assign(bytes, bytes + size);
+    return true;
+}
+
 int main(int argc, char** argv)
 {
     if (argc < 2 || argc > 5)
@@ -81,6 +140,29 @@ int main(int argc, char** argv)
         effect->dispatcher(effect, effClose, 0, 0, nullptr, 0);
     };
     std::setvbuf(stdout, nullptr, _IOLBF, 0);
+    if (argc == 3 && std::strcmp(argv[2], "editor") == 0) {
+        std::vector<uint8_t> state;
+        auto* effect = create();
+        if (!effect)
+            return 1;
+        const bool edited = editorSmoke(effect, state);
+        close(effect);
+        if (!edited)
+            return 1;
+        effect = create();
+        if (!effect)
+            return 1;
+        const bool restored = effect->dispatcher(effect, effSetChunk, 0, state.size(), state.data(), 0)
+            && display(effect, 25) == "DMX 17" && display(effect, 7) == "2 .Clamp"
+            && effect->getParameter(effect, 1) == 0 && effect->getParameter(effect, 4) == 0;
+        close(effect);
+        if (restored)
+            std::puts("Key 37 VST editor: wrap, browse, set property, add, reorder, patch, and chunk reload passed");
+        else
+            std::fputs("Key 37 VST editor: chunk reload failed\n", stderr);
+        dlclose(module);
+        return restored ? 0 : 1;
+    }
     if (bench) {
         const long initialRss = residentKb();
         std::vector<AEffect*> running(taps + 1);

@@ -20,16 +20,45 @@
       ]
     },
     {
-      "name": "Edit",
+      "name": "Blocks",
+      "controls": [
+        {"param": "Fixture", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Previous block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Next block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Category", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block type", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Insert", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Reorder", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Remove", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Browse", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
+    },
+    {
+      "name": "Props",
       "controls": [
         {"param": "Fixture", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Property", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block type", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Value", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Patch address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Commit", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Range", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "New value", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Set property", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Browse", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+      ]
+    },
+    {
+      "name": "Patch",
+      "controls": [
+        {"param": "Fixture", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Current address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "New address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Hundreds", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Tens", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Ones", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Set DMX", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
     }
   ]

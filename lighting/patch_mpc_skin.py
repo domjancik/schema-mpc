@@ -34,7 +34,7 @@ if editor_probe:
     }
     readout = "Selection"
     readout_index = 7
-if editor_probe or session_probe:
+if editor_probe:
     numeric = deepcopy(entries["knob overlay"])
     numeric["key"] = "schema numeric overlay"
     overlay = numeric["value"]["componentsData"][0]["componentData"]
@@ -50,13 +50,26 @@ if session_probe:
         "Source": ("Max", "Tap 1", "Tap 2", "Graph"),
         "Studio": ("Off", "On"),
         "Fixture": ("Dimmer A", "Dimmer B"),
-        "Commit": ("Idle", "Apply"),
+        "Insert": ("Idle", "Add", "Wrap"),
+        "Reorder": ("Idle", "Up", "Down"),
+        "Browse": ("Idle", "Prev", "Next"),
+        "Remove": ("Idle", "Delete"),
+        "Range": ("1", "10", "100", "1000"),
+        "Set property": ("Idle", "Set"),
+        "Set DMX": ("Idle", "Set"),
     }
     readout = "Pair PIN"
     readout_index = 5
 readouts = {readout: (readout_index, 244)}
 if session_probe:
-    readouts["Studio address"] = (14, 540)
+    readouts.update({
+        "Studio address": (14, 540),
+        "Previous block": (15, 244),
+        "Next block": (16, 244),
+        "Last edit": (21, 244),
+        "Current address": (25, 244),
+        "New address": (30, 244),
+    })
 
 
 def captioned_image(original, name, label, active):
@@ -77,8 +90,7 @@ for tab in tui["pageData"]["tabs"]:
     for component in controls:
         control = component["componentData"]
         name = control["name"]
-        if ((editor_probe and name in ("Address", "Universe"))
-                or (session_probe and name in ("Patch address", "Value"))):
+        if editor_probe and name in ("Address", "Universe"):
             definition = deepcopy(entries[control["type"]])
             definition["key"] = f"schema{name}Keypad"
             for action in definition["value"]["actions"]:
@@ -122,7 +134,7 @@ for tab in tui["pageData"]["tabs"]:
                 captioned_image(button[key], filename, choices[name][index], state == "on")
                 button[key] = filename
 skin_json = json.dumps(tui, ensure_ascii=False, indent=4)
-if editor_probe or session_probe:
+if editor_probe:
     numeric_key = '"type": "NumericOverlay",'
     start = skin_json.index('"version": 1,', skin_json.index(numeric_key))
     skin_json = skin_json[:start] + '"version": 1, ' + skin_json[start:]

@@ -16,14 +16,16 @@ One active Master holds the meter receiver and output ownership. Taps publish sh
 
 Turn on Studio in the Master, then open the URL shown under **Studio address** from a trusted device on the same private network. The pairing page is at `http://<MPC LAN address>:18792/mpc`. The longest IPv4 addresses display without the `http://` prefix to fit the MPC's parameter display. Enter the displayed PIN. Open Studio to edit the draft, then return to the pairing page and choose **Apply Studio draft to MPC**. Project save stores the active graph and fixture patch in the Master VST state. Close Studio when finished. This pilot uses local HTTP and a temporary PIN.
 
-The pairing page also links to the **Touch editor**. It shows the nested block stack beside editable properties, with explicit controls for adding, wrapping, reordering, and removing blocks. Search the block library by name, enter a DMX address directly, and apply the draft from the same page.
+## Edit on the Key 37
 
-## Use the experimental native inspector
+- **Blocks** shows the selected block and its neighbors. Use **Prev** and **Next** to step through the stack, or turn **Block** to jump. Choose a **Category** and **Block type**, then use **Add** to append an input or start an empty stack, or **Wrap** to put a block around the selection. **Up** and **Down** move a block among its siblings. **Delete** removes a block and follows the engine's rules for retaining its inputs.
+- **Props** shows the selected block's current property and value. Choose a **Range** and use **New value** to set a numeric or boolean property. For boolean properties, use 0 or 1.
+- **Patch** shows the current and proposed addresses for the selected dimmer. Set the three digits and tap **Set**. Use addresses 001–512 and give each dimmer a distinct address.
 
-On **Edit**, choose a fixture, block, and property. Select a catalog type for adding or wrapping. Use a value or patch address for the appropriate edit. Drag the **Edit** knob to choose the command, then press **Apply**. If **Apply** is still highlighted, select **Idle** before applying again. The prototype handles numeric and boolean properties and one or two dimmers. Studio supports deeper authoring through the project's graph commands.
-
-The native **Edit** knob selects the command directly. Enter the actual DMX channel on the address keypad. Physical Q-Link control and native property-label refresh remain acceptance checks on the Key 37.
+Save the MPC project to retain native edits. The native pages cover the first stack layer for one or two dimmers on universe 31001. Use Studio for additional layers, driver graphs, and property types such as colors and curves.
 
 ## Build and check
 
 The source repository includes build instructions for the ARM plugin and relay, native checks, and the hardware verification screenshots.
+
+The 0.1.5 smoke test loaded the SD card's ARM plugin on the Key 37 and exercised the VST parameters for wrapping, browsing, setting a property, adding an input, reordering siblings, and patching DMX 17. A fresh plugin instance restored the edited graph and address from the VST chunk with output and Studio disarmed. Touch gestures, Q-Links, and the screen layout still need a viewer pass after the MPC reloads the package.
