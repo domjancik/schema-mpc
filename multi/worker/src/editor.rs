@@ -1,5 +1,5 @@
 use crate::{bridge::Handle, Result, Session};
-use schema_rs::{engine::{Command, Engine}, model::Node, scenic};
+use schema_rs::{engine::{Command, Engine}, model::{Bank, Node}, scenic};
 use serde_json::Value;
 use std::sync::OnceLock;
 
@@ -71,6 +71,73 @@ fn place_cards<'a>(node: &'a Node, column: usize, depth: usize, cards: &mut Vec<
     cards[block].width
 }
 
+fn activity_frame(bank: &Bank) -> u8 {
+    if let Some(value) = bank.value.filter(|value| value.is_finite()) {
+        let level = (16.0 * value.clamp(0.0, 1.0).sqrt()).round() as u8;
+        return 1 + if value > 0.0 { level.max(1) } else { 0 };
+    }
+    if let Some([r, g, b, _]) = bank.colors.as_ref().and_then(|colors| colors.first()).copied() {
+        let bits = (u8::from(r >= 0.35) << 2) | (u8::from(g >= 0.35) << 1) | u8::from(b >= 0.35);
+        return 18 + bits;
+    }
+    if let Some(rotation) = bank.rotation {
+        let angle = rotation.into_iter().filter(|value| value.is_finite())
+            .max_by(|a, b| a.abs().total_cmp(&b.abs())).unwrap_or(0.0);
+        return 26 + (12.0 * angle.rem_euclid(1.0)).round() as u8 % 12;
+    }
+    0
+}
+
+struct Property<'a> {
+    name: &'a str,
+    value: f64,
+    min: f64,
+    max: f64,
+    step: f64,
+    options: Option<&'a Vec<Value>>,
+    boolean: bool,
+}
+
+impl Property<'_> {
+    fn label(&self) -> String {
+        if self.boolean { return if self.value >= 0.5 { "On" } else { "Off" }.into(); }
+        self.options.and_then(|options| options.get(self.value as usize)).and_then(Value::as_str)
+            .map(str::to_owned).unwrap_or_else(|| {
+                if self.step >= 1. { format!("{:.0}", self.value) } else { format!("{:.2}", self.value) }
+            })
+    }
+}
+
+fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
+    let metadata = scenic::catalog().iter().find(|item| item.key == node.behavior);
+    node.properties.iter().filter_map(move |(key, current)| {
+        if node.drivers.contains_key(key) { return None; }
+        let options = metadata.and_then(|item| item.info.get("options")).and_then(|info| info.get(key))
+            .and_then(Value::as_array).filter(|options| !options.is_empty());
+        let value = current.as_f64().or_else(|| current.as_bool().map(|v| if v { 1. } else { 0. }))?;
+        let integer = metadata.and_then(|item| item.info.get("parameter_types")).and_then(|types| types.get(key))
+            .and_then(Value::as_str).is_some_and(|kind| kind.starts_with("Int") || kind.starts_with("UInt"));
+        let (min, max, step): (f64, f64, f64) = if let Some(options) = options {
+            (0., options.len().saturating_sub(1).max(1) as f64, 1.)
+        } else if current.is_boolean() {
+            (0., 1., 1.)
+        } else {
+            match key.as_str() {
+                "Slot" => (0., (crate::METERS - 1) as f64, 1.),
+                "Period" => (0.05, 30., 0.05),
+                "Duration" | "Time" | "Interval" | "Attack" | "Decay" | "Filter Time" | "Delay" => (0., 10., 0.01),
+                "Minimum" | "Maximum" | "Source Min" | "Source Max" => (-1., 1., 0.01),
+                "Gain" | "Scale" => (0., 4., 0.01),
+                "X" | "Y" | "Z" => (-10., 10., 0.1),
+                "Count" | "Steps" | "Samples" | "Iterations" => (1., 32., 1.),
+                _ if integer => (0., 32., 1.),
+                _ => (0., 1., 0.01),
+            }
+        };
+        Some(Property { name: key, value, min: min.min(value), max: max.max(value), step, options, boolean: current.is_boolean() })
+    })
+}
+
 impl Session {
     fn grid(&self, fixture: usize, selected: usize) -> [Option<GridCard<'_>>; GRID_CELLS] {
         let project = self.document();
@@ -98,6 +165,56 @@ impl Session {
         viewport
     }
 
+    fn grid_feedback(&self, fixture: usize, selected: usize) -> [u8; GRID_CELLS] {
+        let snapshot = self.engine.snapshot();
+        let Some(frame) = snapshot.fixtures.get(fixture) else { return [0; GRID_CELLS] };
+        self.grid(fixture, selected).map(|card| {
+            card.and_then(|card| frame.nodes.get(&format!("0/{}", card.node.id)))
+                .map_or(0, activity_frame)
+        })
+    }
+
+    fn apply_native(&mut self, command: Command) -> Result<()> {
+        let next = self.revision().checked_add(1).ok_or("Revision limit")?;
+        self.engine.apply(command)?;
+        self.revision = next;
+        Ok(())
+    }
+
+    fn move_branch(&mut self, fixture: usize, source: u64, target: usize, revision: u64) -> Result<usize> {
+        if self.revision() != revision {
+            return Err("The stack changed. Mark the branch again.".into());
+        }
+        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
+        let tree = stack_rows(self, fixture);
+        let target = slot(&tree, target).ok_or("Choose a destination")?.node.id;
+        self.apply_native(Command::MoveNode {
+            fixture: fixture_id, layer: 0, node: source, target, branch: true, below: false,
+        })?;
+        Ok(stack_rows(self, fixture).iter().position(|row| row.node.id == source).unwrap_or(0))
+    }
+
+    fn edit_grid_property(&mut self, fixture: usize, block: usize, field: usize, position: f32) -> Result<()> {
+        if !position.is_finite() { return Err("Invalid property position".into()); }
+        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
+        let tree = stack_rows(self, fixture);
+        let node = slot(&tree, block).ok_or("Choose a block")?.node;
+        let property = properties(node).nth(field).ok_or("Choose a property")?;
+        let raw = property.min + f64::from(position.clamp(0., 1.)) * (property.max - property.min);
+        let number = ((raw / property.step).round() * property.step).clamp(property.min, property.max);
+        let value = if node.properties[property.name].is_boolean() {
+            Value::Bool(number >= 0.5)
+        } else if property.step >= 1. {
+            serde_json::json!(number as i64)
+        } else {
+            serde_json::json!(number)
+        };
+        if node.properties[property.name] == value { return Ok(()); }
+        self.apply_native(Command::SetProperty {
+            fixture: fixture_id, layer: 0, node: node.id, key: property.name.into(), value,
+        })
+    }
+
     fn local_edit(&mut self, fixture: usize, block: usize, field: usize,
                   candidate: usize, action: u32, value: f32, address: u16) -> Result<usize> {
         let project = self.document();
@@ -121,7 +238,7 @@ impl Session {
         let stack = project.content.get(&fixture_id).and_then(|layers| layers.first())
             .and_then(Option::as_ref);
         let Some(stack) = stack else {
-            if action != 1 && action != 7 {
+            if !matches!(action, 1 | 7 | 11) {
                 return Err("Use Add to start the stack".into());
             }
             let key = behavior()?;
@@ -152,7 +269,7 @@ impl Session {
             self.replace(self.revision(), draft)?;
             return Ok(selection);
         }
-        let previous_last_input = row.node.children.last().map(|child| child.id);
+        let input_index = if action == 11 { field.min(row.node.children.len()) } else { row.node.children.len() };
         let command = match action {
             0 => {
                 if !value.is_finite() {
@@ -166,7 +283,7 @@ impl Session {
                 };
                 Command::SetProperty { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), value }
             }
-            1 => Command::AddInput { index: None, fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
+            1 | 11 => Command::AddInput { index: Some(input_index), fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
             2 | 7 => Command::WrapNode { fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
             3 => Command::DeleteNode { fixture: fixture_id.clone(), layer: 0, node, branch: false },
             8 | 9 if row.node.behavior == "Modify.Value.Clamp" && value.is_finite() => {
@@ -183,13 +300,10 @@ impl Session {
         if let Some(stack) = draft.project().content.get(&fixture_id).and_then(|layers| layers.first()).and_then(Option::as_ref) {
             rows(&stack.root, None, 0, &mut edited);
         }
-        let selection = if action == 1 {
+        let selection = if matches!(action, 1 | 11) {
             edited.iter().position(|entry| {
-                entry.parent.is_some_and(|parent| {
-                    parent.id == node && parent.children.last().is_some_and(|last| {
-                        entry.node.id == last.id && Some(last.id) != previous_last_input
-                    })
-                })
+                entry.parent.is_some_and(|parent| parent.id == node &&
+                    parent.children.get(input_index).is_some_and(|child| entry.node.id == child.id))
             }).unwrap_or(block)
         } else {
             block.min(edited.len().saturating_sub(1))
@@ -236,6 +350,15 @@ impl Session {
         let row = &tree[block];
         if kind == 17 {
             return grid_name(&row.node.behavior).to_owned();
+        }
+        if kind == 19 || kind == 20 {
+            return properties(row.node).nth(field).map_or_else(
+                || if kind == 19 { "No editable property".into() } else { String::new() },
+                |property| if kind == 19 { property.name.into() } else { property.label() },
+            );
+        }
+        if kind == 21 {
+            return if field >= row.node.children.len() { "After inputs".into() } else { format!("Before input {}", field + 1) };
         }
         if kind == 1 {
             return row.node.properties.iter().nth(field)
@@ -320,6 +443,68 @@ pub unsafe extern "C" fn schema_session_grid_cell(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_feedback(
+    handle: *const Handle, fixture: usize, selected: usize, frames: *mut [u8; GRID_CELLS],
+) {
+    let (Some(handle), Some(frames)) = (handle.as_ref(), frames.as_mut()) else { return };
+    *frames = handle.shared.with_session(|session| session.grid_feedback(fixture, selected));
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_field(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 3],
+) {
+    let (Some(handle), Some(result)) = (handle.as_ref(), result.as_mut()) else { return };
+    *result = handle.shared.with_session(|session| {
+        let tree = stack_rows(session, fixture);
+        let Some(row) = slot(&tree, block) else { return [0.; 3] };
+        let count = properties(row.node).count();
+        let position = properties(row.node).nth(field.min(count.saturating_sub(1))).map_or(0., |prop| {
+            ((prop.value - prop.min) / (prop.max - prop.min)) as f32
+        });
+        [count as f32, position, row.node.children.len() as f32]
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_set_field(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, position: f32,
+) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
+        session.edit_grid_property(fixture, block, field, position).is_ok()
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_branch(
+    handle: *const Handle, fixture: usize, block: usize, action: u32,
+) -> i32 {
+    let Some(handle) = handle.as_ref() else { return -1 };
+    handle.shared.with_session(|session| {
+        if action == 0 {
+            session.marked_branch = None;
+            return 0;
+        }
+        if action == 1 {
+            let tree = stack_rows(session, fixture);
+            let Some(row) = slot(&tree, block).filter(|row| row.parent.is_some()) else { return -1 };
+            let source = row.node.id;
+            session.marked_branch = Some((fixture, source, session.revision()));
+            return 0;
+        }
+        let Some((marked_fixture, source, revision)) = session.marked_branch else { return -1 };
+        if marked_fixture != fixture { return -1; }
+        match session.move_branch(fixture, source, block, revision) {
+            Ok(selection) => {
+                session.marked_branch = None;
+                selection as i32
+            }
+            Err(_) => -1,
+        }
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_properties(
     handle: *const Handle, fixture: usize, selected: usize, values: *mut f32,
 ) -> bool {
@@ -379,6 +564,62 @@ mod tests {
             Some((2, 1, 0)), None, Some((1, 1, 1)), Some((3, 1, 0)),
             Some((0, 2, 2)), None,
         ]);
+    }
+
+    #[test]
+    fn grid_feedback_uses_each_cards_actual_output_and_distinguishes_zero() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        let fixture = &doc.fixtures[0].id;
+        doc.content.get_mut(fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Feedback\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant: {Value: 0.25}\n      - Create.Value.Constant: {Value: 0}\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        session.tick([0.; crate::METERS], [0.; crate::METERS], 0.03).unwrap();
+        assert_eq!(session.grid_feedback(0, 1), [0, 0, 9, 1, 9, 0]);
+    }
+
+    #[test]
+    fn quiet_positive_values_and_rotations_have_distinct_activity() {
+        assert_eq!(activity_frame(&Bank { value: Some(0.001), ..Bank::default() }), 2);
+        assert_eq!(activity_frame(&Bank { rotation: Some([0., 0.5, 0.]), ..Bank::default() }), 32);
+        assert_eq!(activity_frame(&Bank::default()), 0);
+    }
+
+    #[test]
+    fn native_property_changes_the_selected_block_and_slot_insertion_keeps_order() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        doc.content.get_mut(&doc.fixtures[0].id).unwrap()[0] = Some(scenic::parse(
+            "name: Controls\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant: {Value: 0.25}\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        assert_eq!(session.label(19, 0, 1, 0, 0), "Value");
+        session.edit_grid_property(0, 1, 0, 0.5).unwrap();
+        assert_eq!(session.label(20, 0, 1, 0, 0), "0.50");
+        let invert = scenic::catalog().iter().position(|item| item.key == "Modify.Value.Invert").unwrap();
+        assert_eq!(session.local_edit(0, 0, 0, invert, 11, 0., 0).unwrap(), 1);
+        assert_eq!(session.label(17, 0, 1, 0, 0), "Invert");
+        assert_eq!(session.label(20, 0, 2, 0, 0), "0.50");
+    }
+
+    #[test]
+    fn moving_a_branch_keeps_ids_and_rejects_cycles() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        let fixture = doc.fixtures[0].id.clone();
+        doc.content.get_mut(&fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Move\nstack:\n  Combine.Add:\n    in:\n      - Modify.Value.Clamp:\n          in:\n            - Create.Value.Constant\n      - Modify.Value.Invert\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        let source = stack_rows(&session, 0)[1].node.id;
+        let child = stack_rows(&session, 0)[2].node.id;
+        assert!(session.move_branch(0, source, 2, 1).is_err());
+        let selected = session.move_branch(0, source, 3, 1).unwrap();
+        let tree = stack_rows(&session, 0);
+        assert_eq!(tree[selected].node.id, source);
+        assert_eq!(tree[selected].node.children[0].id, child);
+        assert_eq!(tree[selected].parent.unwrap().behavior, "Modify.Value.Invert");
     }
 
     #[test]

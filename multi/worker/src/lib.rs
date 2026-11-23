@@ -18,6 +18,7 @@ const METERS: usize = 9;
 struct Session {
     engine: Engine,
     revision: u64,
+    marked_branch: Option<(usize, u64, u64)>,
 }
 
 impl Session {
@@ -41,7 +42,7 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: Engine::new(project)?, revision: 0 })
+        Ok(Self { engine: Engine::new(project)?, revision: 0, marked_branch: None })
     }
 
     fn document(&self) -> &Project {

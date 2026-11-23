@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from math import cos, sin, tau
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
@@ -105,6 +106,25 @@ def grid_art():
     draw.line((64, 33, 64, 67), fill="#e1eae3", width=4)
     seam.resize((64, 50), Image.Resampling.LANCZOS).save(folder / "schema-insert-seam.png")
 
+    frame_width, frame_height = 128, 21
+    activity = Image.new("RGBA", (frame_width, frame_height * 38))
+    draw = ImageDraw.Draw(activity)
+    for step in range(17):
+        y = (step + 1) * frame_height
+        draw.rounded_rectangle((0, y + 6, 103, y + 14), radius=4, fill="#16231e", outline="#526e5d")
+        if step:
+            draw.rounded_rectangle((1, y + 7, round(102 * step / 16), y + 13), radius=3, fill="#72dec2")
+    for bits in range(8):
+        y = (18 + bits) * frame_height
+        color = tuple(228 if bits & mask else 24 for mask in (4, 2, 1))
+        draw.rounded_rectangle((0, y + 2, 26, y + 18), radius=3, fill=color, outline="#a0b2a6")
+    for step in range(12):
+        y = (26 + step) * frame_height + 10
+        angle = tau * step / 12
+        draw.ellipse((2, y - 9, 20, y + 9), outline="#a0b2a6")
+        draw.line((11, y, 11 + round(7 * sin(angle)), y - round(7 * cos(angle))), fill="#72dec2", width=2)
+    activity.save(folder / "schema-activity.png")
+
     for width in (306, 624):
         height = 142
         strip = Image.new("RGBA", (width, height * 18))
@@ -137,14 +157,14 @@ def stack_tab(tab):
     controls = tab["componentDefinition"]["componentsData"]
     master_bounds = controls[0]["bounds"]
     controls.clear()
-    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 569"]
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 586"]
     grid_art()
 
-    def artwork(name, bounds, filename, handle=None):
+    def artwork(name, bounds, filename, handle=None, frames=18):
         definition = {"version": 2, "imageType": "FilmStrip" if handle else "Regular",
                       "colour": "0", "image": filename}
         if handle:
-            definition.update({"numFrames": 18, "handleName": handle})
+            definition.update({"numFrames": frames, "handleName": handle})
         return {"version": 2, "componentData": {"version": 1, "name": name, "type": "Image",
                                                "data": definition},
                 "handle remapping": {"version": 1, "map": []},
@@ -152,7 +172,7 @@ def stack_tab(tab):
                            "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds}}
 
     def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
-            image=None, size=29.0):
+            image=None, size=29.0, activity=None):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
@@ -177,15 +197,17 @@ def stack_tab(tab):
         if art:
             children.insert(0, artwork("shell", f"0 0 {bounds[2]} {bounds[3]}",
                                        f"schema-card-{bounds[2]}.png", "Art"))
+        if activity is not None:
+            children.append(artwork("Live output", "22 105 128 21", "schema-activity.png", "Activity", 38))
         if slider:
-            label["bounds"]["bounds"] = "17 0 72 50"
+            label["bounds"]["bounds"] = "17 0 122 50"
             drag = deepcopy(label)
             drag["componentData"] = {"version": 1, "name": "edit", "type": "Slider", "data": {
                 "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
                 "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
                 "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
             }}
-            drag["bounds"]["bounds"] = "91 13 136 23"
+            drag["bounds"]["bounds"] = "143 13 83 23"
             children.append(drag)
         definitions.append({"key": key, "value": {
             "version": 2, "actions": actions,
@@ -196,6 +218,8 @@ def stack_tab(tab):
         mapping = [{"key": "Data", "value": f"Parameter {parameter}"}]
         if art:
             mapping.append({"key": "Art", "value": f"Parameter {art}"})
+        if activity is not None:
+            mapping.append({"key": "Activity", "value": f"Parameter {activity}"})
         geometry = {**master_bounds, "acceptsHWFocus": "No", "bounds": " ".join(map(str, bounds))}
         if visible:
             geometry["additionalInvalidatingHandles"] = [
@@ -209,7 +233,8 @@ def stack_tab(tab):
         })
 
     controls.append(artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
-    add("Stack heading", (71, 18, 630, 50), 7, "Block stack")
+    add("Stack heading", (71, 18, 420, 50), 7, "Block stack")
+    add("Live feedback", (540, 18, 154, 50), 74, action="Toggle Switch")
     seams = []
     for cell in range(6):
         row, column = divmod(cell, 2)
@@ -217,28 +242,46 @@ def stack_tab(tab):
             width = 306 if state % 2 else 624
             x, y = 71 + column * 318, 77 + row * 130
             add(f"Cell {cell} {state}", (x, y, width, 142), 40 + cell,
-                action="Toggle Switch", art=52 + cell, visible=((46 + cell, state, 5),), size=36.0)
+                action="Toggle Switch", art=52 + cell, visible=((46 + cell, state, 5),), size=36.0, activity=75 + cell)
             if state >= 3:
                 seams.append((cell, state, x + width // 2 - 32, y + 116))
     for cell, state, x, y in seams:
         add(f"Insert at {cell} {state}", (x, y, 64, 50), 65, action="Toggle Switch",
-            visible=((46 + cell, state, 5), (63, 0, 3)), image="schema-insert-seam.png")
+            visible=((46 + cell, state, 5), (63, 0, 4)), image="schema-insert-seam.png")
     add("Earlier", (71, 535, 301, 57), 38, "Up the stack", "Toggle Switch")
     add("Later", (398, 535, 297, 57), 39, "Down the stack", "Toggle Switch")
-    pane = ((63, 0, 3),)
+    pane = ((63, 0, 4),)
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
     add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
-    for offset, title in enumerate(("Minimum", "Maximum")):
-        index, y = 58 + offset, 158 + offset * 90
-        visible = (*pane, (61, 1, 2))
-        add(title, (796, y, 197, 50), index, f"Q{2 + offset}   {title}", visible=visible)
-        add(f"{title} value", (1004, y, 236, 50), index, action="Q-Link", visible=visible, slider=True)
-    add("Bypass", (796, 338, 197, 50), 60, "Q4   Bypass", visible=pane)
-    add("Bypass value", (1004, 338, 236, 50), 60, action="Toggle Switch", visible=pane)
-    add("Add input", (796, 423, 215, 58), 64, "Add input", "Toggle Switch", visible=pane)
-    add("Insert below", (1021, 423, 219, 58), 65, "Insert below", "Toggle Switch", visible=pane)
+    editable = (*pane, (83, 1, 2))
+    normal = (*pane, (90, 0, 2))
+    moving = (*pane, (90, 1, 2))
+    add("Property caption", (796, 146, 167, 50), 81, "Q2   Property", visible=pane)
+    add("Property next", (1004, 146, 236, 50), 85, "Next property", "Toggle Switch", visible=editable)
+    add("Property name", (796, 205, 206, 50), 81, visible=pane, size=25.0)
+    add("Property value", (1004, 205, 236, 50), 82, action="Q-Link", visible=editable, slider=True)
+    add("Value caption", (796, 255, 205, 42), 82, "Q3   Edit value", visible=editable, size=24.0)
+    add("Bypass", (796, 293, 197, 44), 60, "Bypass", visible=pane)
+    add("Bypass value", (1004, 293, 236, 44), 60, action="Toggle Switch", visible=pane)
+    add("Slot label", (796, 342, 132, 50), 84, "Q4   Slot", visible=pane)
+    add("Slot next", (1100, 342, 140, 50), 86, "Next slot", "Toggle Switch", visible=pane)
+    add("Slot value", (910, 342, 183, 50), 84, visible=pane, size=21.0)
+    add("Add input", (796, 408, 215, 54), 64, "Add input", "Toggle Switch", visible=pane)
+    add("Insert below", (1021, 408, 219, 54), 65, "Insert below", "Toggle Switch", visible=pane)
+    add("Mark branch", (796, 474, 215, 54), 87, "Move branch", "Toggle Switch", visible=normal)
+    add("Delete block", (1021, 474, 219, 54), 91, "Delete block", "Toggle Switch", visible=normal)
+    add("Paste branch", (796, 474, 215, 54), 88, "Paste as input", "Toggle Switch", visible=moving)
+    add("Cancel move", (1021, 474, 219, 54), 89, "Cancel move", "Toggle Switch", visible=moving)
+    add("Move hint", (796, 537, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
+    add("Edit rejected", (796, 537, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
+    confirm = ((63, 3, 4),)
+    add("Confirm heading", (796, 18, 444, 65), 91, "Delete block?", visible=confirm, size=42.0)
+    add("Confirm block", (796, 104, 444, 61), 62, visible=confirm, size=36.0)
+    add("Confirm hint", (796, 172, 444, 50), 91, "Its inputs stay in the stack", visible=confirm)
+    add("Confirm delete", (796, 270, 215, 58), 92, "Delete", "Toggle Switch", visible=confirm)
+    add("Cancel delete", (1021, 270, 219, 58), 93, "Cancel", "Toggle Switch", visible=confirm)
     for mode, title in ((1, "Add input"), (2, "Insert below")):
-        available = ((63, mode, 3),)
+        available = ((63, mode, 4),)
         add(f"Picker title {mode}", (796, 18, 444, 65), 63, title, visible=available, size=42.0)
         for index in range(5):
             add(f"Catalog {mode} {index}", (796, 94 + index * 75, 444, 61), 69 + index,
@@ -317,7 +360,7 @@ if session_probe:
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
             entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
-            entry["Q-Links"].update({"Q-Link 13": 7, "Q-Link 14": 58, "Q-Link 15": 59, "Q-Link 16": 60})
+            entry["Q-Links"].update({"Q-Link 13": 7, "Q-Link 14": 81, "Q-Link 15": 82, "Q-Link 16": 84})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

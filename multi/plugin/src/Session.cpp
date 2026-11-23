@@ -37,6 +37,10 @@ extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_
 extern "C" int32_t schema_session_stack_row(const GraphHandle*, size_t, size_t, size_t);
 extern "C" int32_t schema_session_grid_cell(const GraphHandle*, size_t, size_t, size_t);
 extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_t, float*);
+extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, uint8_t*);
+extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
+extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float);
+extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t, uint32_t);
 extern "C" size_t schema_session_grid_catalog(size_t);
 extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
@@ -124,9 +128,22 @@ public:
         addPanelParam(mpc::choiceParam("grid_bypass", "Bypass", {"Off", "On"}, 0));
         addPanelParam(mpc::intParam("grid_clamp", "Clamp properties", 0, 1, 0));
         addPanelParam(mpc::intParam("grid_title", "Selected block", 0, 1, 0));
-        addPanelParam(mpc::choiceParam("grid_picker", "Block picker", {"Closed", "Add input", "Insert below"}, 0));
+        addPanelParam(mpc::choiceParam("grid_picker", "Block picker", {"Closed", "Add input", "Insert below", "Delete block"}, 0));
         for (const auto* id : {"grid_add", "grid_insert", "grid_cancel", "grid_type_previous", "grid_type_next",
                                "grid_type_0", "grid_type_1", "grid_type_2", "grid_type_3", "grid_type_4"})
+            addPanelParam(mpc::intParam(id, id, 0, 1, 0));
+        addPanelParam(mpc::choiceParam("grid_activity", "Live feedback", {"Live off", "Live on"}, 1));
+        for (int cell = 0; cell < 6; ++cell) {
+            const auto id = "grid_activity_" + std::to_string(cell);
+            addPanelParam(mpc::intParam(id.c_str(), id.c_str(), 0, 37, 0));
+        }
+        addPanelParam(mpc::intParam("grid_field", "Property", 0, 31, 0));
+        addPanelParam(mpc::floatParam("grid_value", "Value", 0, 1, 0, "", 3));
+        addPanelParam(mpc::intParam("grid_has_field", "Has property", 0, 1, 0));
+        addPanelParam(mpc::intParam("grid_input", "Input slot", 0, 63, 0));
+        for (const auto* id : {"grid_field_next", "grid_input_next", "grid_move", "grid_paste",
+                               "grid_move_cancel", "grid_moving", "grid_delete", "grid_delete_yes",
+                               "grid_delete_cancel", "grid_error"})
             addPanelParam(mpc::intParam(id, id, 0, 1, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
@@ -174,6 +191,11 @@ public:
             set(index, 0);
         editRequest_.store(-1, std::memory_order_release);
         gridEdits_.store(0, std::memory_order_release);
+        for (int index = GridActivityFirst; index < GridField; ++index)
+            set(index, 0);
+        for (int index = GridNextField; index <= GridError; ++index)
+            set(index, 0);
+        gridValueEdit_.store(0, std::memory_order_release);
 #ifdef SCHEMA_SESSION_ARM
         if (count > 1 && data[0] == 2 && !schema_session_read_state(graph_, data + 1, count - 1))
             mpc::log("Schema Session project graph rejected");
@@ -181,16 +203,27 @@ public:
         (void)data;
         (void)count;
 #endif
+        refreshStack_.store(true, std::memory_order_release);
     }
 
     void parameterChanged(int index, float value) override
     {
+        if (!syncingGridProperties_.load(std::memory_order_relaxed)) {
+            if (index == GridField || index == GridInput)
+                refreshField_.store(true, std::memory_order_release);
+            if (index == GridValue && getInt(GridHasField)) {
+                const unsigned context = (getInt(Fixture) << 11) | (getInt(Block) << 5) | getInt(GridField);
+                const unsigned position = static_cast<unsigned>(std::lround(value * 4095));
+                gridValueEdit_.store((1u << 24) | (context << 12) | position, std::memory_order_release);
+            }
+        }
         if (index >= GridMinimum && index <= GridBypass && !syncingGridProperties_.load(std::memory_order_relaxed))
             gridEdits_.fetch_or(1 << (index - GridMinimum), std::memory_order_release);
         if (value >= 0.5f &&
             (index == Commit || index == Insert || index == Reorder ||
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
-             (index >= StackFirst && index < GridShape) || (index >= GridAdd && index <= GridTypeLast))) {
+             (index >= StackFirst && index < GridShape) || (index >= GridAdd && index <= GridTypeLast) ||
+             (index >= GridNextField && index <= GridDeleteCancel && index != GridMoving))) {
             editRequest_.store(index * 8 + static_cast<int>(std::lround(value)), std::memory_order_release);
         }
         if (index == Category)
@@ -228,6 +261,16 @@ public:
             std::snprintf(value, sizeof(value), "%.3f", stagedValue());
             out = value;
             return true;
+        }
+        if (index == GridField || index == GridValue || index == GridInput) {
+            uint8_t label[48]{};
+            const unsigned kind = index == GridField ? 19 : index == GridValue ? 20 : 21;
+            const int field = getInt(index == GridInput ? GridInput : GridField);
+            if (schema_session_editor_label(graph_, kind, getInt(Fixture), getInt(Block),
+                                            field, 0, label, sizeof(label))) {
+                out = reinterpret_cast<const char*>(label);
+                return true;
+            }
         }
         if (index == Fixture || (index >= Block && index <= Type) ||
             index == Previous || index == Next || index == CurrentDmx ||
@@ -301,7 +344,10 @@ private:
            GridFirst, GridShape = GridFirst + 6, GridStyle = GridShape + 6,
            GridMinimum = GridStyle + 6, GridMaximum, GridBypass, GridClamp, GridTitle, GridPicker,
            GridAdd, GridInsert, GridCancel, GridTypePrevious, GridTypeNext, GridTypeFirst,
-           GridTypeLast = GridTypeFirst + 4 };
+           GridTypeLast = GridTypeFirst + 4, GridActivity, GridActivityFirst,
+           GridField = GridActivityFirst + 6, GridValue, GridHasField, GridInput,
+           GridNextField, GridNextInput, GridMove, GridPaste, GridMoveCancel, GridMoving,
+           GridDelete, GridDeleteYes, GridDeleteCancel, GridError };
     static_assert(std::atomic<uint32_t>::is_always_lock_free);
     static_assert(std::atomic<bool>::is_always_lock_free);
     static_assert(std::atomic<int>::is_always_lock_free);
@@ -312,7 +358,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 109;
+        info.version = 111;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -358,11 +404,93 @@ private:
             }
         }
         syncingGridProperties_.store(false, std::memory_order_relaxed);
+        refreshGridField();
 #endif
         requestDisplayUpdate();
     }
 
 #ifdef SCHEMA_SESSION_ARM
+    void publishPanel(int parameter, float value)
+    {
+        if (std::abs(get(parameter) - value) <= 0.00001f)
+            return;
+        set(parameter, value);
+        notifyHostParameterChanged(parameter);
+    }
+
+    void refreshGridField(int stepField = 0, int stepInput = 0)
+    {
+        float model[3]{};
+        const int fixture = getInt(Fixture), block = getInt(Block);
+        const bool changedSelection = fixture != fieldFixture_ || block != fieldBlock_;
+        if (changedSelection) {
+            fieldFixture_ = fixture;
+            fieldBlock_ = block;
+            publishPanel(GridError, 0);
+        }
+        const int prior = changedSelection ? 0 : getInt(GridField);
+        schema_session_grid_field(graph_, fixture, block, prior, model);
+        const int count = std::min(static_cast<int>(model[0]), 32);
+        const int inputs = std::min(static_cast<int>(model[2]), 63);
+        const int selected = !count ? 0 : stepField ? (prior + 1) % count : std::min(prior, count - 1);
+        const int input = changedSelection ? inputs : stepInput ? (getInt(GridInput) + 1) % (inputs + 1) :
+                          std::min(getInt(GridInput), inputs);
+        if (selected != prior)
+            schema_session_grid_field(graph_, fixture, block, selected, model);
+        syncingGridProperties_.store(true, std::memory_order_relaxed);
+        publishPanel(GridField, static_cast<float>(selected));
+        publishPanel(GridValue, model[1]);
+        publishPanel(GridHasField, count > 0 ? 1.0f : 0.0f);
+        publishPanel(GridInput, static_cast<float>(input));
+        syncingGridProperties_.store(false, std::memory_order_relaxed);
+        for (int parameter : {GridField, GridValue, GridInput})
+            notifyHostParameterChanged(parameter);
+    }
+
+    void refreshActivity(bool visible)
+    {
+        uint8_t frames[6]{};
+        if (visible)
+            schema_session_grid_feedback(graph_, getInt(Fixture), getInt(Block), frames);
+        for (int cell = 0; cell < 6; ++cell)
+            publishPanel(GridActivityFirst + cell, frames[cell]);
+    }
+
+    void runGridAction(int control)
+    {
+        const int fixture = getInt(Fixture), block = getInt(Block);
+        int result = 0;
+        if (control == GridNextField || control == GridNextInput) {
+            refreshGridField(control == GridNextField, control == GridNextInput);
+        } else if (control == GridDelete) {
+            pickerBlock_ = block;
+            pickerFixture_ = fixture;
+            updatePicker(3);
+        } else if (control == GridDeleteCancel) {
+            updatePicker(0);
+        } else if (control == GridDeleteYes) {
+            if (getInt(GridPicker) == 3 && block == pickerBlock_ && fixture == pickerFixture_)
+                result = schema_session_edit(graph_, fixture, block, 0, 0, 3, 0, 0);
+            updatePicker(0);
+            if (result >= 0)
+                publishPanel(Block, static_cast<float>(result));
+        } else {
+            const int action = control == GridMove ? 1 : control == GridPaste ? 2 : 0;
+            result = schema_session_grid_branch(graph_, fixture, block, action);
+            if (result >= 0) {
+                publishPanel(GridMoving, action == 1 ? 1.0f : 0.0f);
+                if (action == 2)
+                    publishPanel(Block, static_cast<float>(result));
+            }
+        }
+        publishPanel(control, 0);
+        publishPanel(GridError, result < 0 ? 1.0f : 0.0f);
+        if (control == GridPaste || control == GridDeleteYes)
+            refreshBlockLabels();
+        else
+            requestDisplayUpdate();
+    }
+
     size_t blockCandidate() const
     {
         return schema_session_candidate(static_cast<uint32_t>(getInt(Category)), getNormalised(Type));
@@ -395,6 +523,7 @@ private:
             pickerBlock_ = getInt(Block);
             pickerFixture_ = getInt(Fixture);
             gridCatalogPage_.store(0, std::memory_order_relaxed);
+            pickerInput_ = getInt(GridInput);
             mode = control == GridAdd ? 1 : 2;
         } else if (control == GridCancel) {
             mode = 0;
@@ -407,7 +536,8 @@ private:
                     gridCatalogPage_.store(page + 1, std::memory_order_relaxed);
             } else {
                 const auto candidate = schema_session_grid_catalog(page * 5 + control - GridTypeFirst);
-                const auto selection = schema_session_edit(graph_, pickerFixture_, pickerBlock_, 0, candidate, mode, 0, 0);
+                const auto selection = schema_session_edit(graph_, pickerFixture_, pickerBlock_, pickerInput_,
+                                                           candidate, mode == 1 ? 11 : 2, 0, 0);
                 if (selection >= 0) {
                     set(Block, static_cast<float>(selection));
                     notifyHostParameterChanged(Block);
@@ -427,6 +557,10 @@ private:
     {
         const int control = request / 8;
         const int choice = request % 8;
+        if (control >= GridNextField && control <= GridDeleteCancel) {
+            runGridAction(control);
+            return;
+        }
         if (control >= GridAdd && control <= GridTypeLast) {
             runPicker(control);
             return;
@@ -568,6 +702,8 @@ private:
         auto refreshIpAt = Clock::time_point{};
         static std::atomic<uint32_t> instance{0};
         const uint64_t sender = (uint64_t(getpid()) << 32) | (++instance);
+        int64_t nextActivity = 0;
+        bool priorActivity = false;
         while (!stopped_.load(std::memory_order_relaxed)) {
             const auto now = Clock::now();
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
@@ -638,6 +774,14 @@ private:
                 requestedWeb = web;
             }
             const int edit = editRequest_.exchange(-1, std::memory_order_acq_rel);
+            const auto valueEdit = gridValueEdit_.exchange(0, std::memory_order_acq_rel);
+            if (role == 0 && valueEdit) {
+                const unsigned context = (getInt(Fixture) << 11) | (getInt(Block) << 5) | getInt(GridField);
+                if (((valueEdit >> 12) & 4095) == context)
+                    schema_session_grid_set_field(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
+                                                  static_cast<float>(valueEdit & 4095) / 4095);
+                refreshField_.store(true, std::memory_order_release);
+            }
             const unsigned propertyEdits = gridEdits_.exchange(0, std::memory_order_acq_rel);
             if (role == 0 && propertyEdits) {
                 for (int i = 0; i < 3; ++i)
@@ -650,6 +794,8 @@ private:
                 runEdit(edit);
             if (refreshStack_.exchange(false, std::memory_order_acq_rel))
                 refreshBlockLabels();
+            if (refreshField_.exchange(false, std::memory_order_acq_rel))
+                refreshGridField();
             const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
                               lock >= 0 && udp >= 0 && (useUsb || targetReady);
             if (emit && !locked)
@@ -658,34 +804,37 @@ private:
                 flock(lock, LOCK_UN);
                 locked = false;
             }
+            const int source = getInt(Source);
+            const bool activity = role == 0 && getBool(GridActivity);
+            uint8_t values[512]{};
+            const bool renderGraph = locked && source == 3 && output != 2;
+            if (renderGraph || activity) {
+                std::array<float, TapCount + 1> peak{}, rms{};
+                peak[0] = measured.peak;
+                rms[0] = measured.rms;
+                for (unsigned slot = 1; slot <= TapCount; ++slot) {
+                    const auto tap = sources.read(slot, ms);
+                    peak[slot] = tap.peak;
+                    rms[slot] = tap.rms;
+                }
+                schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), dt,
+                                     renderGraph ? values : nullptr);
+            } else if (requestedWeb || (locked && source == 3)) {
+                schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
+            }
             if (locked) {
-                const int source = getInt(Source);
-                uint8_t values[512]{};
-                size_t count = 2;
-                if (source == 3) {
-                    std::array<float, TapCount + 1> peak{}, rms{};
-                    peak[0] = measured.peak;
-                    rms[0] = measured.rms;
-                    for (unsigned slot = 1; slot <= TapCount; ++slot) {
-                        const auto tap = sources.read(slot, ms);
-                        peak[slot] = tap.peak;
-                        rms[slot] = tap.rms;
-                    }
-                    if (output != 2)
-                        schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), dt, values);
-                    else
-                        schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
-                    count = 512;
-                } else {
+                if (source != 3) {
                     const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
                     values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
-                    if (requestedWeb)
-                        schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
                 }
-                if (sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence, values, count))
+                if (sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence,
+                              values, source == 3 ? 512 : 2))
                     sequence = sequence == 255 ? 1 : sequence + 1;
-            } else if (requestedWeb) {
-                schema_session_pulse(graph_, nullptr, nullptr, 0, 0, nullptr);
+            }
+            if ((activity && ms >= nextActivity) || activity != priorActivity) {
+                refreshActivity(activity);
+                nextActivity = ms + 100;
+                priorActivity = activity;
             }
             std::this_thread::sleep_until(now + 33ms);
         }
@@ -700,7 +849,8 @@ private:
     GraphHandle* graph_ = nullptr;
     std::atomic<uint32_t> studioIp_{0};
     std::atomic<size_t> gridCatalogPage_{0};
-    int pickerBlock_ = 0, pickerFixture_ = 0;
+    int pickerBlock_ = 0, pickerFixture_ = 0, pickerInput_ = 0;
+    int fieldBlock_ = -1, fieldFixture_ = -1;
 #endif
 
     uint32_t pin_ = 0;
@@ -710,7 +860,8 @@ private:
     std::atomic<int> editRequest_{-1};
     std::atomic<int> editStatus_{0};
     std::atomic<bool> refreshStack_{true}, syncingGridProperties_{false};
-    std::atomic<unsigned> gridEdits_{0};
+    std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
+    std::atomic<bool> refreshField_{true};
     std::thread worker_;
 };
 

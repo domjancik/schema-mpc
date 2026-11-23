@@ -29,6 +29,20 @@ The MPC opened `mpcgridcheck.xpj`, built by replacing the graph in an offline pr
 
 The fixed viewport crops wider branches and the direct inspector supports Clamp and Bypass. Other properties are available on **Props**. The physical knobs and on-card live output readouts remain separate acceptance checks.
 
+## Live feedback and editing
+
+Schéma Session 0.1.11 shows evaluated output on visible Stack cards. Scalar meters use a dimmer-scale response that expands quiet signals, with a minimum tick for positive values. Color-only cards show an approximate swatch. Rotation-only cards show the dominant axis angle as a small dial. **Live off** hides the readouts and leaves the USB-DMX routing and playback controls available.
+
+Q1 selects the block, Q2 selects its property, Q3 edits the value, and Q4 picks the insertion position for **Add input**. The Stack's touch controls support the same selection and editing flow. Numeric, boolean and option values are editable here. Text, vectors, colors and driver-wired properties remain in Studio.
+
+**Delete block** asks for confirmation and retains the selected block's inputs. **Move branch** marks the source. Select a new parent and tap **Paste as input** to append that subtree, or cancel. The worker rejects cycles and preserves the IDs of the moved block and its descendants.
+
+On the Key 37, Timed's Speed changed from 0.50 to 0.84 with a touch drag and returned to 0.50. The delete prompt and the branch move mode were exercised and cancelled on the performance copy. Automated worker tests cover the graph mutation and reject invalid branch destinations. Physical Q-Link turns still need an on-unit check.
+
+The final build visibly showed the quiet Peak Power and Clamp signal and Timed's rotation dial. During playback the MPC sent 302 channel 1 frames in ten seconds, 19 with nonzero output.
+
+[Live audio Stack](evidence/21-native-live-stack.png) · [Timed rotation](evidence/20-native-rotation.png) · [Delete confirmation](evidence/17-native-delete-confirm.png) · [Branch move mode](evidence/18-native-move-branch.png) · [Live feedback off](evidence/19-native-feedback-off.png)
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).
