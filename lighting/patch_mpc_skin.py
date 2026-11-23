@@ -71,10 +71,6 @@ if session_probe:
         "Current address": (25, 244),
         "New address": (30, 244),
     })
-    tui["pageData"]["replacementStrings"].extend(
-        {"key": f"Parameter {index}", "value": ["Empty", "Single", "Wide", "Selected", "Wide selected"]}
-        for index in range(46, 52)
-    )
     tui["pageData"]["replacementStrings"].append(
         {"key": "Parameter 63", "value": ["Closed", "Add input", "Insert below", "Delete block", "Exchange block"]},
     )
@@ -102,6 +98,16 @@ def property_cuts(count):
 CARD_WIDTH = 214
 CARD_PITCH = 224
 CARD_HEIGHT = 142
+CARD_TOP_HEIGHT = 28
+CARD_BOTTOM_Y = 116
+CARD_STUD_MASKS = [mask for mask in range(1 << (2 * GRID_COLUMNS - 1)) if not mask & (mask >> 1)]
+CARD_SOCKET_STATES = 2 * GRID_COLUMNS
+
+
+def connector_x(position):
+    return (CARD_WIDTH + position * CARD_PITCH) // 2
+
+
 CATEGORIES = (
     ("Create", "#253f38", "#77a394"),
     ("Modify", "#383244", "#a58abb"),
@@ -217,33 +223,41 @@ def grid_art():
 
     for span in range(1, GRID_COLUMNS + 1):
         width = CARD_WIDTH + (span - 1) * CARD_PITCH
-        height = CARD_HEIGHT
-        tile_height = 124
-        strip = Image.new("RGBA", (width, tile_height * 32))
-        for index, (label, fill, edge) in enumerate(CATEGORIES):
-            for studs in range(4):
-                shape = Image.new("L", (width * 2, height * 2))
+        positions = [2 * connector_x(pos) for pos in range(2 * span - 1)]
+        sections = (
+            ("top-", 0, CARD_TOP_HEIGHT, [(studs, 0) for studs in CARD_STUD_MASKS]),
+            ("", CARD_TOP_HEIGHT, CARD_BOTTOM_Y, [(0, 0)]),
+            ("bottom-", CARD_BOTTOM_Y, CARD_HEIGHT, [(0, socket) for socket in range(CARD_SOCKET_STATES)]),
+        )
+        for part, top, bottom, variants in sections:
+            tile_height = bottom - top
+            strip = Image.new("RGBA", (width, tile_height * len(variants) * len(CATEGORIES) * 2))
+            for variant, (studs, socket) in enumerate(variants):
+                shape = Image.new("L", (width * 2, CARD_HEIGHT * 2))
                 mask = ImageDraw.Draw(shape)
-                mask.rounded_rectangle((4, 24, width * 2 - 5, height * 2 - 4), radius=24, fill=255)
-                centers = {
-                    0: [],
-                    1: [width],
-                    2: [CARD_WIDTH, 2 * width - CARD_WIDTH],
-                    3: [CARD_WIDTH, width, 2 * width - CARD_WIDTH],
-                }[studs]
-                for center in centers:
-                    mask.rounded_rectangle((center - 24, 4, center + 24, 44), radius=10, fill=255)
-                mask.rounded_rectangle((width - 24, (height - 12) * 2, width + 24, height * 2 + 10),
-                                       radius=10, fill=0)
+                mask.rounded_rectangle((4, 24, width * 2 - 5, CARD_HEIGHT * 2 - 4), radius=24, fill=255)
+                for position, center in enumerate(positions):
+                    if studs & (1 << position):
+                        mask.rounded_rectangle((center - 24, 4, center + 24, 44), radius=10, fill=255)
+                if 0 < socket <= len(positions):
+                    center = positions[socket - 1]
+                    mask.rounded_rectangle((center - 24, (CARD_HEIGHT - 12) * 2,
+                                            center + 24, CARD_HEIGHT * 2 + 10), radius=10, fill=0)
+                crop = (0, top * 2, width * 2, bottom * 2)
+                edge_mask = shape.crop(crop)
                 for selected in (0, 1):
-                    frame = Image.new("RGBA", shape.size)
-                    frame.paste("#72dec2" if selected else edge, (0, 0), shape)
-                    frame.paste(fill, (0, 0), shape.filter(ImageFilter.MinFilter(11 if selected else 5)))
-                    ImageDraw.Draw(frame).text((32, 56), label.upper(), font=ImageFont.truetype(str(fonts), 30),
-                                               fill=edge, anchor="lt")
-                    frame = frame.resize((width, tile_height), Image.Resampling.LANCZOS)
-                    strip.paste(frame, (0, ((index * 4 + studs) * 2 + selected) * tile_height))
-        strip.save(folder / f"schema-card-{width}.png")
+                    fill_mask = shape.filter(ImageFilter.MinFilter(11 if selected else 5)).crop(crop)
+                    for category, (label, fill, edge) in enumerate(CATEGORIES):
+                        frame = Image.new("RGBA", edge_mask.size)
+                        frame.paste("#72dec2" if selected else edge, (0, 0), edge_mask)
+                        frame.paste(fill, (0, 0), fill_mask)
+                        if not part:
+                            ImageDraw.Draw(frame).text((32, 6), label.upper(),
+                                                       font=ImageFont.truetype(str(fonts), 30), fill=edge, anchor="lt")
+                        frame = frame.resize((width, tile_height), Image.Resampling.LANCZOS)
+                        index = (category * 2 + selected) * len(variants) + variant
+                        strip.paste(frame, (0, index * tile_height))
+            strip.save(folder / f"schema-card-{part}{width}.png")
 
 
 def stack_tab(tab):
@@ -303,8 +317,15 @@ def stack_tab(tab):
                                 "handleName": "Data", "additionalData": overlay_name})
         children = [] if image or strip else [label]
         if art:
-            children.insert(0, artwork("shell", f"0 0 {bounds[2]} {bounds[3]}",
-                                       f"schema-card-{bounds[2]}.png", "Art", 32))
+            width = bounds[2]
+            children[:0] = [
+                artwork("studs", f"0 0 {width} {CARD_TOP_HEIGHT}",
+                        f"schema-card-top-{width}.png", "Studs", len(CARD_STUD_MASKS) * 8),
+                artwork("shell", f"0 {CARD_TOP_HEIGHT} {width} {CARD_BOTTOM_Y - CARD_TOP_HEIGHT}",
+                        f"schema-card-{width}.png", "Body", 8),
+                artwork("socket", f"0 {CARD_BOTTOM_Y} {width} {CARD_HEIGHT - CARD_BOTTOM_Y}",
+                        f"schema-card-bottom-{width}.png", "Socket", CARD_SOCKET_STATES * 8),
+            ]
         if activity is not None:
             children.append(artwork("Live output", "16 105 128 21", "schema-activity.png", "Activity", 38))
         if card_values is not None:
@@ -361,7 +382,8 @@ def stack_tab(tab):
         }})
         mapping = [{"key": "Data", "value": f"Parameter {parameter}"}]
         if art:
-            mapping.append({"key": "Art", "value": f"Parameter {art}"})
+            mapping.extend({"key": region, "value": f"Parameter {handle}"}
+                           for region, handle in zip(("Body", "Studs", "Socket"), art))
         if activity is not None:
             mapping.append({"key": "Activity", "value": f"Parameter {activity}"})
         if card_values is not None:
@@ -430,19 +452,21 @@ def stack_tab(tab):
     for cell in range(9):
         row, column = divmod(cell, GRID_COLUMNS)
         hit = grid_parameter(40, 95, cell)
-        style = grid_parameter(52, 101, cell)
+        art = (grid_parameter(46, 98, cell), grid_parameter(52, 101, cell), 295 + cell)
         activity = grid_parameter(75, 104, cell)
         for span in range(1, GRID_COLUMNS - column + 1):
             width = CARD_WIDTH + (span - 1) * CARD_PITCH
             x, y = 58 + column * CARD_PITCH, 77 + row * 130
             add(f"Cell {cell} {span}", (x, y, width, CARD_HEIGHT), hit, action="Toggle Switch",
-                art=style, visible=((135 + slot, 1, 2),), size=32.0, activity=activity,
+                art=art, visible=((135 + slot, 1, 2),), size=32.0, activity=activity,
                 card_values=range(231 + cell * 3, 234 + cell * 3))
-            seams.append((slot, x + width // 2 - 32, y + 116))
+            for position in range(2 * span - 1):
+                seams.append((slot, position, x + connector_x(position) - 32, y + 116))
             slot += 1
-    for slot, x, y in seams:
-        add(f"Insert at {slot}", (x, y, 64, 50), 65, action="Toggle Switch",
-            visible=((153 + slot, 1, 2), (171, 1, 2)), image="schema-insert-seam.png")
+    for slot, position, x, y in seams:
+        add(f"Insert at {slot} {position}", (x, y, 64, 50), 65, action="Toggle Switch",
+            visible=((153 + slot, position + 1, CARD_SOCKET_STATES), (171, 1, 2)),
+            image="schema-insert-seam.png")
     for edge, (name, x, y) in enumerate((("More left", 10, 260), ("More right", 730, 260),
                                          ("More inputs", 363, 18), ("More outputs", 363, 542))):
         add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",

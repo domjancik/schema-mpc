@@ -54,10 +54,20 @@ fn stack_page_row(tree_len: usize, selected: usize, row: usize) -> Option<usize>
 struct GridCard<'a> {
     node: &'a Node,
     block: usize,
+    parent: Option<usize>,
     column: usize,
     depth: usize,
     width: usize,
-    studs: usize,
+    studs: u8,
+    socket: Option<usize>,
+}
+
+impl GridCard<'_> {
+    fn connector(&self, left: usize) -> Option<usize> {
+        // Half-column coordinates keep an even-width child's true center.
+        (2 * self.column + self.width - 1).checked_sub(2 * left)
+            .filter(|offset| *offset < 2 * GRID_COLUMNS - 1)
+    }
 }
 
 struct GridLayout<'a> {
@@ -67,12 +77,13 @@ struct GridLayout<'a> {
     bottom: usize,
 }
 
-fn place_cards<'a>(node: &'a Node, column: usize, depth: usize, cards: &mut Vec<GridCard<'a>>) -> usize {
+fn place_cards<'a>(node: &'a Node, parent: Option<usize>, column: usize, depth: usize,
+                  cards: &mut Vec<GridCard<'a>>) -> usize {
     let block = cards.len();
-    cards.push(GridCard { node, block, column, depth, width: 1, studs: node.children.len() });
+    cards.push(GridCard { node, block, parent, column, depth, width: 1, studs: 0, socket: None });
     let mut width = 0;
     for child in &node.children {
-        width += place_cards(child, column + width, depth + 1, cards);
+        width += place_cards(child, Some(block), column + width, depth + 1, cards);
     }
     cards[block].width = width.max(1);
     cards[block].width
@@ -179,7 +190,7 @@ impl Session {
         let root = project.fixtures.get(fixture).and_then(|fixture| project.content.get(&fixture.id))
             .and_then(|layers| layers.first()).and_then(Option::as_ref).map(|stack| &stack.root)?;
         let mut cards = Vec::new();
-        place_cards(root, 0, 0, &mut cards);
+        place_cards(root, None, 0, 0, &mut cards);
         let selection = cards[selected.min(cards.len() - 1)];
         let left = selection.column.min(cards[0].width.saturating_sub(GRID_COLUMNS));
         let bottom = selection.depth.saturating_sub(GRID_ROWS - 1);
@@ -206,21 +217,32 @@ impl Session {
     }
 
     fn grid(&self, fixture: usize, selected: usize) -> [Option<GridCard<'_>>; GRID_CELLS] {
-        let mut viewport = [None; GRID_CELLS];
+        let mut viewport: [Option<GridCard<'_>>; GRID_CELLS] = [None; GRID_CELLS];
         let Some(GridLayout { cards, left, bottom, .. }) = self.grid_layout(fixture, selected) else {
             return viewport;
         };
-        for mut card in cards {
-            if card.block >= 64 || card.depth < bottom || card.depth >= bottom + GRID_ROWS
+        let mut slots: [Option<usize>; 64] = [None; 64];
+        for mut card in cards.into_iter().take(slots.len()) {
+            if let Some(socket) = card.connector(left) {
+                if let Some(parent) = card.parent.and_then(|parent| slots[parent])
+                    .and_then(|slot| viewport[slot].as_mut())
+                {
+                    let offset = socket - 2 * (parent.column.max(left) - left);
+                    parent.studs |= 1 << offset;
+                }
+                card.socket = Some(socket - 2 * (card.column.max(left) - left));
+            }
+            if card.depth < bottom || card.depth >= bottom + GRID_ROWS
                 || card.column + card.width <= left || card.column >= left + GRID_COLUMNS
             {
                 continue;
             }
             let column = card.column.max(left) - left;
             card.width = (card.column + card.width).min(left + GRID_COLUMNS) - (left + column);
-            card.studs = card.studs.min(card.width);
             let row = bottom + GRID_ROWS - 1 - card.depth;
-            viewport[row * GRID_COLUMNS + column] = Some(card);
+            let slot = row * GRID_COLUMNS + column;
+            slots[card.block] = Some(slot);
+            viewport[slot] = Some(card);
         }
         viewport
     }
@@ -598,8 +620,11 @@ pub unsafe extern "C" fn schema_session_grid_cell(
     handle.shared.with_session(|session| {
         let Some(card) = session.grid(fixture, selected).get(cell).copied().flatten() else { return -1 };
         let category = catalog_family(&card.node.behavior);
-        let style = (category * 4 + card.studs) * 2 + usize::from(card.block == selected);
-        (card.block | (card.width << 6) | (style << 8)) as i32
+        let body = category * 2 + usize::from(card.block == selected);
+        // Non-overlapping child spans never put two studs on adjacent half-columns.
+        let studs = (0..card.studs).filter(|mask| mask & (mask >> 1) == 0).count();
+        let socket = card.socket.map_or(0, |offset| offset + 1);
+        (card.block | (card.width << 6) | (body << 8) | (studs << 11) | (socket << 15)) as i32
     })
 }
 
@@ -777,8 +802,27 @@ mod tests {
         assert_eq!(grid.map(|c| c.map(|c| (c.block, c.width, c.studs))), [
             Some((2, 1, 0)), None, None,
             Some((1, 1, 1)), Some((3, 1, 0)), None,
-            Some((0, 2, 2)), None, None,
+            Some((0, 2, 0b00101)), None, None,
         ]);
+    }
+
+    #[test]
+    fn viewport_studs_use_the_real_child_centres_when_a_branch_is_clipped() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        let fixture = &doc.fixtures[0].id;
+        doc.content.get_mut(fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Ports\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant\n      - Combine.Add:\n          in:\n            - Create.Value.Constant\n            - Create.Value.Constant\n            - Create.Value.Constant\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        let left = session.grid(0, 0);
+        assert_eq!(left[6].unwrap().studs, 0b10001);
+        assert_eq!(left[6].unwrap().socket, Some(3));
+        assert_eq!(left[4].unwrap().socket, Some(2));
+        let panned = session.grid(0, 5);
+        assert_eq!(panned[6].unwrap().studs, 0b00100);
+        assert_eq!(panned[6].unwrap().socket, Some(1));
+        assert_eq!(panned[3].unwrap().socket, Some(2));
     }
 
     #[test]

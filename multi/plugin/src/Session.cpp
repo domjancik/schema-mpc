@@ -124,7 +124,7 @@ public:
         addPanelParam(mpc::intParam("stack_next_page", "Next rows", 0, 1, 0));
         for (const auto* group : {"grid_cell", "grid_shape", "grid_style"}) {
             const int maximum = std::strcmp(group, "grid_cell") == 0 ? 1 :
-                std::strcmp(group, "grid_shape") == 0 ? 6 : 31;
+                std::strcmp(group, "grid_shape") == 0 ? 7 : 103;
             for (int cell = 0; cell < 6; ++cell) {
                 const auto id = std::string(group) + "_" + std::to_string(cell);
                 addPanelParam(mpc::intParam(id.c_str(), id.c_str(), 0, maximum, 0));
@@ -152,8 +152,8 @@ public:
                                "grid_move_cancel", "grid_moving", "grid_delete", "grid_delete_yes",
                                "grid_delete_cancel", "grid_error"})
             addPanelParam(mpc::intParam(id, id, 0, 1, 0));
-        for (const auto& group : {std::pair{"grid_cell", 1}, std::pair{"grid_shape", 6},
-                                  std::pair{"grid_style", 31}, std::pair{"grid_activity", 37}}) {
+        for (const auto& group : {std::pair{"grid_cell", 1}, std::pair{"grid_shape", 7},
+                                  std::pair{"grid_style", 103}, std::pair{"grid_activity", 37}}) {
             for (int cell = 6; cell < GridCells; ++cell) {
                 const auto id = std::string(group.first) + "_" + std::to_string(cell);
                 addPanelParam(mpc::intParam(id.c_str(), id.c_str(), 0, group.second, 0));
@@ -180,10 +180,10 @@ public:
             addPanelParam(mpc::intParam(id, id, 0, 1, 0));
         addPanelParam(mpc::intParam("grid_field_count", "Editable properties", 0, 32, 0));
         addPanelParam(mpc::intParam("grid_field_progress", "Property position", 0, 64, 0));
-        for (const auto* group : {"grid_span_", "grid_seam_"}) {
+        for (const auto& group : {std::pair{"grid_span_", 1}, std::pair{"grid_seam_", 5}}) {
             for (int slot = 0; slot < GridSpanSlots; ++slot) {
-                const auto id = std::string(group) + std::to_string(slot);
-                addPanelParam(mpc::intParam(id.c_str(), id.c_str(), 0, 1, 0));
+                const auto id = std::string(group.first) + std::to_string(slot);
+                addPanelParam(mpc::intParam(id.c_str(), id.c_str(), 0, group.second, 0));
             }
         }
         addPanelParam(mpc::intParam("grid_inspector_visible", "Stack inspector", 0, 1, 1));
@@ -213,6 +213,10 @@ public:
         for (int option = 0; option < 32; ++option)
             addPanelParam(mpc::intParam(("grid_enum_zone_" + std::to_string(option)).c_str(), "Choice title", 0, 1, 0));
         addPanelParam(mpc::intParam("grid_enum_visible", "Choice timeline", 0, 1, 0));
+        for (int cell = 0; cell < GridCells; ++cell) {
+            const auto id = "grid_socket_" + std::to_string(cell);
+            addPanelParam(mpc::intParam(id.c_str(), "Block socket", 0, 47, 0));
+        }
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -527,7 +531,8 @@ private:
            GridEntryKind, GridEntryText, GridKeyFirst, GridKeyLast = GridKeyFirst + 14,
            GridTitleFirst, GridCardValueFirst = GridTitleFirst + 32,
            GridFieldCursor = GridCardValueFirst + 27,
-           GridEnumCount, GridEnumScrub, GridEnumCursor, GridEnumTitleFirst, GridEnumVisible = GridEnumTitleFirst + 32 };
+           GridEnumCount, GridEnumScrub, GridEnumCursor, GridEnumTitleFirst, GridEnumVisible = GridEnumTitleFirst + 32,
+           GridSocketFirst };
     static constexpr int GridCells = 9, GridSpanSlots = 18, PickerRows = 5, CardValueRows = 3;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -560,7 +565,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 121;
+        info.version = 122;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -587,12 +592,16 @@ private:
         int slot = 0;
         for (int cell = 0; cell < GridCells; ++cell) {
             const int model = schema_session_grid_cell(graph_, getInt(Fixture), getInt(Block), cell);
-            const int style = model < 0 ? 0 : model >> 8;
+            const int body = model < 0 ? 0 : (model >> 8) & 7;
+            const int studs = model < 0 ? 0 : (model >> 11) & 15;
+            const int socket = model < 0 ? 0 : model >> 15;
             const int width = model < 0 ? 0 : (model >> 6) & 3;
-            publishPanel(gridParameter(GridStyle, GridStyleExtra, cell), static_cast<float>(style));
+            publishPanel(gridParameter(GridShape, GridShapeExtra, cell), static_cast<float>(body));
+            publishPanel(gridParameter(GridStyle, GridStyleExtra, cell), static_cast<float>(body * 13 + studs));
+            publishPanel(GridSocketFirst + cell, static_cast<float>(body * 6 + socket));
             for (int span = 1; span <= 3 - cell % 3; ++span, ++slot) {
                 publishPanel(GridSpanVisible + slot, span == width ? 1.0f : 0.0f);
-                publishPanel(GridSeamVisible + slot, span == width && (style & 1) ? 1.0f : 0.0f);
+                publishPanel(GridSeamVisible + slot, span == width && (body & 1) ? static_cast<float>(socket) : 0.0f);
             }
             notifyHostParameterChanged(gridParameter(GridFirst, GridCellExtra, cell));
             notifyCardValues(cell);

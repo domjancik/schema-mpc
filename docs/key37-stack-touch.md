@@ -85,6 +85,10 @@ On the Key 37, moving from Crossfade's Fader to Shape showed two intermediate Q2
 
 [Card values and LFO choices](evidence/30-key37-card-values.png) · [Crossfade Shape](evidence/31-key37-crossfade-shape.png) · [Hardware recording](evidence/32-key37-value-timeline.mp4)
 
+## Grid-aligned connectors
+
+Schéma Session 0.1.22 places each input stud directly under its child block's output notch. Odd-width branches use a column center and even-width branches use the midpoint between columns. Panning keeps these positions anchored to the full graph. A connector outside the viewport is hidden until it comes into view. The insert button follows the selected block's output notch.
+
 ## Instrument pad spike
 
 An instrument can receive MPC pad notes through the track. Effects receive no MIDI, and the MPC host discards VST MIDI output. The current SDK contract therefore covers pad input but gives us no route for lighting the physical pad LEDs from VST MIDI output. See the [SDK MIDI contract](../sdk/docs/host-contract.md#Midi).
