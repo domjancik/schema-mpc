@@ -19,7 +19,15 @@ Schéma Rework identified the current style source as `domjancik/schema-rs` at `
 
 Q1 moves block selection. The selected outline is its feedback. Start property assignments at Q2. The wireframe predates this mapping. The 0.1.7 stack probe maps the first knob in the active bank to Block, the second to Property and the third to New value.
 
-The next hardware check is a two-column by three-row viewport. It needs to show the same stack before and after inserting at a seam, including a wide parent, correct hit targets over the full parent span, and a property edit on a physical Q-Link.
+## Native grid on hardware
+
+The 0.1.9 **Stack** tab uses a two-column, three-row view into the graph. It follows the selection through deeper or wider stacks. Graph cards use the dark category colors and interlocking edges. Q1 selects a block, Q2 and Q3 adjust the selected Clamp directly, and Q4 is Bypass.
+
+The MPC opened `mpcgridcheck.xpj`, built by replacing the graph in an offline project copy and carrying its project data alongside it. Clamp opened selected with Minimum 0.10 and Maximum 0.75. In the native editor, tapping the far right of the wide **Add** card selected the parent. A touch edit changed Clamp Maximum to 0.52 and held after reselecting it. Tapping the round seam button opened **Insert below**, paging the catalog exposed **Invert**, and choosing it rebuilt the grid at the correct seam. **Add input** added a second Constant and followed it into the next column.
+
+[Native dark grid](evidence/11-native-dark-grid.png) · [Block picker](evidence/12-native-grid-picker.png) · [Invert at the seam](evidence/13-native-grid-insert.png)
+
+The fixed viewport crops wider branches and the direct inspector supports Clamp and Bypass. Other properties are available on **Props**. The physical knobs and on-card live output readouts remain separate acceptance checks.
 
 ## Instrument pad spike
 

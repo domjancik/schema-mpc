@@ -38,6 +38,17 @@ Use a basename without `.xpj`. `save-copy` creates a new file. `round-trip` save
 
 On the Key 37, the viewer-only round trip saved `mpcaudit4.xpj` in 16.6 seconds and reloaded it in 14.2 seconds. [MPC viewer screenshot after reload](../docs/evidence/09-scripted-project-reload.png)
 
+## Edit Schéma test projects offline
+
+Copy the source XPJ and its `<name>_[ProjectData]` folder to your working directory. The tool targets the Key 37 3.10.1.12 format and requires one Schéma Session Master. It replaces the Master's graph, can set its selected block, and preserves other plugin states and the asset folder. The destination must be a new project name.
+
+```powershell
+python multi/xpj_session.py source.xpj export-graph > graph.json
+python multi/xpj_session.py source.xpj replace-graph graph.json gridcheck.xpj --select-block 2
+```
+
+Copy the new project and its companion folder to the SD card, then use the scripted load or open it on the MPC. Use the native Save workflow when it is part of the test.
+
 ## Build and check
 
 The source repository includes build instructions for the ARM plugin and relay, native checks, and the hardware verification screenshots.

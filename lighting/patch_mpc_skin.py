@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import sys
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 
 folder = Path(sys.argv[1]) / "Plugin Skins"
@@ -70,6 +70,13 @@ if session_probe:
         "Current address": (25, 244),
         "New address": (30, 244),
     })
+    tui["pageData"]["replacementStrings"].extend(
+        {"key": f"Parameter {index}", "value": ["Empty", "Single", "Wide", "Selected", "Wide selected"]}
+        for index in range(46, 52)
+    )
+    tui["pageData"]["replacementStrings"].append(
+        {"key": "Parameter 63", "value": ["Closed", "Add input", "Insert below"]}
+    )
 
 
 def captioned_image(original, name, label, active):
@@ -82,17 +89,74 @@ def captioned_image(original, name, label, active):
     image.save(folder / name)
 
 
+def grid_art():
+    background = Image.new("RGB", (1280, 628), "#111716")
+    canvas = ImageDraw.Draw(background)
+    canvas.rectangle((777, 0, 1279, 627), fill="#202a25")
+    canvas.line((777, 0, 777, 627), fill="#35463d", width=2)
+    for y in range(11, 628, 20):
+        for x in range(11, 777, 20):
+            canvas.ellipse((x, y, x + 1, y + 1), fill="#35463d")
+    background.save(folder / "schema-grid.png")
+    seam = Image.new("RGBA", (128, 100))
+    draw = ImageDraw.Draw(seam)
+    draw.ellipse((20, 6, 108, 94), fill="#202a25", outline="#72dec2", width=4)
+    draw.line((47, 50, 81, 50), fill="#e1eae3", width=4)
+    draw.line((64, 33, 64, 67), fill="#e1eae3", width=4)
+    seam.resize((64, 50), Image.Resampling.LANCZOS).save(folder / "schema-insert-seam.png")
+
+    for width in (306, 624):
+        height = 142
+        strip = Image.new("RGBA", (width, height * 18))
+        for index, (label, fill, edge) in enumerate((
+            ("CREATE", "#253f38", "#77a394"),
+            ("MODIFY", "#383244", "#a58abb"),
+            ("COMBINE", "#293e4b", "#6a9da2"),
+        )):
+            for studs in range(3):
+                shape = Image.new("L", (width * 2, height * 2))
+                mask = ImageDraw.Draw(shape)
+                mask.rounded_rectangle((4, 24, width * 2 - 5, height * 2 - 4), radius=24, fill=255)
+                centers = [width] if studs == 1 else [306, 2 * width - 306] if studs == 2 else []
+                for center in centers:
+                    mask.rounded_rectangle((center - 24, 4, center + 24, 44), radius=10, fill=255)
+                mask.rounded_rectangle((width - 24, (height - 12) * 2, width + 24, height * 2 + 10),
+                                       radius=10, fill=0)
+                for selected in (0, 1):
+                    frame = Image.new("RGBA", shape.size)
+                    frame.paste("#72dec2" if selected else edge, (0, 0), shape)
+                    frame.paste(fill, (0, 0), shape.filter(ImageFilter.MinFilter(11 if selected else 5)))
+                    ImageDraw.Draw(frame).text((44, 56), label, font=ImageFont.truetype(str(fonts), 34),
+                                               fill=edge, anchor="lt")
+                    frame = frame.resize((width, height), Image.Resampling.LANCZOS)
+                    strip.paste(frame, (0, ((index * 3 + studs) * 2 + selected) * height))
+        strip.save(folder / f"schema-card-{width}.png")
+
+
 def stack_tab(tab):
     controls = tab["componentDefinition"]["componentsData"]
     master_bounds = controls[0]["bounds"]
     controls.clear()
-    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["686 150 570 270"]
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 569"]
+    grid_art()
 
-    def add(name, bounds, parameter=None, fixed=None, action=None):
+    def artwork(name, bounds, filename, handle=None):
+        definition = {"version": 2, "imageType": "FilmStrip" if handle else "Regular",
+                      "colour": "0", "image": filename}
+        if handle:
+            definition.update({"numFrames": 18, "handleName": handle})
+        return {"version": 2, "componentData": {"version": 1, "name": name, "type": "Image",
+                                               "data": definition},
+                "handle remapping": {"version": 1, "map": []},
+                "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
+                           "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds}}
+
+    def add(name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
+            image=None, size=29.0):
         colour = "fff1f3f4" if fixed is None else "ff92a8b1"
         text = {"version": 1, "textStyle": {
             "version": 1,
-            "font": {"version": 1, "name": "Titillium Web", "style": "Regular", "height": 29.0},
+            "font": {"version": 1, "name": "Titillium Web", "style": "Regular", "height": size},
             "colour": colour, "justification": "left verticallyCentred", "case": "Original",
         }, "type": "Text" if fixed is not None else "Value", "handleName": "Data"}
         if fixed is not None:
@@ -105,39 +169,84 @@ def stack_tab(tab):
                        "bounds": f"18 0 {bounds[2] - 36} {bounds[3]}"},
         }
         key = "schemaStack" + name.replace(" ", "")
-        background = "ff293940" if action else "00000000"
-        fill = {"version": 1, "colour": background, "image": ""}
+        background = "ff26332c" if action and not art and not image else "00000000"
+        fill = {"version": 1, "colour": background, "image": image or ""}
         actions = [{"version": 1, "onAction": "Mouse Down", "handler": action,
                     "handleName": "Data", "additionalData": ""}] if action else []
+        children = [] if image else [label]
+        if art:
+            children.insert(0, artwork("shell", f"0 0 {bounds[2]} {bounds[3]}",
+                                       f"schema-card-{bounds[2]}.png", "Art"))
+        if slider:
+            label["bounds"]["bounds"] = "17 0 72 50"
+            drag = deepcopy(label)
+            drag["componentData"] = {"version": 1, "name": "edit", "type": "Slider", "data": {
+                "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
+                "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
+                "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
+            }}
+            drag["bounds"]["bounds"] = "91 13 136 23"
+            children.append(drag)
         definitions.append({"key": key, "value": {
             "version": 2, "actions": actions,
             "backgroundData": {"version": 1, "focussed": fill, "unfocussed": fill},
             "ignoreMousePresses": not bool(action), "disableCoarseDataWheel": False,
-            "componentsData": [label],
+            "componentsData": children,
         }})
-        mapping = [] if parameter is None else [{"key": "Data", "value": f"Parameter {parameter}"}]
+        mapping = [{"key": "Data", "value": f"Parameter {parameter}"}]
+        if art:
+            mapping.append({"key": "Art", "value": f"Parameter {art}"})
         geometry = {**master_bounds, "acceptsHWFocus": "No", "bounds": " ".join(map(str, bounds))}
+        if visible:
+            geometry["additionalInvalidatingHandles"] = [
+                *master_bounds["additionalInvalidatingHandles"],
+                *(f"IndexedEnabling/{step}/{count}/Parameter {handle}" for handle, step, count in visible),
+            ]
         controls.append({
             "version": 2, "componentData": {"version": 1, "name": name, "type": key,
                                             "data": {"version": 1, "handleName": "Data"}},
             "handle remapping": {"version": 1, "map": mapping}, "bounds": geometry,
         })
 
-    add("Stack heading", (24, 20, 640, 52), 7, "Block stack")
-    for index in range(5):
-        add(f"Block row {index + 1}", (24, 80 + 70 * index, 642, 60), 32 + index,
-            action="Toggle Switch")
-    add("Wrap", (24, 438, 642, 62), 37, "+ Wrap Clamp", "Toggle Switch")
-    add("Previous", (24, 514, 312, 60), 38, "Previous rows", "Toggle Switch")
-    add("Next", (354, 514, 312, 60), 39, "Next rows", "Toggle Switch")
-    add("Selection heading", (696, 20, 550, 52), 7, "Selected block")
-    add("Selection", (696, 78, 550, 60), 7)
-    add("Property heading", (696, 160, 550, 48), 8, "Q2   Property")
-    add("Property value", (696, 214, 550, 60), 8, action="Q-Link")
-    add("New value heading", (696, 296, 550, 48), 22, "Q3   New value")
-    add("New value", (696, 350, 550, 60), 22, action="Q-Link")
-    add("Apply value", (696, 438, 550, 62), 24, "Set property", "Toggle Switch")
-    add("Status", (696, 514, 550, 60), 21)
+    controls.append(artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
+    add("Stack heading", (71, 18, 630, 50), 7, "Block stack")
+    seams = []
+    for cell in range(6):
+        row, column = divmod(cell, 2)
+        for state in (1, 2, 3, 4) if column == 0 else (1, 3):
+            width = 306 if state % 2 else 624
+            x, y = 71 + column * 318, 77 + row * 130
+            add(f"Cell {cell} {state}", (x, y, width, 142), 40 + cell,
+                action="Toggle Switch", art=52 + cell, visible=((46 + cell, state, 5),), size=36.0)
+            if state >= 3:
+                seams.append((cell, state, x + width // 2 - 32, y + 116))
+    for cell, state, x, y in seams:
+        add(f"Insert at {cell} {state}", (x, y, 64, 50), 65, action="Toggle Switch",
+            visible=((46 + cell, state, 5), (63, 0, 3)), image="schema-insert-seam.png")
+    add("Earlier", (71, 535, 301, 57), 38, "Up the stack", "Toggle Switch")
+    add("Later", (398, 535, 297, 57), 39, "Down the stack", "Toggle Switch")
+    pane = ((63, 0, 3),)
+    add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
+    add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
+    for offset, title in enumerate(("Minimum", "Maximum")):
+        index, y = 58 + offset, 158 + offset * 90
+        visible = (*pane, (61, 1, 2))
+        add(title, (796, y, 197, 50), index, f"Q{2 + offset}   {title}", visible=visible)
+        add(f"{title} value", (1004, y, 236, 50), index, action="Q-Link", visible=visible, slider=True)
+    add("Bypass", (796, 338, 197, 50), 60, "Q4   Bypass", visible=pane)
+    add("Bypass value", (1004, 338, 236, 50), 60, action="Toggle Switch", visible=pane)
+    add("Add input", (796, 423, 215, 58), 64, "Add input", "Toggle Switch", visible=pane)
+    add("Insert below", (1021, 423, 219, 58), 65, "Insert below", "Toggle Switch", visible=pane)
+    for mode, title in ((1, "Add input"), (2, "Insert below")):
+        available = ((63, mode, 3),)
+        add(f"Picker title {mode}", (796, 18, 444, 65), 63, title, visible=available, size=42.0)
+        for index in range(5):
+            add(f"Catalog {mode} {index}", (796, 94 + index * 75, 444, 61), 69 + index,
+                action="Toggle Switch", visible=available, size=34.0)
+        for index, label in enumerate(("Previous", "Next", "Cancel")):
+            param = (67, 68, 66)[index]
+            add(f"{label} {mode}", (796 + index * 151, 505, 142, 62), param, label, "Toggle Switch",
+                visible=available)
 
 
 for tab in tui["pageData"]["tabs"]:
@@ -208,7 +317,7 @@ if session_probe:
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
             entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
-            entry["Q-Links"].update({"Q-Link 13": 7, "Q-Link 14": 8, "Q-Link 15": 22})
+            entry["Q-Links"].update({"Q-Link 13": 7, "Q-Link 14": 58, "Q-Link 15": 59, "Q-Link 16": 60})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

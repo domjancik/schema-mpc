@@ -55,12 +55,23 @@ class ProjectFlow:
 
     def open_verified(self, project):
         ui = self.ui
-        ui.click_on("main", 60, 51)
-        ui.click_on("menu_browser", 115, 571)
+        if not ui.visible("browser"):
+            if ui.visible("startup_sounds") and not ui.visible("main_shortcut"):
+                ui.swipe(5, 345, 158)
+            if ui.visible("main_shortcut") or ui.visible("startup_sounds"):
+                ui.click_on("main_shortcut", 114, 221)
+            ui.click_on("main", 60, 51)
+            ui.click_on("menu_browser", 115, 571)
+        ui.click_on("browser", 88, 147)
         if not ui.visible("browser_projects"):
             ui.click_on("browser", 999, 55)
-        ui.click_on("browser_projects", 1221, 151)
-        ui.click_on("browser_projects", 576, 151)
+        ui.wait("browser_projects")
+        if not ui.visible("browser_project_filter"):
+            ui.click_on("browser_projects", 497, 215)
+        ui.wait("browser_project_filter")
+        if not ui.visible("browser_search_empty"):
+            ui.click_on("browser_projects", 1221, 151)
+        ui.click_on("browser_search_empty", 576, 151)
         ui.enter_text("search_keyboard", project.stem)
         ui.click_on("single_project", 535, 333)
         ui.verify_text((483, 310, 700, 45), project.filename)
@@ -80,8 +91,12 @@ LANDMARKS = {
     "save_keyboard": (1080, 698),
     "browser": (1120, 756),
     "browser_projects": (77, 34),
+    "browser_project_filter": (471, 198),
+    "browser_search_empty": (520, 133),
     "search_keyboard": (101, 34),
     "single_project": (502, 256),
+    "startup_sounds": (206, 25),
+    "main_shortcut": (68, 187),
 }
 
 
@@ -107,6 +122,8 @@ class Viewer:
             name: Image.open(Path(__file__).with_name("project_landmarks") / f"{name}.png").convert("L")
             for name in LANDMARKS
         }
+        if any(self.array(landmark).std() < 4 for landmark in self.templates.values()):
+            raise RuntimeError("An MPC screen landmark has no visible detail")
         self.origin()
 
     def origin(self):
@@ -182,6 +199,18 @@ class Viewer:
             self.api.mouse_event(self.con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
         if self.gui.GetForegroundWindow() == self.handle:
             self.api.SetCursorPos((left + 1272, top + 110))
+
+    def swipe(self, x, y, stop_x):
+        left, top = self.origin()
+        self.api.SetCursorPos((left + x, top + y))
+        self.api.mouse_event(self.con.MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        try:
+            for step in range(1, 11):
+                time.sleep(0.026)
+                left, top = self.origin()
+                self.api.SetCursorPos((left + x + (stop_x - x) * step // 10, top + y))
+        finally:
+            self.api.mouse_event(self.con.MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
 
     def enter_text(self, state, value):
         self.click_on(state, 1131, 278)
