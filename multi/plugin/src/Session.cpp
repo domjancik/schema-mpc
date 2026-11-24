@@ -2,6 +2,7 @@
 #include "../../meter_sources.h"
 #include "../../studio_address.h"
 #include "../../stack_navigation.h"
+#include "../../usb_dmx_output.h"
 #include "../../../lighting/plugin/src/live_gate.h"
 
 #include <algorithm>
@@ -20,9 +21,13 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <glob.h>
 #include <net/if.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <ctime>
+#include "../../../lighting/open_dmx_serial.h"
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -272,6 +277,7 @@ public:
             std::snprintf(name, sizeof(name), "Color preset #%06X", ColorPresets[index]);
             addPanelParam(mpc::boolParam(id.c_str(), name, false));
         }
+        addPanelParam(mpc::intParam("usb_dmx_status", "USB-DMX status", 0, 1, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -448,6 +454,20 @@ public:
             std::snprintf(text, sizeof(text), "%u.%u.%u.%u",
                           ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
             out = ip ? text : "No Art-Net target";
+            return true;
+        }
+        if (index == UsbDmxStatus) {
+            switch (usbStatus_.load(std::memory_order_relaxed)) {
+                case UsbDmxOutput::Status::Off: out = "Off"; break;
+                case UsbDmxOutput::Status::Waiting: out = "Waiting for live audio"; break;
+                case UsbDmxOutput::Status::NoAdapter: out = "Connect FT232R adapter"; break;
+                case UsbDmxOutput::Status::MultipleAdapters: out = "Connect one adapter"; break;
+                case UsbDmxOutput::Status::Unavailable: out = "Cannot open adapter"; break;
+                case UsbDmxOutput::Status::Direct: out = "Sending USB-DMX"; break;
+                case UsbDmxOutput::Status::LegacyRelay: out = "Using existing relay"; break;
+                case UsbDmxOutput::Status::SendFailed: out = "Reconnecting adapter"; break;
+                case UsbDmxOutput::Status::OwnedElsewhere: out = "Another output is active"; break;
+            }
             return true;
         }
         if (index == PatchStatus) {
@@ -690,7 +710,8 @@ private:
            GridSubcategoryFirst, GridSubcategoryAvailable = GridSubcategoryFirst + SubcategoryRows,
            GridColorChannelFirst = GridSubcategoryAvailable + SubcategoryRows,
            GridColorSwatch = GridColorChannelFirst + ColorChannels, GridColorDraftSwatch, GridColorDraftHex,
-           GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size() };
+           GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size(),
+           UsbDmxStatus = ColorPresetEnd };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -723,7 +744,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 130;
+        info.version = 131;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1467,6 +1488,32 @@ private:
                       reinterpret_cast<const sockaddr*>(&target), sizeof(target)) == static_cast<ssize_t>(18 + count);
     }
 
+    static UsbDmxOutput::Port openUsbDmx()
+    {
+        using Status = UsbDmxOutput::Status;
+        // Keep using an already-running legacy relay so only one sender opens the adapter.
+        struct stat relay{};
+        if (stat("/run/schema-usb-dmx/online", &relay) == 0 && S_ISREG(relay.st_mode)) {
+            const auto age = std::time(nullptr) - relay.st_mtime;
+            if (age >= 0 && age <= 2)
+                return {-1, Status::LegacyRelay};
+        }
+        glob_t adapters{};
+        const int result = glob("/dev/serial/by-id/usb-FTDI_FT232R_USB_UART_*-port0", GLOB_NOSORT, nullptr, &adapters);
+        UsbDmxOutput::Port port{-1, Status::Unavailable};
+        if (result == GLOB_NOMATCH) {
+            port.status = Status::NoAdapter;
+        } else if (result == 0 && adapters.gl_pathc > 1) {
+            port.status = Status::MultipleAdapters;
+        } else if (result == 0 && adapters.gl_pathc == 1) {
+            port.fd = openDmx(adapters.gl_pathv[0]);
+            if (port.fd >= 0)
+                port.status = Status::Direct;
+        }
+        globfree(&adapters);
+        return port;
+    }
+
     void run()
     {
         using Clock = std::chrono::steady_clock;
@@ -1499,6 +1546,10 @@ private:
         const int lock = open("/tmp/schema-lighting-owner", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         int meter = -1;
         bool locked = false;
+        UsbDmxOutput usbOutput;
+        using UsbStatus = UsbDmxOutput::Status;
+        const auto writeDmx = [](int fd, const unsigned char* frame) { return sendDmx(fd, frame); };
+        const auto releaseDmx = [](int fd) { close(fd); };
         bool requestedWeb = false;
         int role = -1;
         uint8_t sequence = 1;
@@ -1636,8 +1687,12 @@ private:
                 refreshArtTarget();
             const auto targetIp = artTarget_.load(std::memory_order_relaxed);
             target.sin_addr.s_addr = htonl(targetIp);
+            const bool armedUsb = role == 0 && useUsb && output != 0;
             const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
-                              lock >= 0 && udp >= 0 && (useUsb || targetIp != 0);
+                              lock >= 0 && (useUsb || (udp >= 0 && targetIp != 0));
+            if (!emit || !useUsb)
+                usbOutput.stop(writeDmx, releaseDmx);
+            auto usbStatus = !armedUsb ? UsbStatus::Off : !live ? UsbStatus::Waiting : UsbStatus::OwnedElsewhere;
             if (emit && !locked)
                 locked = flock(lock, LOCK_EX | LOCK_NB) == 0;
             if (!emit && locked) {
@@ -1678,10 +1733,15 @@ private:
                     const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
                     values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
                 }
-                if (sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence,
+                if (useUsb)
+                    usbStatus = usbOutput.send(values, ms, openUsbDmx, writeDmx, releaseDmx);
+                if ((!useUsb || usbStatus == UsbStatus::LegacyRelay) &&
+                    sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence,
                               values, source == 3 ? 512 : 2))
                     sequence = sequence == 255 ? 1 : sequence + 1;
             }
+            if (usbStatus_.exchange(usbStatus, std::memory_order_relaxed) != usbStatus)
+                notifyHostParameterChanged(UsbDmxStatus);
             if ((activity && ms >= nextActivity) || activity != priorActivity) {
                 refreshActivity(activity);
                 nextActivity = ms + 100;
@@ -1689,6 +1749,7 @@ private:
             }
             std::this_thread::sleep_until(now + 33ms);
         }
+        usbOutput.stop(writeDmx, releaseDmx);
         if (meter >= 0)
             close(meter);
         if (lock >= 0)
@@ -1699,6 +1760,7 @@ private:
     }
     GraphHandle* graph_ = nullptr;
     std::atomic<uint32_t> studioIp_{0}, artTarget_{0};
+    std::atomic<UsbDmxOutput::Status> usbStatus_{UsbDmxOutput::Status::Off};
     uint32_t fileArtTarget_ = 0;
     int patchFixture_ = -1;
     std::atomic<size_t> gridCatalogPage_{0}, gridCatalogPages_{1}, subcategoryPage_{0};

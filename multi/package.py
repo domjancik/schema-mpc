@@ -1,4 +1,4 @@
-"""Package the installed Key 37 build with its matching USB-DMX relay."""
+"""Package the Key 37 plug-in with the relay for older Schéma builds."""
 
 import json
 from pathlib import Path

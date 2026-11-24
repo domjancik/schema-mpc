@@ -21,6 +21,8 @@ try {
     cargo build --locked --release --lib --target armv7-unknown-linux-gnueabihf --manifest-path multi/worker/Cargo.toml --target-dir .build/rust
     & $zig c++ -std=c++17 multi/session_test.cpp -o multi/session_test.exe
     & multi/session_test.exe
+    & $zig c++ -std=c++17 multi/usb_dmx_output_test.cpp -o .build/usb-dmx-output-test.exe
+    & .build/usb-dmx-output-test.exe
     & $Python sdk/tools/build.py multi/plugin --target arm32 --no-validate --zig $zig
     $package = Get-ChildItem multi/plugin/build -Directory -Filter 'Schema Lab*' |
         Select-Object -First 1 -ExpandProperty FullName

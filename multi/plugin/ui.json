@@ -8,7 +8,8 @@
         {"param": "Role", "widget": "knob"},
         {"param": "Output", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Route", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Source", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Source", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "USB-DMX status", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
     },
     {

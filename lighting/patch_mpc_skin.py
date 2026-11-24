@@ -75,6 +75,7 @@ if session_probe:
         "Current patch": (25, 244),
         "Art-Net IP": (318, 244),
         "Patch status": (320, 244),
+        "USB-DMX status": (537, 244),
         "New address": (30, 244),
     })
     # A generated 0/1 replacement takes precedence over the VST display text.
