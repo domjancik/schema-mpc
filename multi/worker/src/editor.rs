@@ -182,7 +182,12 @@ fn color_text(color: u32) -> String {
 
 fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
     let metadata = scenic::catalog().iter().find(|item| item.key == node.behavior);
-    node.properties.iter().filter_map(move |(key, current)| {
+    static OFF: Value = Value::Bool(false);
+    let legacy_dim_control = (node.behavior == "Create.Color.Color"
+        && !node.properties.contains_key("Dim by incoming value"))
+        .then_some(("Dim by incoming value", &OFF));
+    node.properties.iter().map(|(key, value)| (key.as_str(), value))
+        .chain(legacy_dim_control).filter_map(move |(key, current)| {
         if node.drivers.contains_key(key) { return None; }
         let options = metadata.and_then(|item| item.info.get("options")).and_then(|info| info.get(key))
             .and_then(Value::as_array).filter(|options| !options.is_empty());
@@ -202,7 +207,7 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         let integer = parameter_type.is_some_and(|kind| kind.starts_with("Int") || kind.starts_with("UInt"));
         let lfo_shape = matches!(node.behavior.as_str(), HOST_LFO | "Create.Value.LFO") && key == "Type";
         let sync = node.behavior == HOST_LFO && node.properties.get("Sync").and_then(Value::as_bool) == Some(true);
-        let unit = match key.as_str() {
+        let unit = match key {
             "Beats" => " beats",
             "Period" if node.behavior == HOST_LFO => if sync { " beats" } else { " s" },
             _ => "",
@@ -216,7 +221,7 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         } else if current.is_boolean() {
             (0., 1., 1.)
         } else {
-            match key.as_str() {
+            match key {
                 "Slot" => (0., (crate::METERS - 1) as f64, 1.),
                 "Period" if sync => (0.0625, 32., 0.0625),
                 "Beats" => (0.0625, 32., 0.0625),
@@ -320,7 +325,7 @@ impl Session {
         let snapshot = self.engine.snapshot();
         let Some(frame) = snapshot.fixtures.get(fixture) else { return [0; MAX_VIEW_CELLS] };
         self.grid_view(fixture, selected, view, false).map(|card| {
-            card.filter(|card| card.clip == 0).and_then(|card| frame.nodes.get(&format!("0/{}", card.node.id)))
+            card.and_then(|card| frame.nodes.get(&format!("0/{}", card.node.id)))
                 .map_or(0, activity_frame)
         })
     }
@@ -380,14 +385,14 @@ impl Session {
         };
         let value = if property.macro_lane {
             serde_json::json!(MACRO_NAMES[number as usize])
-        } else if node.properties[property.name].is_boolean() {
+        } else if property.boolean {
             Value::Bool(number >= 0.5)
         } else if property.step >= 1. {
             serde_json::json!(number as i64)
         } else {
             serde_json::json!(number)
         };
-        if node.properties[property.name] == value { return Ok(()); }
+        if node.properties.get(property.name) == Some(&value) { return Ok(()); }
         self.apply_native(Command::SetProperty {
             fixture: fixture_id, layer: 0, node: node.id, key: property.name.into(), value,
         })
@@ -535,15 +540,14 @@ impl Session {
     fn label(&self, kind: u32, fixture: usize, block: usize, field: usize, candidate: usize) -> String {
         if kind == 24 {
             return self.grid_view(fixture, block, GridView::Overview, false).get(candidate).copied().flatten()
-                .filter(|card| card.clip == 0)
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
         }
         if (32..32 + GRID_CELLS as u32).contains(&kind) {
-            return self.grid(fixture, block)[(kind - 32) as usize].filter(|card| card.clip == 0)
+            return self.grid(fixture, block)[(kind - 32) as usize]
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
         }
         if (48..48 + GRID_CELLS as u32).contains(&kind) {
-            return self.grid(fixture, block)[(kind - 48) as usize].filter(|card| card.clip == 0)
+            return self.grid(fixture, block)[(kind - 48) as usize]
                 .and_then(|card| properties(card.node).nth(candidate))
                 .map_or_else(String::new, |property| format!("{} {}", property.name, property.label()));
         }
@@ -983,6 +987,13 @@ mod tests {
         ).unwrap());
         session.replace(0, document).unwrap();
 
+        // Older XPJs can omit the newly introduced property entirely.
+        let mut legacy = session.document().clone();
+        legacy.content.get_mut(&legacy.fixtures[0].id).unwrap()[0].as_mut().unwrap()
+            .root.properties.remove("Dim by incoming value");
+        session.restore(legacy).unwrap();
+        assert_eq!(session.label(19, 0, 0, 1, 0), "Dim by incoming value");
+        assert_eq!(session.label(20, 0, 0, 1, 0), "Off");
         assert_eq!(session.grid_color(0, 0, 0), Some(0xffffffff));
         assert!(session.edit_grid_property(0, 0, 0, 0.5, false).is_err());
         session.edit_grid_color(0, 0, 0, 0x1276c4ff, 1).unwrap();
@@ -1098,6 +1109,9 @@ mod tests {
         let left = session.grid(0, 0);
         assert_eq!(left[6].unwrap().studs, 0b10001);
         assert_eq!(left[6].unwrap().socket, Some(3));
+        assert_eq!(session.label(38, 0, 0, 0, 0), "Add");
+        assert_eq!(session.label(38, 0, 5, 0, 0), "Add");
+        assert_eq!(session.label(24, 0, 0, 0, 16), "Add");
         assert_eq!(left[4].unwrap().socket, Some(2));
         let panned = session.grid(0, 5);
         assert_eq!(panned[6].unwrap().studs, 0b00100);

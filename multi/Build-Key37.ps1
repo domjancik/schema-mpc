@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 Push-Location (Split-Path $PSScriptRoot)
 try {
+    & ./multi/Prepare-Engine.ps1
     $env:PYTHONUTF8 = '1'
     $build = New-Item -ItemType Directory -Force '.build'
     $env:ZIG_GLOBAL_CACHE_DIR = Join-Path $build.FullName 'zig-global'

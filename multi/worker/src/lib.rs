@@ -191,6 +191,52 @@ mod tests {
         result
     }
 
+    fn render_test_stack(stack: &str, peaks: &[f32], dt: f32) -> Vec<[u8; CHANNELS]> {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        let fixture = &mut project.fixtures[0];
+        fixture.address = 10;
+        fixture.model = FixtureModel::Rgb;
+        fixture.pixel_positions.resize(2, [0.; 3]);
+        project.content.get_mut(&fixture.id).unwrap()[0] = Some(scenic::parse(stack).unwrap());
+        session.replace(0, project).unwrap();
+        peaks.iter().map(|&peak| session.tick(meters([0., peak, 0.]), [0.; METERS], dt).unwrap()).collect()
+    }
+
+    #[test]
+    fn multiplies_color_by_grayscale_or_scalar_on_every_rgb_pixel() {
+        let color = "      - Create.Color.Color: {Color: '#80FF40'}\n";
+        for modulation in [
+            "      - Convert.Value.ToColor:\n          in:\n            - Create.Value.Constant: {Value: 0.25}\n",
+            "      - Create.Value.Constant: {Value: 0.25}\n",
+        ] {
+            for (first, second) in [(color, modulation), (modulation, color)] {
+                let stack = format!("name: Multiply\nstack:\n  Combine.Multiply:\n    in:\n{first}{second}");
+                let output = render_test_stack(&stack, &[0.], 0.03);
+                assert_eq!(&output[0][9..15], &[32, 64, 16, 32, 64, 16]);
+            }
+        }
+    }
+
+    #[test]
+    fn color_option_dims_rgb_by_incoming_value_and_defaults_to_full_color() {
+        let dim = "name: Color\nstack:\n  Create.Color.Color:\n    Color: '#80FF40'\n    Dim by incoming value: true\n    in:\n      - Create.Value.Constant: {Value: 0.25}\n";
+        let output = render_test_stack(dim, &[0.], 0.03);
+        assert_eq!(&output[0][9..15], &[32, 64, 16, 32, 64, 16]);
+        let output = render_test_stack(&dim.replace("    Dim by incoming value: true\n", ""), &[0.], 0.03);
+        assert_eq!(&output[0][9..15], &[128, 255, 64, 128, 255, 64]);
+        let output = render_test_stack("name: Color\nstack:\n  Create.Color.Color: {Color: '#80FF40', Dim by incoming value: true}\n", &[0.], 0.03);
+        assert_eq!(&output[0][9..15], &[128, 255, 64, 128, 255, 64]);
+    }
+
+    #[test]
+    fn running_map_normalizes_recent_input_range() {
+        let stack = "name: Running map\nstack:\n  Modify.Value.RunningMap:\n    Duration: 0.5\n    Filter Time: 0\n    in:\n      - Create.Value.Audio.PeakPower: {Slot: 1}\n";
+        let output = render_test_stack(stack, &[0.25, 0.75, 0.5, 0.5, 0.5, 0.5, 0.5], 0.2);
+        let levels: Vec<_> = output.iter().map(|frame| frame[9]).collect();
+        assert_eq!(levels, [0, 255, 128, 0, 0, 0, 0]);
+    }
+
     #[test]
     fn rgb_pixels_render_their_full_footprint_and_reject_overlap() {
         let mut session = Session::new().unwrap();

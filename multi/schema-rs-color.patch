@@ -1,0 +1,145 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index c2624a9..63064f3 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -2051,8 +2051,12 @@ fn evaluate(n: &Node, c: &mut Context<'_>) -> Bank {
+             ])
+         }
+         "Create.Color.Color" => {
+-            let color = scenic::color(props["Color"].as_str().unwrap_or("#ffffff"))
++            let mut color = scenic::color(props["Color"].as_str().unwrap_or("#ffffff"))
+                 .unwrap_or([0., 0., 0., 1.]);
++            if props["Dim by incoming value"].as_bool() == Some(true) {
++                let dim = bank.value.unwrap_or(1.).clamp(0., 1.);
++                color[..3].iter_mut().for_each(|channel| *channel *= dim);
++            }
+             bank.colors = Some(vec![color; crate::native::pixels::count(&bank, c.fixture)])
+         }
+         "Create.Layer.Above" => {
+@@ -2176,7 +2180,12 @@ fn evaluate(n: &Node, c: &mut Context<'_>) -> Bank {
+                 bank = Bank::default()
+             }
+         }
+-        "Convert.Value.ToColor" => bank.colors = Some(vec![[value, value, value, 1.]]),
++        "Convert.Value.ToColor" => {
++            bank.colors = Some(vec![
++                [value, value, value, 1.];
++                crate::native::pixels::count(&bank, c.fixture)
++            ]);
++        }
+         "Modify.Color.Invert" => {
+             if let Some(colors) = bank.colors.as_mut() {
+                 for color in colors {
+@@ -2206,31 +2215,54 @@ fn evaluate(n: &Node, c: &mut Context<'_>) -> Bank {
+                 }
+             }
+         }
+-        "Combine.Add" | "Combine.Multiply" => {
++        "Combine.Add" => {
+             if let Some(first) = inputs.first() {
+                 bank = first.clone();
+                 for next in inputs.iter().skip(1) {
+                     if let Some(a) = bank.value.as_mut() {
+-                        let b =
+-                            next.value
+-                                .unwrap_or(if n.behavior == "Combine.Add" { 0. } else { 1. });
+-                        *a = if n.behavior == "Combine.Add" {
+-                            *a + b
+-                        } else {
+-                            *a * b
+-                        }
++                        *a += next.value.unwrap_or(0.);
+                     }
+                     if let (Some(a), Some(b)) = (bank.colors.as_mut(), next.colors.as_ref()) {
+                         a.truncate(a.len().min(b.len()));
+                         for (a, b) in a.iter_mut().zip(b) {
+                             for j in 0..4 {
+-                                a[j] = if n.behavior == "Combine.Add" {
+-                                    a[j] + b[j]
+-                                } else {
+-                                    a[j] * b[j]
++                                a[j] += b[j];
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        "Combine.Multiply" => {
++            if let Some(first) = inputs.first() {
++                bank = first.clone();
++                let mut scalar_only = if first.colors.is_none() { first.value.unwrap_or(1.) } else { 1. };
++                for next in inputs.iter().skip(1) {
++                    if let Some(a) = bank.value.as_mut() {
++                        *a *= next.value.unwrap_or(1.);
++                    }
++                    match (bank.colors.as_mut(), next.colors.as_ref()) {
++                        (Some(a), Some(b)) => {
++                            if a.len() == 1 && b.len() > 1 {
++                                a.resize(b.len(), a[0]);
++                            }
++                            if b.len() != 1 {
++                                a.truncate(a.len().min(b.len()));
++                            }
++                            for (index, a) in a.iter_mut().enumerate() {
++                                let b = &b[if b.len() == 1 { 0 } else { index }];
++                                for j in 0..4 {
++                                    a[j] *= b[j];
+                                 }
+                             }
+                         }
++                        (None, Some(colors)) => bank.colors = Some(colors.clone()),
++                        (_, None) => scalar_only *= next.value.unwrap_or(1.),
++                    }
++                }
++                if let Some(colors) = bank.colors.as_mut() {
++                    for color in colors {
++                        color[..3].iter_mut().for_each(|channel| *channel *= scalar_only);
+                     }
+                 }
+             }
+diff --git a/src/scenic.rs b/src/scenic.rs
+index 86867bc..9fb98e5 100644
+--- a/src/scenic.rs
++++ b/src/scenic.rs
+@@ -21,7 +21,7 @@ fn build_catalog() -> Vec<Behavior> {
+         ("Create.Value.Constant", json!({"Value":1.0})),
+         ("Create.Value.LFO", json!({"Period":1.0,"Type":0})),
+         ("Create.Color.Constant", json!({"Value":1.0})),
+-        ("Create.Color.Color", json!({"Color":"#ffffff"})),
++        ("Create.Color.Color", json!({"Color":"#ffffff","Dim by incoming value":false})),
+         ("Create.Layer.Above", json!({"Layer":0})),
+         ("Modify.Value.Invert", json!({})),
+         ("Modify.Value.Clamp", json!({"Minimum":0.,"Maximum":1.})),
+diff --git a/web/block-metadata.json b/web/block-metadata.json
+index 9920c9e..bd7ee89 100644
+--- a/web/block-metadata.json
++++ b/web/block-metadata.json
+@@ -75,7 +75,7 @@
+     "category": "Create",
+     "domain": "Color",
+     "summary": "Generate a chosen RGB color and alpha.",
+-    "description": "Produces the selected Color as an output color. Use hexadecimal RGB or RGBA values. The color becomes a fixture result directly, or can feed dimming, inversion, and color combinations.",
++    "description": "Produces the selected Color as an output color. Use hexadecimal RGB or RGBA values. Enable Dim by incoming value to scale RGB by the incoming scalar, from 0 (black) to 1 (full color). Without an incoming value, the block uses full color.",
+     "keywords": [
+       "rgb",
+       "rgba",
+@@ -88,7 +88,8 @@
+     "output": "Colors",
+     "icon": "icons/Create.Color.Color.svg",
+     "parameter_types": {
+-      "Color": "Color4"
++      "Color": "Color4",
++      "Dim by incoming value": "Boolean"
+     }
+   },
+   "Create.Layer.Above": {
+@@ -3712,7 +3713,7 @@
+     "category": "Modify",
+     "domain": "Value",
+     "summary": "Uses a retained running-range helper to remap Value, with duration and filter-time controls, then clamps the result.",
+-    "description": "Uses a retained running-range helper to remap Value, with duration and filter-time controls, then clamps the result. Use ordered child blocks to supply incoming channels, and property drivers to animate numeric or boolean settings.",
++    "description": "Maps the lowest and highest input values seen during Duration to Minimum and Maximum. Filter Time smooths the output. Set it to 0 for immediate normalization. When the input range is flat, the target is Minimum.",
+     "keywords": [
+       "modify",
+       "value",
