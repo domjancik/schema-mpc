@@ -1,0 +1,13 @@
+{
+  "name": "Schema Audio",
+  "manufacturer": "Schema Lab",
+  "version": "0.1.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "ScAu",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "category": "Synth",
+  "file32": "VST/schema-audio-arm32.so",
+  "description": "Playable eight-voice Schéma oscillator instrument with audio layering, multiply, and targeted LFO/MIDI modulation."
+}

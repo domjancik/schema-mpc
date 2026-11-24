@@ -7,3 +7,4 @@
 /multi/schema-usb-dmx-relay
 /multi/schema-session-key37-*.zip
 __pycache__/
+/audio/plugin/build/

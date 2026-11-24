@@ -1,0 +1,138 @@
+{
+  "kit": "cyan",
+  "qlinkGroups": "rows",
+  "pages": [
+    {
+      "name": "Sound",
+      "controls": [
+        {
+          "param": "Tone",
+          "widget": "knob"
+        },
+        {
+          "param": "Osc B mix",
+          "widget": "knob"
+        },
+        {
+          "param": "Multiply",
+          "widget": "knob"
+        },
+        {
+          "param": "Level",
+          "widget": "fader"
+        },
+        {
+          "param": "Osc A",
+          "widget": "knob", "overlay": "menu"
+        },
+        {
+          "param": "Osc B",
+          "widget": "knob", "overlay": "menu"
+        },
+        {
+          "param": "Osc B pitch",
+          "widget": "knob"
+        },
+        {
+          "param": "Pulse width",
+          "widget": "knob"
+        },
+        {
+          "param": "Resonance",
+          "widget": "knob"
+        },
+        {
+          "param": "Drive",
+          "widget": "knob"
+        },
+        {
+          "param": "Spread",
+          "widget": "knob"
+        }
+      ]
+    },
+    {
+      "name": "Envelope",
+      "controls": [
+        {
+          "param": "Attack",
+          "widget": "fader"
+        },
+        {
+          "param": "Decay",
+          "widget": "fader"
+        },
+        {
+          "param": "Sustain",
+          "widget": "fader"
+        },
+        {
+          "param": "Release",
+          "widget": "fader"
+        }
+      ]
+    },
+    {
+      "name": "LFO",
+      "controls": [
+        {
+          "param": "LFO target",
+          "widget": "knob",
+          "overlay": "menu"
+        },
+        {
+          "param": "LFO depth",
+          "widget": "knob"
+        },
+        {
+          "param": "Rate",
+          "widget": "knob"
+        },
+        {
+          "param": "Tempo sync",
+          "widget": "switch"
+        },
+        {
+          "param": "LFO shape",
+          "widget": "knob",
+          "overlay": "menu"
+        },
+        {
+          "param": "Division",
+          "widget": "knob",
+          "overlay": "menu"
+        }
+      ]
+    },
+    {
+      "name": "MIDI",
+      "controls": [
+        {
+          "param": "MIDI target",
+          "widget": "knob",
+          "overlay": "menu"
+        },
+        {
+          "param": "MIDI depth",
+          "widget": "knob"
+        },
+        {
+          "param": "MIDI source",
+          "widget": "knob", "overlay": "menu"
+        },
+        {
+          "param": "CC number",
+          "widget": "knob"
+        },
+        {
+          "param": "MIDI channel",
+          "widget": "knob"
+        },
+        {
+          "param": "Bend range",
+          "widget": "knob"
+        }
+      ]
+    }
+  ]
+}
