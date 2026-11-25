@@ -3,6 +3,7 @@
 #include "../../../stack_pad_input.h"
 #if defined(__linux__) && defined(__arm__)
 #include "../../../multi/meter_sources.h"
+#include "../../../multi/pad-pocket/editor_socket_linux.h"
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -1329,6 +1330,7 @@ private:
         std::memcpy(address.sun_path, MeterBusName, sizeof(MeterBusName) - 1);
         constexpr auto addressSize = offsetof(sockaddr_un, sun_path) + sizeof(MeterBusName) - 1;
         uint32_t lastExport = 0;
+        pocket::EditorReceiver pocketSelection(pocket::Editor::Audio);
 #endif
         while (!stopped_.load(std::memory_order_relaxed)) {
             const auto scopeWake = presentation.pending() ? Clock::now() + 10ms :
@@ -1401,6 +1403,22 @@ private:
                     runPadAction(pad);
                     publishing_ = false;
                 }
+#if defined(__linux__) && defined(__arm__)
+                const bool pocketArmed = getBool(PadEdit) && !padPlaying_.load(std::memory_order_acquire);
+                pocketSelection.poll(pocketArmed, now, [&](pocket::Selection event) {
+                    if (event.kind != pocket::SelectionKind::Block || event.slot >= count_ ||
+                        edit_ != Edit::None || getBool(MacroMappingMode)) return;
+                    const int node = order_[event.slot];
+                    if (node == selected_) return;
+                    auto* earlier = propertyNotices_;
+                    propertyNotices_ = &notices;
+                    publishing_ = true;
+                    select(node, true);
+                    refreshPanel();
+                    publishing_ = false;
+                    propertyNotices_ = earlier;
+                });
+#endif
                 visible = visible_;
                 viewport = view();
                 if (graph_.contains(selected_) && field_ < definition(graph_.nodes[selected_].kind).count) {

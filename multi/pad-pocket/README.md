@@ -1,0 +1,67 @@
+# Schéma Pad Pocket prototype
+
+This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON lines. It accepts one explicit ALSA source, independent of MPC MIDI track routing. It can send navigation to a stopped Session Master or Audio Stack over a local socket. Recorder commands can optionally go straight to the Schéma desktop recorder.
+
+## Pad map
+
+The grid is three rows high and four columns wide by default. In 3×3 mode, the right column switches modes.
+
+| Physical row, top to bottom | 3×4, left to right | 3×3, left to right |
+| --- | --- | --- |
+| Top | 1 · 2 · 3 · 4 | 1 · 2 · 3 · Stack |
+| Middle | 5 · 6 · 7 · 8 | 4 · 5 · 6 · Fixtures |
+| Third | 9 · 10 · 11 · 12 | 7 · 8 · 9 · Recorder |
+| Bottom | Shift · Record · Stop · Page | Shift · Record · Stop · Page |
+
+Hold Shift for alternate selection, Shift+Record for a marker, or Shift+Page for the previous page. Page wraps through four pages by default. Use `--pages` to match the consumer's available pages. Selection and alternate-selection events give a zero-based logical `slot` across all pages. The `pad` is the zero-based physical index in top-to-bottom, left-to-right order. Where an action has no pad or slot, the respective field is -1.
+
+The default profile assumes channel 10, physical PAD1–16 sending note numbers 36–51 in order, and input pads programmed as momentary Notes. The quick-start shows this channel and note for PAD1. Banks and saved profiles can differ. Use `--channel` and `--notes` to supply the actual bank, listing 16 distinct note numbers starting at the upper-left pad. Normal Note Off and zero-velocity Note On release a pad. Held duplicates, CC and aftertouch do not trigger actions. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf)
+
+## Build from the repository root
+
+~~~sh
+zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 -std=c++17 -O2 multi/pad-pocket/main.cpp -ldl -o schema-pad-pocket
+zig c++ -std=c++17 -UNDEBUG multi/pad-pocket/map_test.cpp -o schema-pad-pocket-test
+zig c++ -std=c++17 -UNDEBUG multi/pad-pocket/editor_selection_test.cpp -o schema-pocket-selection-test
+~~~
+
+Build `main.cpp` without the ARM target and `-ldl` on Windows for offline replay. The normal Linux build needs `libasound.so.2` at runtime for live MIDI, with no `aseqdump` or `aconnect` dependency.
+
+## Offline replay and live smoke
+
+With no `--source`, the program reads replay events from standard input. This starts no ALSA or network connection.
+
+~~~sh
+printf 'on 10 48 100\non 10 48 0\non 10 36 100\non 10 37 100\noff 10 36 0\nreset\n' |
+  ./schema-pad-pocket --layout 3x3 --feedback-json
+~~~
+
+1. Connect one Pocket over USB. Use `./schema-pad-pocket --list` to locate its readable ALSA port and confirm that it identifies the Pocket. A compatible Bluetooth backend may also expose a port. This program does not pair the device itself.
+2. Run `./schema-pad-pocket --source 24:0 --layout 3x3 --feedback-json`, substituting the reported port. `--alsa-device default` selects the ALSA sequencer instance, and `--source` selects the hardware port on it.
+3. Move through the three modes, try Page and Shift+Page, and check the emitted slot, `shifted`, and desired-color feedback. Simultaneous host input and this listener are expected when the controller is already a shareable ALSA sequencer source. The program creates an ordinary read subscription and opens neither a raw MIDI device nor a MIDI output. On Key 37, physical Pocket presses reached this listener while the MPC app kept a separate subscription to the same Bluetooth ALSA port. On a reported disconnect, the listener clears the held state and exits. [ALSA sequencer subscriptions](https://www.alsa-project.org/alsa-doc/alsa-lib/group___seq_subscribe.html)
+4. To enable recorder control, add `--recorder-ip DESKTOP_IPV4 --recorder-token-file /path/to/token`. The desktop recorder must already accept the MPC source IP on UDP 19111 and have the matching token. Use a restricted file containing 32 hex characters. Record, Stop and Shift+Record each send one request. The JSON result shows whether that request was accepted, busy, unavailable, unreachable or timed out. Acceptance means queued by the recorder. Confirm actual record/save state in Recorder. Command feedback can wait up to 200 ms on a failed request.
+5. If MPC host routing is already configured for this source, validate that host actions and this listener both receive a note. Use a test project and an unassigned channel for recorder control if those same notes are also mapped to an MPC instrument.
+
+## Bluetooth reconnect on Key 37
+
+Run the wrapper to rediscover the exact Pocket Bluetooth port after its ALSA client number changes. It waits if the controller is absent or the name is ambiguous. Use an explicit port for wired USB or for a different Bluetooth display name.
+
+~~~sh
+sh run-pocket.sh ./schema-pad-pocket --layout 3x3 --editor session
+~~~
+
+The pilot's SD tools are in /media/MPC-KEYS-37/.schema-tools. The unit schema-pocket-session is transient and uses the Session editor profile. It survives an MPC app restart. Start it again after a full hardware reboot. Recorder button actions are optional; the editor-only service has no recorder token.
+
+## Native editor navigation
+
+Run the listener with `--editor session` or `--editor audio` and one explicit ALSA source. In the corresponding plug-in, enable Pads with playback and recording stopped. Use one armed instance of each editor. Only the Session Master can receive Session navigation.
+
+- Stack mode indexes the active stack in graph order, from its root through its unfolded branches. The selected block comes into view. Empty slots leave selection where it is.
+- Fixtures mode selects by the Session fixture list, including from the Stack screen. The first eight slots cover its current eight-fixture limit.
+- An open picker, active branch move, or modal editor takes precedence over Pocket selection. Shift alternatives remain available as JSON events. Picker choices, graph edits, fixture creation and deletions require the native editor's controls.
+- Starting playback closes the selection socket. Audio Stack also turns Pads off. If the MPC itself is routing the same Pocket notes into a plug-in's pad editing inputs, remove that route for this profile.
+- The local Unix datagram accepts navigation only from the same effective Linux user. It carries no graph commands or network recorder token. If the listening plug-in is not armed, the controller reports that the editor is unavailable. JSON action emission continues independently.
+
+## LEDs
+
+`--feedback-json` publishes the desired 16 pad colors and updates Shift, selection and mode state. These colors describe controller intent. The stock Pocket manual documents static RGB setup in MIDI Suite. There is currently no verified stock Pocket runtime RGB command in this prototype. Community source distinguishes the Pocket SK16 hardware from the full-size SMC-PAD. The listener sends no MIDI or SysEx to either model. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)

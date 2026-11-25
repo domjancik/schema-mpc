@@ -21,6 +21,9 @@
 
 #ifdef SCHEMA_SESSION_ARM
 #include "../../alsa_midi_io.h"
+#include "../../dmx_mirror.h"
+#include "../../pad-pocket/editor_socket_linux.h"
+#include "../../../audio/transport/session_sender_linux.h"
 #include "../../../stack_pad_input.h"
 #include <arpa/inet.h>
 #include <cstdio>
@@ -971,8 +974,17 @@ public:
             beatPosition_.store(ctx.transport.ppqValid ? static_cast<float>(ctx.transport.ppqPos) : invalid,
                                 std::memory_order_relaxed);
         }
-        rate_.store(ctx.sampleRate >= 8000 && ctx.sampleRate <= 192000
-                    ? static_cast<uint32_t>(ctx.sampleRate) : 0, std::memory_order_relaxed);
+        const auto rate = ctx.sampleRate >= 8000 && ctx.sampleRate <= 192000
+            ? static_cast<uint32_t>(ctx.sampleRate) : 0;
+        rate_.store(rate, std::memory_order_relaxed);
+#ifdef SCHEMA_SESSION_ARM
+        if (const auto tap = pcmTap_.load(std::memory_order_relaxed); tap > 0) {
+            const auto* left = ctx.inputs && ctx.numInputs > 0 ? ctx.inputs[0] : nullptr;
+            const auto* right = ctx.inputs && ctx.numInputs > 1 ? ctx.inputs[1] : nullptr;
+            pcmSender_.capture(left, right, ctx.numFrames, rate,
+                               level != 4 && ctx.transport.valid && ctx.transport.playing && getInt(Role) == tap);
+        }
+#endif
         if (level != 4) {
             publishPeak(peak_, peak);
             publishPeak(rms_, samples ? std::sqrt(squares / samples) : 0);
@@ -1103,7 +1115,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 153;
+        info.version = 154;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -2621,6 +2633,26 @@ private:
         }
     }
 
+    void selectFromPocket(pocket::Selection selection)
+    {
+        if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) ||
+            getInt(GridPicker) || getInt(ModelMode) || getBool(FixtureDeletePending) ||
+            getInt(PatchNumberTarget) || getBool(ScenePlace) || stageDrag_.fixture >= 0) return;
+
+        if (selection.kind == pocket::SelectionKind::Fixture) {
+            if (selection.slot < fixtureCount_)
+                runSceneEdit(FixtureRowFirst + selection.slot);
+            return;
+        }
+
+        const auto fixture = getInt(Fixture);
+        const auto first = schema_session_grid_step(graph_, fixture, getInt(Block), -64);
+        const int target = pocket::unclampedSelection(selection.slot, [&](int slot) {
+            return static_cast<int>(schema_session_grid_step(graph_, fixture, first, slot));
+        });
+        if (target >= 0) publishPanel(Block, static_cast<float>(target));
+    }
+
     void runMidi()
     {
         using Clock = std::chrono::steady_clock;
@@ -2749,15 +2781,18 @@ private:
         target.sin_port = htons(6454);
         target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         UsbDmxOutput output;
+        DmxMirror archive(mpc::contentPath("dmx-record.txt"));
         UsbDmxLiveGate gate;
         uint32_t generation = 0;
         bool locked = false;
         uint8_t sequence = 1;
         uint32_t previousFrames = frames_.load(std::memory_order_acquire);
         auto previous = Clock::now();
-        const auto writeDmx = [](int fd, const unsigned char* frame) {
-            if (sendDmx(fd, frame))
+        const auto writeDmx = [&](int fd, const unsigned char* frame) {
+            if (sendDmx(fd, frame)) {
+                archive.publish(UsbUniverse, frame, 512);
                 return true;
+            }
             mpc::log("Schema Session USB-DMX write failed (errno %d)", errno);
             return false;
         };
@@ -2794,8 +2829,10 @@ private:
                     const auto frame = state == 2 ? UsbDmxFrames::Channels{} : usbFrames_.read(generation, ms);
                     status = output.send(frame.data(), ms, openUsbDmx, writeDmx, release);
                     if (status == Status::LegacyRelay && relay >= 0 &&
-                        sendFrame(relay, target, UsbUniverse, sequence, frame.data(), frame.size()))
+                        sendFrame(relay, target, UsbUniverse, sequence, frame.data(), frame.size())) {
+                        archive.publish(UsbUniverse, frame.data(), frame.size());
                         sequence = sequence == 255 ? 1 : sequence + 1;
+                    }
                 }
             } else {
                 disarm();
@@ -2834,6 +2871,7 @@ private:
             std::fclose(config);
         }
         const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        DmxMirror archive(mpc::contentPath("dmx-record.txt"));
         const int lock = open(OutputLockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         sockaddr_in oscTarget{};
         oscTarget.sin_family = AF_INET;
@@ -2847,6 +2885,25 @@ private:
             std::fclose(config);
         }
         const bool oscEnabled = udp >= 0 && oscTarget.sin_port != 0;
+        sockaddr_in pcmTarget{};
+        pcmTarget.sin_family = AF_INET;
+        int pcmTap = -1;
+        const auto pcmPath = mpc::contentPath("pcm-spike.txt");
+        if (auto* config = std::fopen(pcmPath.c_str(), "r")) {
+            char ip[32]{};
+            unsigned port = 0;
+            int tap = 0;
+            if (std::fscanf(config, "%31s %u %d", ip, &port, &tap) == 3 && port > 0 && port <= 65535 &&
+                tap >= 1 && tap <= static_cast<int>(TapCount) &&
+                inet_pton(AF_INET, ip, &pcmTarget.sin_addr) == 1) {
+                pcmTarget.sin_port = htons(static_cast<uint16_t>(port));
+                pcmTap = tap;
+            }
+            std::fclose(config);
+        }
+        pocket::EditorReceiver pocketSelection(pocket::Editor::Session);
+        bool pcmStarted = false;
+        auto nextPcmStart = Clock::time_point{};
         float sentGain = -1;
         auto gainRefreshAt = Clock::time_point{};
         int meter = -1;
@@ -2892,6 +2949,22 @@ private:
                                           processLevel_.load(std::memory_order_relaxed),
                                           frames - previousFrames, dt, rate_.load(std::memory_order_relaxed));
             previousFrames = frames;
+            if (pcmTap > 0) {
+                if (role == pcmTap) {
+                    if (!pcmStarted && now >= nextPcmStart) {
+                        pcmStarted = pcmSender_.start(pcmTarget);
+                        nextPcmStart = now + 1s;
+                        if (pcmStarted)
+                            pcmTap_.store(pcmTap, std::memory_order_relaxed);
+                    }
+                    if (pcmStarted)
+                        pcmSender_.setLive(live);
+                } else if (pcmStarted) {
+                    pcmTap_.store(-1, std::memory_order_relaxed);
+                    pcmSender_.stop();
+                    pcmStarted = false;
+                }
+            }
             const int output = getInt(Output);
             const bool studio = getInt(Studio) != 0;
             if (role == 0 && now >= refreshIpAt) {
@@ -3007,6 +3080,9 @@ private:
                         !recording_.load(std::memory_order_relaxed)) runPad(pad);
                 }
             }
+            const bool pocketArmed = role == 0 && getBool(PadEdit) &&
+                !playing_.load(std::memory_order_relaxed) && !recording_.load(std::memory_order_relaxed);
+            pocketSelection.poll(pocketArmed, now, [&](pocket::Selection event) { selectFromPocket(event); });
             if (role == 0)
                 runStackDials(ms);
             const bool zoomChanged = refreshGridView_.exchange(false, std::memory_order_acq_rel);
@@ -3135,8 +3211,10 @@ private:
                     outputChannels = values.size();
                 } else {
                     outputChannels = source == 3 ? values.size() : 2;
-                    if (sendFrame(udp, target, universe, sequence, values.data(), outputChannels))
+                    if (sendFrame(udp, target, universe, sequence, values.data(), outputChannels)) {
+                        archive.publish(universe, values.data(), outputChannels);
                         sequence = sequence == 255 ? 1 : sequence + 1;
+                    }
                 }
             }
             if (preview && ms >= nextPatchPreview) {
@@ -3171,7 +3249,11 @@ private:
         if (udp >= 0)
             close(udp);
         schema_session_stop_web(graph_);
+        if (pcmStarted)
+            pcmSender_.stop();
     }
+    schema::pcm::SessionSender pcmSender_;
+    std::atomic<int> pcmTap_{-1};
     GraphHandle* graph_ = nullptr;
     std::thread midiWorker_;
     std::atomic<AlsaMidiIo::Status> midiIoStatus_{AlsaMidiIo::Status::Off};
