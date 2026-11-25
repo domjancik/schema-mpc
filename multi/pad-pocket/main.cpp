@@ -17,8 +17,8 @@
 #endif
 
 namespace pocket {
-constexpr const char* actions[]{"select", "alternate-select", "mode", "shift", "record", "stop", "mark", "page", "reset"};
-constexpr const char* modes[]{"stack", "fixtures", "recorder"};
+constexpr const char* actions[]{"select", "alternate-select", "mode", "shift", "record", "stop", "mark", "page", "reset", "bind", "hold", "release", "absolute", "relative"};
+constexpr const char* modes[]{"stack", "fixtures", "recorder", "parameters"};
 
 int number(std::string_view text, int minimum, int maximum) {
     int result = 0;
@@ -52,6 +52,8 @@ struct Options {
     int pages = 4;
     int client = -1;
     int port = -1;
+    int miniClient = -1;
+    int miniPort = -1;
     Mode mode = Mode::Stack;
     std::optional<Editor> editor;
     Notes notes = defaultNotes;
@@ -73,11 +75,18 @@ Options options(int argc, char** argv) {
         }
         if (++i == argc) throw std::runtime_error("Option requires an argument");
         const std::string_view arg = argv[i];
-        if (flag == "--source") {
+        if (flag == "--source" || flag == "--minilab") {
             const auto colon = arg.find(':');
-            if (colon == arg.npos) throw std::runtime_error("Specify --source CLIENT:PORT");
-            result.client = number(arg.substr(0, colon), 1, 255);
-            result.port = number(arg.substr(colon + 1), 0, 255);
+            if (colon == arg.npos) throw std::runtime_error("Specify an ALSA CLIENT:PORT");
+            const int client = number(arg.substr(0, colon), 1, 255);
+            const int port = number(arg.substr(colon + 1), 0, 255);
+            if (flag == "--source") {
+                result.client = client;
+                result.port = port;
+            } else {
+                result.miniClient = client;
+                result.miniPort = port;
+            }
         } else if (flag == "--alsa-device") {
             result.alsa = arg;
         } else if (flag == "--layout") {
@@ -89,8 +98,8 @@ Options options(int argc, char** argv) {
             result.pages = number(arg, 1, 256);
         } else if (flag == "--mode") {
             int mode = 0;
-            while (mode < 3 && arg != modes[mode]) ++mode;
-            if (mode == 3) throw std::runtime_error("Mode must be stack, fixtures, or recorder");
+            while (mode < 4 && arg != modes[mode]) ++mode;
+            if (mode == 4) throw std::runtime_error("Mode must be stack, fixtures, recorder, or parameters");
             result.mode = static_cast<Mode>(mode);
         } else if (flag == "--notes") {
             result.notes = profile(arg);
@@ -114,6 +123,9 @@ Options options(int argc, char** argv) {
         throw std::runtime_error("Recorder control requires a live ALSA source");
     if (result.editor && result.client < 0)
         throw std::runtime_error("Editor control requires a live ALSA source");
+    if (result.miniClient >= 0 && (result.client < 0 || result.editor != Editor::Session ||
+        (result.client == result.miniClient && result.port == result.miniPort)))
+        throw std::runtime_error("MiniLab requires a separate port and the Session editor");
     return result;
 }
 
@@ -231,9 +243,9 @@ int main(int argc, char** argv) {
         if (argc == 2 && std::string_view(argv[1]) == "--help") {
             std::cout << "No source: replay on/off CHANNEL NOTE VELOCITY and reset from stdin\n"
                       << "--list | --source CLIENT:PORT [--alsa-device default]\n"
-                      << "--layout 3x4|3x3 --mode stack|fixtures|recorder --pages COUNT\n"
+                      << "--layout 3x4|3x3 --mode stack|fixtures|recorder|parameters --pages COUNT\n"
                       << "--channel 1..16|any --notes TOP-TO-BOTTOM CSV --feedback-json\n"
-                      << "Optional live editor: --editor session|audio\n"
+                      << "Optional live editor: --editor session|audio [--minilab CLIENT:PORT]\n"
                       << "Optional live recorder: --recorder-ip ADDRESS --recorder-token-file FILE\n";
             return 0;
         }
@@ -253,22 +265,46 @@ int main(int argc, char** argv) {
             if (flags.editor)
                 editor = std::make_unique<EditorSender>(*flags.editor);
             if (flags.feedback) writeColors(map);
-            alsa.listen(flags.client, flags.port, [&](int channel, int note, bool pressed) {
-                if (const auto e = map.note(channel, note, pressed)) {
-                    write(*e);
+            const auto emit = [&](const Event& event) {
+                using Kind = SelectionKind;
+                if (event.action != Action::Absolute && event.action != Action::Relative) {
+                    write(event);
                     if (flags.feedback) writeColors(map);
-                    if (editor && e->action == Action::Select && e->slot >= 0 && e->slot < 64 &&
-                        (e->mode == Mode::Stack || (e->mode == Mode::Fixtures && flags.editor == Editor::Session))) {
-                        const auto kind = e->mode == Mode::Stack ? SelectionKind::Block : SelectionKind::Fixture;
-                        if (!editor->send({kind, static_cast<unsigned char>(e->slot)}))
-                            std::cerr << "Editor selection unavailable. Check the plug-in and Pads toggle.\n";
-                    }
-                    if (remote) remote->accept(e->action);
                 }
-            }, [&] {
-                write(map.reset());
-                if (flags.feedback) writeColors(map);
-            });
+                if (editor) {
+                    std::optional<Selection> packet;
+                    if (event.action == Action::Select && event.slot >= 0 && event.slot < 64 &&
+                        (event.mode == Mode::Stack || (event.mode == Mode::Fixtures && flags.editor == Editor::Session))) {
+                        packet = Selection{event.mode == Mode::Stack ? Kind::Block : Kind::Fixture,
+                                           static_cast<unsigned char>(event.slot)};
+                    } else if (flags.editor == Editor::Session) {
+                        const auto slot = static_cast<unsigned char>(event.slot < 0 ? 0 : event.slot);
+                        switch (event.action) {
+                        case Action::Mode:
+                            packet = Selection{event.mode == Mode::Parameters ? Kind::Parameters : Kind::Leave, 0};
+                            break;
+                        case Action::Reset: packet = Selection{Kind::Leave, 0}; break;
+                        case Action::Bind: packet = Selection{Kind::Bind, slot}; break;
+                        case Action::Hold: packet = Selection{Kind::Hold, slot}; break;
+                        case Action::Release: packet = Selection{Kind::Release, slot}; break;
+                        case Action::Absolute: packet = Selection{Kind::Absolute, slot, event.value}; break;
+                        case Action::Relative: packet = Selection{Kind::Relative, slot, event.value}; break;
+                        default: break;
+                        }
+                    }
+                    if (packet && !editor->send(*packet) &&
+                        event.action != Action::Absolute && event.action != Action::Relative)
+                        std::cerr << "Editor unavailable. Check the plug-in and Pads toggle.\\n";
+                }
+                if (remote) remote->accept(event.action);
+            };
+            if (flags.mode == Mode::Parameters)
+                emit({Action::Mode, Mode::Parameters, 0, -1, -1, false});
+            alsa.listen(flags.client, flags.port, flags.miniClient, flags.miniPort, [&](int channel, int note, bool pressed) {
+                if (const auto event = map.note(channel, note, pressed)) emit(*event);
+            }, [&](int cc, int value) {
+                if (const auto event = cc < 0 ? map.pitch(value) : map.expression(cc, value)) emit(*event);
+            }, [&] { emit(map.reset()); });
 #else
             throw std::runtime_error("Live MIDI requires a Linux ALSA sequencer");
 #endif

@@ -81,6 +81,7 @@ struct Session {
     midi_input: Option<[f32; MIDI_INPUT_NAMES.len()]>,
     macro_clear_undo: Option<(u64, Command)>,
     model_draft: Option<scene_models::ModelDraft>,
+    pocket: [Option<editor::PocketTarget>; 12],
 }
 
 impl Session {
@@ -107,7 +108,8 @@ impl Session {
         }
         Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, branch_undo: None,
             folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None,
-            midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None, model_draft: None })
+            midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None, model_draft: None,
+            pocket: Default::default() })
     }
 
     fn document(&self) -> &Project {
@@ -142,6 +144,7 @@ impl Session {
         self.macros = None;
         self.macro_clear_undo = None;
         self.model_draft = None;
+        self.pocket = Default::default();
         self.audio_exports = None;
         self.midi_targets = midi::Targets::default();
         self.midi_input = None;

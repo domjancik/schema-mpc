@@ -20,6 +20,14 @@ int main() {
     const auto fixture = Selection{SelectionKind::Fixture, 7}.encode();
     assert(Selection::decode(fixture.data(), fixture.size())->kind == SelectionKind::Fixture);
 
+    const auto edit = Selection{SelectionKind::Relative, 8, -4096}.encodeEdit();
+    assert(Selection::decode(edit.data(), edit.size())->value == -4096);
+    assert(!Selection::decode(edit.data(), 6));
+    auto badEdit = Selection{SelectionKind::Absolute, 8, 128}.encodeEdit();
+    assert(!Selection::decode(badEdit.data(), badEdit.size()));
+    badEdit = Selection{SelectionKind::Hold, 12}.encodeEdit();
+    assert(!Selection::decode(badEdit.data(), badEdit.size()));
+
     const auto clamped = [](int slot) { return slot > 2 ? 12 : 8 + slot * 2; };
     assert(unclampedSelection(-1, clamped) == -1);
     assert(unclampedSelection(0, clamped) == 8);

@@ -5,21 +5,38 @@
 
 namespace pocket {
 enum class Editor { Session, Audio };
-enum class SelectionKind : unsigned char { Block = 1, Fixture = 2 };
+enum class SelectionKind : unsigned char { Block = 1, Fixture = 2, Parameters, Leave, Bind, Hold, Release, Absolute, Relative };
 struct Selection {
     SelectionKind kind;
     unsigned char slot;
+    int value = 0;
 
     std::array<unsigned char, 6> encode() const {
         return {'P', 'K', 'T', '1', static_cast<unsigned char>(kind), slot};
     }
 
+    std::array<unsigned char, 8> encodeEdit() const {
+        auto word = static_cast<unsigned>(value) & 65535;
+        return {'P', 'K', 'T', '2', static_cast<unsigned char>(kind), slot,
+                static_cast<unsigned char>(word), static_cast<unsigned char>(word >> 8)};
+    }
+
     static std::optional<Selection> decode(const unsigned char* bytes, std::size_t size) {
-        if (size != 6 || bytes[0] != 'P' || bytes[1] != 'K' || bytes[2] != 'T' ||
-            bytes[3] != '1' || bytes[5] >= 64) return {};
+        if ((size != 6 && size != 8) || bytes[0] != 'P' || bytes[1] != 'K' ||
+            bytes[2] != 'T') return {};
         const auto kind = static_cast<SelectionKind>(bytes[4]);
-        if (kind != SelectionKind::Block && kind != SelectionKind::Fixture) return {};
-        return Selection{kind, bytes[5]};
+        if (size == 6) {
+            if (bytes[3] != '1' || bytes[5] >= 64 ||
+                (kind != SelectionKind::Block && kind != SelectionKind::Fixture)) return {};
+            return Selection{kind, bytes[5]};
+        }
+        if (bytes[3] != '2' || bytes[5] >= 12 || kind < SelectionKind::Parameters ||
+            kind > SelectionKind::Relative) return {};
+        const int word = bytes[6] | (bytes[7] << 8);
+        const int value = word >= 32768 ? word - 65536 : word;
+        if (kind == SelectionKind::Absolute ? value < 0 || value > 127 :
+            kind == SelectionKind::Relative ? value < -8192 || value > 8191 : value != 0) return {};
+        return Selection{kind, bytes[5], value};
     }
 };
 

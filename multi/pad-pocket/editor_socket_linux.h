@@ -35,6 +35,11 @@ public:
 
     bool send(Selection event) const {
         if (socket_ < 0) return false;
+        if (event.kind >= SelectionKind::Parameters) {
+            const auto bytes = event.encodeEdit();
+            return sendto(socket_, bytes.data(), bytes.size(), MSG_DONTWAIT,
+                          address_.get(), address_.length) == static_cast<ssize_t>(bytes.size());
+        }
         const auto bytes = event.encode();
         return sendto(socket_, bytes.data(), bytes.size(), MSG_DONTWAIT,
                       address_.get(), address_.length) == static_cast<ssize_t>(bytes.size());
@@ -81,7 +86,7 @@ public:
         if (socket_ < 0) return;
         constexpr int WorkPerTick = 4;
         for (int i = 0; i < WorkPerTick; ++i) {
-            std::array<unsigned char, 6> bytes{};
+            std::array<unsigned char, 8> bytes{};
             alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(ucred))> control{};
             iovec buffer{bytes.data(), bytes.size()};
             msghdr message{};

@@ -196,11 +196,23 @@ def stack_tab(tab):
                                          ("More inputs", 363, 19), ("More outputs", 363, 542))):
         add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
-    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
-    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch")
+    pocket = handles["Pocket parameter mode"]
+    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch", visible=((pocket, 0, 2),))
+    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch", visible=((pocket, 0, 2),))
+    for pad in range(12):
+        state = handles[f"Pocket pad {pad + 1}"]
+        x = (58 if pad < 6 else 436) + 46 * (pad % 6)
+        for frame, (fill, text) in enumerate((("ff202a25", "ffa0b2a6"),
+                                             ("ff4b3a62", "ffe1d4f3"),
+                                             ("ff23463a", "ff72dec2"))):
+            add(f"Pocket slot {pad + 1} {frame}", (x, 535, 42, 57), state, str(pad + 1),
+                visible=((pocket, 1, 2), (state, frame, 3)), size=21, centered=True,
+                background=fill, text_colour=text)
     for enabled, label in enumerate(("Pads", "Pads on")):
         add(label, (345, 535, 86, 57), handles["Pad editing"], label, "Toggle Switch",
             visible=((handles["Pad editing"], enabled, 2),), size=21.0, centered=True)
+    add("Pocket mapping help", (58, 594, 660, 31), pocket,
+        "Shift + pad to map · Hold pad + MiniLab strip to edit", visible=((pocket, 1, 2),), size=20)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))

@@ -63,6 +63,23 @@ Run the listener with `--editor session` or `--editor audio` and one explicit AL
 - On the physical Key 37, Pocket Stack mode changed the selected block from Dim to AttackDecay. Fixtures mode switched the active stack from Fixture 2 to Tap 1 dimmer after the Bluetooth reconnect.
 - The local Unix datagram accepts navigation only from the same effective Linux user. It carries no graph commands or network recorder token. If the listening plug-in is not armed, the controller reports that the editor is unavailable. JSON action emission continues independently.
 
+## Quick parameter mapping in Session
+
+Use a Session Master with transport stopped and Stack → Pads on. Start the bridge with the Pocket and MiniLab main ALSA MIDI sources, for example:
+
+~~~sh
+schema-pad-pocket --source 130:0 --minilab 20:0 --layout 3x3 --editor session
+~~~
+
+To discover both controllers by name after reconnect on this Key 37, set SCHEMA_POCKET_MINILAB=1 when running run-pocket.sh with --editor session.
+
+1. Hold the Pocket bottom-left Shift pad and tap the third-row rightmost pad to enter Parameters.
+2. Select a block and property on the MPC. Hold Shift and tap one of the nine selection pads to map it. Repeat on the same pad to replace the assignment.
+3. Hold that pad by itself and move the MiniLab modulation strip (CC 1 by default) or an expression control on CC 11 to set the mapped property. Move the pitch strip to nudge the property. Its centered return is ignored. Releasing the pad stops edits.
+4. Use the top-row rightmost pad to return to Stack mode. Turn Pads off to disarm the controller.
+
+The MPC footer shows empty slots in gray, mapped slots in violet, and the held slot in teal. Holding a mapped pad also opens its target block and property. Numeric, switch, and enum properties are supported. Color fields and properties with another active driver retain their existing editors. Mappings belong to the open Session and are reset on project reload. Changed property values use the normal project save path.
+
 ## LEDs
 
 `--feedback-json` publishes the desired 16 pad colors and updates Shift, selection and mode state. These colors describe controller intent. The stock Pocket manual documents static RGB setup in MIDI Suite. There is currently no verified stock Pocket runtime RGB command in this prototype. Community source distinguishes the Pocket SK16 hardware from the full-size SMC-PAD. The listener sends no MIDI or SysEx to either model. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)

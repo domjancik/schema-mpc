@@ -113,8 +113,8 @@ public:
         freeClient(client);
     }
 
-    template<class Note, class Reset>
-    void listen(int client, int sourcePort, Note note, Reset reset) {
+    template<class Note, class Control, class Reset>
+    void listen(int client, int sourcePort, int miniClient, int miniPort, Note note, Control control, Reset reset) {
         const int local = port_(seq_, "Schema Pocket listener",
             SNDRV_SEQ_PORT_CAP_WRITE | SNDRV_SEQ_PORT_CAP_SUBS_WRITE,
             SNDRV_SEQ_PORT_TYPE_MIDI_GENERIC | SNDRV_SEQ_PORT_TYPE_APPLICATION);
@@ -124,6 +124,8 @@ public:
             throw std::runtime_error("Cannot subscribe to ALSA device changes");
         if (connect_(seq_, local, client, sourcePort) < 0)
             throw std::runtime_error("Cannot subscribe to selected ALSA source");
+        if (miniClient >= 0 && connect_(seq_, local, miniClient, miniPort) < 0)
+            throw std::runtime_error("Cannot subscribe to MiniLab MIDI");
         pollfd descriptor{};
         if (pollCount_(seq_, POLLIN) != 1 || poll_(seq_, &descriptor, 1, POLLIN) != 1)
             throw std::runtime_error("Cannot poll ALSA input");
@@ -146,10 +148,17 @@ public:
                     note(1 + value.data.note.channel, value.data.note.note,
                         value.type == SNDRV_SEQ_EVENT_NOTEON && value.data.note.velocity);
                 }
+            } else if (value.source.client == miniClient && value.source.port == miniPort) {
+                if (value.type == SNDRV_SEQ_EVENT_CONTROLLER)
+                    control(static_cast<int>(value.data.control.param), value.data.control.value);
+                if (value.type == SNDRV_SEQ_EVENT_PITCHBEND)
+                    control(-1, value.data.control.value);
             } else if (value.source.client == 0 && value.source.port == 1 &&
-                       value.data.addr.client == client &&
-                       (value.type == SNDRV_SEQ_EVENT_CLIENT_EXIT ||
-                        (value.type == SNDRV_SEQ_EVENT_PORT_EXIT && value.data.addr.port == sourcePort))) {
+                       (value.type == SNDRV_SEQ_EVENT_CLIENT_EXIT || value.type == SNDRV_SEQ_EVENT_PORT_EXIT) &&
+                       ((value.data.addr.client == client &&
+                         (value.type == SNDRV_SEQ_EVENT_CLIENT_EXIT || value.data.addr.port == sourcePort)) ||
+                        (value.data.addr.client == miniClient &&
+                         (value.type == SNDRV_SEQ_EVENT_CLIENT_EXIT || value.data.addr.port == miniPort)))) {
                 reset();
                 return;
             }

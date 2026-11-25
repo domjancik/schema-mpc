@@ -89,6 +89,9 @@ extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, si
 extern "C" void schema_session_grid_macro(const GraphHandle*, size_t, size_t, size_t, float*, uint64_t*);
 extern "C" bool schema_session_grid_edit_macro(const GraphHandle*, size_t, size_t, size_t, size_t, size_t,
                                                float, float, uint64_t);
+extern "C" bool schema_session_pocket_bind(const GraphHandle*, size_t, size_t, size_t, size_t);
+extern "C" bool schema_session_pocket_target(const GraphHandle*, size_t, size_t*, float*);
+extern "C" bool schema_session_pocket_move(const GraphHandle*, size_t, float*, int32_t, bool);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" bool schema_session_grid_color(const GraphHandle*, size_t, size_t, size_t, uint32_t*, uint64_t*);
 extern "C" bool schema_session_grid_set_color(const GraphHandle*, size_t, size_t, size_t, uint32_t, uint64_t);
@@ -447,6 +450,12 @@ public:
             const auto id = "patch_number_key_" + std::to_string(numberKey++);
             const auto name = std::string("Patch number ") + key;
             addPanelParam(mpc::boolParam(id.c_str(), name.c_str(), false));
+        }
+        addPanelParam(mpc::boolParam("pocket_parameter_mode", "Pocket parameter mode", false));
+        for (int index = 0; index < PocketPads; ++index) {
+            const auto id = "pocket_pad_" + std::to_string(index + 1);
+            const auto name = "Pocket pad " + std::to_string(index + 1);
+            addPanelParam(mpc::intParam(id.c_str(), name.c_str(), 0, 2, 0));
         }
 #ifdef SCHEMA_SESSION_ARM
         try {
@@ -1082,7 +1091,8 @@ private:
            ModelSourcePrev, ModelSourceNext, PatchModelDial, PatchPixelsDial, PatchDmxDial, PatchStepFirst,
            PatchNumberTarget = PatchStepFirst + 4, PatchNumberDisplay,
            PatchNumberOpenFirst, PatchNumberKeyFirst = PatchNumberOpenFirst + 6,
-           PatchNumberKeyLast = PatchNumberKeyFirst + 12 };
+           PatchNumberKeyLast = PatchNumberKeyFirst + 12, PocketMode, PocketFirst };
+    static constexpr int PocketPads = 12;
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -1115,7 +1125,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 154;
+        info.version = 155;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -2633,12 +2643,87 @@ private:
         }
     }
 
+    int pocketHeld_ = -1;
+    float pocketPosition_ = 0;
+
+    void refreshPocketColors()
+    {
+        for (int pad = 0; pad < PocketPads; ++pad) {
+            size_t target[3]{};
+            float value = 0;
+            const bool bound = schema_session_pocket_target(graph_, pad, target, &value);
+            publishPanel(PocketFirst + pad, bound ? (pad == pocketHeld_ ? 2 : 1) : 0);
+        }
+    }
+
+    void leavePocketParameters()
+    {
+        pocketHeld_ = -1;
+        publishPanel(PocketMode, 0);
+    }
+
     void selectFromPocket(pocket::Selection selection)
     {
+        using Kind = pocket::SelectionKind;
+        if (selection.kind == Kind::Leave) {
+            leavePocketParameters();
+            return;
+        }
+        if (selection.kind == Kind::Release) {
+            if (pocketHeld_ == selection.slot) {
+                pocketHeld_ = -1;
+                refreshPocketColors();
+            }
+            return;
+        }
         if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) ||
             getInt(GridPicker) || getInt(ModelMode) || getBool(FixtureDeletePending) ||
             getInt(PatchNumberTarget) || getBool(ScenePlace) || stageDrag_.fixture >= 0) return;
 
+        if (selection.kind == Kind::Parameters) {
+            pocketHeld_ = -1;
+            publishPanel(PocketMode, 1);
+            refreshPocketColors();
+            return;
+        }
+        if (selection.kind == Kind::Bind) {
+            pocketHeld_ = -1;
+            publishPanel(PocketMode, 1);
+            const bool applied = schema_session_pocket_bind(graph_, selection.slot, getInt(Fixture),
+                                                           getInt(Block), getInt(GridField));
+            publishPanel(GridError, applied ? 0 : 1);
+            refreshPocketColors();
+            return;
+        }
+        if (selection.kind == Kind::Hold) {
+            pocketHeld_ = -1;
+            publishPanel(PocketMode, 1);
+            size_t target[3]{};
+            if (schema_session_pocket_target(graph_, selection.slot, target, &pocketPosition_)) {
+                pocketHeld_ = selection.slot;
+                if (target[0] != static_cast<size_t>(getInt(Fixture)))
+                    runSceneEdit(FixtureRowFirst + static_cast<int>(target[0]));
+                publishPanel(Block, static_cast<float>(target[1]));
+                refreshBlockLabels();
+                publishPanel(GridField, static_cast<float>(target[2]));
+                refreshGridField(0, 0, true);
+            }
+            refreshPocketColors();
+            return;
+        }
+        if (selection.kind == Kind::Absolute || selection.kind == Kind::Relative) {
+            if (pocketHeld_ != selection.slot) return;
+            if (schema_session_pocket_move(graph_, selection.slot, &pocketPosition_, selection.value,
+                                          selection.kind == Kind::Relative)) {
+                refreshSelectedCardValues();
+                refreshField_.store(true, std::memory_order_release);
+            } else {
+                pocketHeld_ = -1;
+                refreshPocketColors();
+            }
+            return;
+        }
+        if (getBool(PocketMode)) leavePocketParameters();
         if (selection.kind == pocket::SelectionKind::Fixture) {
             if (selection.slot < fixtureCount_)
                 runSceneEdit(FixtureRowFirst + selection.slot);
@@ -3082,6 +3167,7 @@ private:
             }
             const bool pocketArmed = role == 0 && getBool(PadEdit) &&
                 !playing_.load(std::memory_order_relaxed) && !recording_.load(std::memory_order_relaxed);
+            if (!pocketArmed && getBool(PocketMode)) leavePocketParameters();
             pocketSelection.poll(pocketArmed, now, [&](pocket::Selection event) { selectFromPocket(event); });
             if (role == 0)
                 runStackDials(ms);

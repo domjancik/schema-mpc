@@ -1116,6 +1116,92 @@ pub unsafe extern "C" fn schema_session_grid_feedback(
     *frames = handle.shared.with_session(|session| session.grid_feedback(fixture, selected, GridView::from_level(level)));
 }
 
+pub(crate) struct PocketTarget {
+    fixture: String,
+    node: u64,
+    behavior: String,
+    property: String,
+}
+
+impl Session {
+    fn bind_pocket(&mut self, pad: usize, fixture: usize, block: usize, field: usize) -> Result<()> {
+        if pad >= self.pocket.len() { return Err("Unknown pad".into()); }
+        let id = &self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id;
+        let tree = stack_rows(self, fixture);
+        let node = tree.get(block).ok_or("Choose a block")?.node;
+        let property = properties(node).nth(field).ok_or("Choose a property")?;
+        if property.color.is_some() || node.drivers.contains_key(property.name) || property.max <= property.min {
+            return Err("Choose a free numeric, switch or menu property".into());
+        }
+        self.pocket[pad] = Some(PocketTarget {
+            fixture: id.clone(), node: node.id, behavior: node.behavior.clone(), property: property.name.into(),
+        });
+        Ok(())
+    }
+
+    fn resolve_pocket(&self, pad: usize) -> Option<(usize, usize, usize, f32)> {
+        let target = self.pocket.get(pad)?.as_ref()?;
+        let fixture = self.document().fixtures.iter().position(|item| item.id == target.fixture)?;
+        let tree = stack_rows(self, fixture);
+        let block = tree.iter().position(|row| row.node.id == target.node && row.node.behavior == target.behavior)?;
+        let node = tree[block].node;
+        let (field, property) = properties(node).enumerate().find(|(_, property)| property.name == target.property)?;
+        if node.drivers.contains_key(property.name) || property.color.is_some() || property.max <= property.min {
+            return None;
+        }
+        Some((fixture, block, field, ((property.value - property.min) / (property.max - property.min)) as f32))
+    }
+
+    fn move_pocket(&mut self, pad: usize, position: &mut f32, value: i32, relative: bool) -> Result<()> {
+        let (fixture, block, field, _) = self.resolve_pocket(pad).ok_or("The pad target is unavailable")?;
+        if relative && value == 0 { return Ok(()); }
+        let next = if relative {
+            (*position + value as f32 / 8192. * 0.016).clamp(0., 1.)
+        } else {
+            value as f32 / 127.
+        };
+        self.edit_grid_property(fixture, block, field, next, false)?;
+        *position = next;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn pocket_position(&self, pad: usize) -> Option<f32> {
+        self.resolve_pocket(pad).map(|(_, _, _, position)| position)
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_bind(
+    handle: *const Handle, pad: usize, fixture: usize, block: usize, field: usize,
+) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
+        session.bind_pocket(pad, fixture, block, field).is_ok()
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_target(
+    handle: *const Handle, pad: usize, selection: *mut [usize; 3], position: *mut f32,
+) -> bool {
+    let (Some(handle), Some(selection), Some(position)) = (handle.as_ref(), selection.as_mut(), position.as_mut())
+        else { return false };
+    handle.shared.with_session(|session| {
+        let Some((fixture, block, field, value)) = session.resolve_pocket(pad) else { return false };
+        *selection = [fixture, block, field];
+        *position = value;
+        true
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_move(
+    handle: *const Handle, pad: usize, position: *mut f32, value: i32, relative: bool,
+) -> bool {
+    let (Some(handle), Some(position)) = (handle.as_ref(), position.as_mut()) else { return false };
+    handle.shared.with_session(|session| session.move_pocket(pad, position, value, relative).is_ok())
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_field(
     handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 6],
@@ -1817,5 +1903,25 @@ mod tests {
         assert_eq!(session.label(0, 0, 1, 0, clamp), "2 .Clamp");
         session.local_edit(0, 0, 0, clamp, 6, 0.0, 77).unwrap();
         assert_eq!(session.label(3, 0, 0, 0, clamp), "DMX 77");
+    }
+}
+
+
+#[cfg(test)]
+mod pocket_tests {
+    use super::*;
+
+    #[test]
+    fn pocket_mapping_survives_selection_changes_and_pitch_center_preserves_value() {
+        let mut session = Session::new().unwrap();
+        session.bind_pocket(0, 0, 0, 0).unwrap();
+        let mut position = session.pocket_position(0).unwrap();
+        session.move_pocket(0, &mut position, 127, false).unwrap();
+        assert!(session.pocket_position(0).unwrap() > 0.99);
+        session.move_pocket(0, &mut position, 0, true).unwrap();
+        assert!(session.pocket_position(0).unwrap() > 0.99);
+        session.move_pocket(0, &mut position, 0, false).unwrap();
+        assert_eq!(session.pocket_position(0).unwrap(), 0.);
+        assert_eq!(properties(stack_rows(&session, 1)[0].node).next().unwrap().value, 2.);
     }
 }

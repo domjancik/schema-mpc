@@ -36,4 +36,22 @@ int main() {
     assert(!custom.note(2, 61, true));
     custom.note(2, 61, false);
     assert(custom.note(2, 61, true));
+    Mapping assignments(true);
+    assignments.note(10, 36, true);
+    const auto mode = assignments.note(10, 43, true);
+    assert(mode && mode->mode == Mode::Parameters);
+    const auto bind = assignments.note(10, 48, true);
+    assert(bind && bind->action == Action::Bind && bind->slot == 0);
+    assignments.note(10, 36, false);
+    assert(!assignments.expression(1, 90));
+    assignments.note(10, 48, false);
+    assert(assignments.note(10, 48, true)->action == Action::Hold);
+    assert(assignments.expression(1, 127)->value == 127);
+    assert(assignments.expression(11, 0)->value == 0);
+    assert(!assignments.expression(2, 127));
+    assert(assignments.pitch(4096)->value == 4096);
+    assert(!assignments.pitch(0));
+    assert(assignments.note(10, 48, false)->action == Action::Release);
+    assert(!assignments.expression(1, 64));
+    assert(!assignments.pitch(-4096));
 }

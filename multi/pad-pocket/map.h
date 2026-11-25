@@ -6,8 +6,8 @@
 namespace pocket {
 using Notes = std::array<int, 16>;
 inline constexpr Notes defaultNotes{48,49,50,51,44,45,46,47,40,41,42,43,36,37,38,39};
-enum class Action { Select, Alternate, Mode, Shift, Record, Stop, Mark, Page, Reset };
-enum class Mode { Stack, Fixtures, Recorder };
+enum class Action { Select, Alternate, Mode, Shift, Record, Stop, Mark, Page, Reset, Bind, Hold, Release, Absolute, Relative };
+enum class Mode { Stack, Fixtures, Recorder, Parameters };
 struct Event {
     Action action;
     Mode mode;
@@ -15,6 +15,7 @@ struct Event {
     int pad;
     int slot;
     bool shifted;
+    int value = 0;
 };
 
 class Mapping {
@@ -31,27 +32,50 @@ public:
         if (pressed == held_[channel - 1][pad]) return {};
         held_[channel - 1][pad] = pressed;
         if (pad == 12) return event(Action::Shift, pad);
-        if (!pressed) return {};
+        if (!pressed) {
+            if (pad != heldPad_ || channel != heldChannel_) return {};
+            heldPad_ = -1;
+            return event(Action::Release, pad, parameterSlot(pad));
+        }
         if (pad == 13) return event(shifted() ? Action::Mark : Action::Record, pad);
         if (pad == 14) return event(Action::Stop, pad);
         if (pad == 15) {
+            if (mode_ == Mode::Parameters) return {};
             page_ = shifted() ? (page_ + pages_ - 1) % pages_ : (page_ + 1) % pages_;
             return event(Action::Page, pad);
         }
         const int width = compact_ ? 3 : 4;
         if (pad % 4 == width) {
-            mode_ = static_cast<Mode>(pad / 4);
+            heldPad_ = -1;
+            mode_ = pad == 11 && shifted() ? Mode::Parameters : static_cast<Mode>(pad / 4);
             page_ = 0;
             selected_ = -1;
             return event(Action::Mode, pad);
         }
-        const int slot = static_cast<int>(page_) * 3 * width + (pad / 4) * width + pad % 4;
+        const int slot = static_cast<int>(page_) * 3 * width + parameterSlot(pad);
+        if (mode_ == Mode::Parameters) {
+            if (shifted()) return event(Action::Bind, pad, slot);
+            heldPad_ = pad;
+            heldChannel_ = channel;
+            return event(Action::Hold, pad, slot);
+        }
         selected_ = slot;
         return event(shifted() ? Action::Alternate : Action::Select, pad, slot);
     }
 
+    std::optional<Event> expression(int cc, int value) const {
+        if (heldPad_ < 0 || (cc != 1 && cc != 11) || value < 0 || value > 127) return {};
+        return event(Action::Absolute, heldPad_, parameterSlot(heldPad_), value);
+    }
+
+    std::optional<Event> pitch(int value) const {
+        if (heldPad_ < 0 || value < -8192 || value > 8191 || (value > -256 && value < 256)) return {};
+        return event(Action::Relative, heldPad_, parameterSlot(heldPad_), value);
+    }
+
     Event reset() {
         held_ = {};
+        heldPad_ = -1;
         return event(Action::Reset, -1);
     }
 
@@ -65,8 +89,13 @@ public:
     }
 
 private:
-    Event event(Action action, int pad, int slot = -1) const {
-        return {action, mode_, page_, pad, slot, shifted()};
+    int parameterSlot(int pad) const {
+        const int width = compact_ ? 3 : 4;
+        return (pad / 4) * width + pad % 4;
+    }
+
+    Event event(Action action, int pad, int slot = -1, int value = 0) const {
+        return {action, mode_, page_, pad, slot, shifted(), value};
     }
     bool compact_;
     int channel_;
@@ -76,6 +105,8 @@ private:
     std::array<std::array<bool, 16>, 16> held_{};
     unsigned page_ = 0;
     int selected_ = -1;
+    int heldPad_ = -1;
+    int heldChannel_ = 0;
 };
 
 inline std::string_view feedback(const Mapping& map, int pad) {
@@ -85,6 +116,7 @@ inline std::string_view feedback(const Mapping& map, int pad) {
     if (pad == 15) return "B79EF3";
     const int width = map.compact() ? 3 : 4;
     if (pad % 4 == width) {
+        if (pad == 11 && map.mode() == Mode::Parameters) return "B79EF3";
         return pad / 4 == static_cast<int>(map.mode()) ? "72DEC2" : "35463D";
     }
     const int slot = static_cast<int>(map.page()) * 3 * width + (pad / 4) * width + pad % 4;
