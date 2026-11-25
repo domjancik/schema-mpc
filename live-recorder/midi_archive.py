@@ -20,6 +20,20 @@ def message_bytes(packed):
     return [(packed >> (index * 8)) & 0xFF for index in range(length)]
 
 
+def valid_message(message):
+    if not message:
+        return False
+    if message[0] == 0xF0:
+        return len(message) >= 2 and message[-1] == 0xF7 and max(message[1:-1], default=0) <= 127
+    return len(message) <= 3 and message_bytes(int.from_bytes(message, "little")) == list(message)
+
+
+def export_channel(message):
+    if message[0] < 0xF0:
+        return (message[0] & 15) + 1
+    return 0 if message[0] == 0xF0 else None
+
+
 def variable_length(value):
     encoded = [value & 0x7F]
     while value >> 7:
@@ -35,17 +49,21 @@ def write_smf(events_path, midi_path):
         for row in events:
             event = json.loads(row)
             message = event["bytes"]
-            if message[0] >= 0xF0:
+            channel = export_channel(message)
+            if channel is None:
                 continue
-            channel = (message[0] & 0x0F) + 1
             key = event["port"], channel
             if key not in tracks:
-                title = f'{event["port"]} / Ch {channel}'.encode("utf-8")
+                label = f"Ch {channel}" if channel else "SysEx"
+                title = f'{event["port"]} / {label}'.encode("utf-8")
                 tracks[key] = bytearray(b"\x00\xFF\x03" + variable_length(len(title)) + title)
                 ticks[key] = 0
             tick = max(ticks[key], (event["offset_ns"] + 250_000) // 500_000)
             tracks[key].extend(variable_length(tick - ticks[key]))
-            tracks[key].extend(message)
+            if channel == 0:
+                tracks[key].extend(b"\xF0" + variable_length(len(message)-1) + bytes(message[1:]))
+            else:
+                tracks[key].extend(message)
             ticks[key] = tick
     # Write a complete export before publishing the final name. A crash can
     # leave a temporary file, while the JSONL remains eligible for re-adoption.
@@ -69,11 +87,11 @@ def write_smf(events_path, midi_path):
 
 
 class MidiArchive:
-    def __init__(self, folder, start_ns, *, resume=False):
+    def __init__(self, folder, start_ns, *, resume=False, stem=None):
         folder = Path(folder)
         self.start_ns = start_ns
-        self.events_path = folder / "midi-events.jsonl"
-        self.midi_path = folder / "midi-tracks.mid"
+        self.events_path = folder / (f"{stem}.jsonl" if stem else "midi-events.jsonl")
+        self.midi_path = folder / (f"{stem}.mid" if stem else "midi-tracks.mid")
         if self.midi_path.exists():
             raise FileExistsError(f"MIDI recording is already finalized at {self.midi_path}")
         self._queue = Queue(maxsize=8192)
@@ -101,16 +119,16 @@ class MidiArchive:
                 event = json.loads(line)
                 port, message = event["port"], event["bytes"]
                 offset, received = event["offset_ns"], event["received_ns"]
-                if (not isinstance(port, str) or not isinstance(message, list) or not message or len(message) > 3
+                if (not isinstance(port, str) or not isinstance(message, list) or len(message) > 65_536
                         or type(offset) is not int or type(received) is not int
                         or offset < 0 or received - self.start_ns != offset
-                        or message_bytes(int.from_bytes(bytes(message), "little")) != message):
+                        or not valid_message(bytes(message))):
                     raise ValueError("invalid MIDI event or take timestamp")
             except (KeyError, TypeError, ValueError, OverflowError) as error:
                 raise ValueError(f"Cannot resume MIDI event log at line {line_number}") from error
             self._written += 1
-            if message[0] < 0xF0:
-                self._tracks.add((port, message[0] & 0x0F))
+            if (channel := export_channel(message)) is not None:
+                self._tracks.add((port, channel))
         self._events.seek(0, 2)
         if line and not line.endswith("\n"):
             self._events.write("\n")
@@ -119,13 +137,17 @@ class MidiArchive:
         if received_ns is None:
             received_ns = time.perf_counter_ns()
         message = message_bytes(packed)
-        if message is None or received_ns < self.start_ns:
+        if message is not None:
+            self.capture_bytes(port, bytes(message), received_ns)
+
+    def capture_bytes(self, port, message, received_ns, *, source_us=None):
+        if received_ns < self.start_ns or not valid_message(message):
             return
         with self._lock:
             if self._closed.is_set() or self._error:
                 return
             try:
-                self._queue.put_nowait((port, received_ns, message))
+                self._queue.put_nowait((port, received_ns, message, source_us))
             except Full:
                 self._dropped += 1
 
@@ -150,16 +172,19 @@ class MidiArchive:
                 next_flush = time.monotonic() + 0.25
                 while not self._closed.is_set() or not self._queue.empty():
                     try:
-                        port, received_ns, message = self._queue.get(timeout=0.25)
+                        port, received_ns, message, source_us = self._queue.get(timeout=0.25)
                     except Empty:
                         pass
                     else:
-                        self._events.write(json.dumps({"port": port, "offset_ns": received_ns - self.start_ns,
-                                                       "received_ns": received_ns, "bytes": message}) + "\n")
+                        row = {"port": port, "offset_ns": received_ns - self.start_ns,
+                               "received_ns": received_ns, "bytes": list(message)}
+                        if source_us is not None:
+                            row["source_us"] = source_us
+                        self._events.write(json.dumps(row) + "\n")
                         with self._lock:
                             self._written += 1
-                            if message[0] < 0xF0:
-                                self._tracks.add((port, message[0] & 0x0F))
+                            if (channel := export_channel(message)) is not None:
+                                self._tracks.add((port, channel))
                     now = time.monotonic()
                     if now >= next_flush:
                         self._events.flush()

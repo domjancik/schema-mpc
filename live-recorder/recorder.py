@@ -5,6 +5,7 @@ from ctypes import wintypes
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import re
 from pathlib import Path
 import queue
 import shutil
@@ -24,6 +25,7 @@ SOURCES = {
     "mpc": ("MPC · Remote Screen", "mpc-screen-live.mkv"),
 }
 AUXILIARY_SOURCES = {
+    "midi-devices": ("MPC device MIDI", "midi-devices.jsonl"),
     "usb-dmx": ("USB-DMX · passive capture", "dmx-usb.jsonl"),
     "dmx": ("Art-Net · archive listener", "dmx-artnet.jsonl"),
 }
@@ -61,6 +63,7 @@ def recent_progress(folder, name):
         "zoom": ("zoom-progress.json",),
         "dmx": ("dmx-progress.json",),
         "usb-dmx": ("usb-dmx-progress.json",),
+        "midi-devices": ("midi-devices-progress.json",),
     }
     for filename in paths[name]:
         p = folder/filename
@@ -78,11 +81,16 @@ def recent_progress(folder, name):
 
 class Recorder:
     def __init__(self, root, folder, grabber, *, multitrack=False, archive_midi=False,
-                 dmx_listen=None, dmx_peer=None, preview_fps=0):
+                 dmx_listen=None, dmx_peer=None, preview_fps=0, midi_devices_config=None):
         self.root, self.folder, self.grabber = root, folder, grabber
         self.multitrack, self.archive_midi_enabled = multitrack, archive_midi
         self.dmx_listen, self.dmx_peer = dmx_listen, dmx_peer
         self.preview_fps = preview_fps
+        self.midi_devices_config = midi_devices_config
+        self.midi_devices = (json.loads(midi_devices_config.read_text(encoding="utf-8-sig"))["devices"]
+                             if midi_devices_config else [])
+        self.midi_device_indices = {index for index, device in enumerate(self.midi_devices)
+                                    if device.get("enabled", True)}
         self.adopted = folder is not None
         self.lock = threading.RLock()
         self.started = folder.stat().st_ctime if folder else None
@@ -107,6 +115,8 @@ class Recorder:
             self.start_midi_archive()
             if self.dmx_listen and not (folder/"dmx-artnet.jsonl").exists():
                 self.launch_source("dmx")
+            if self.midi_device_indices and not (folder/"midi-devices-live.pid").exists():
+                self.launch_source("midi-devices")
 
     def set_take_clock(self):
         path = self.folder/"take-clock.json"
@@ -135,6 +145,18 @@ class Recorder:
         if archive is not None:
             archive.capture(port, data)
 
+    def select_midi_device(self, index, enabled):
+        with self.lock:
+            if not 0 <= index < len(self.midi_devices):
+                return 404
+            if self.stopping or (self.started and not self.stopped):
+                return 409
+            if enabled:
+                self.midi_device_indices.add(index)
+            else:
+                self.midi_device_indices.discard(index)
+            return 200
+
     def source_command(self, name):
         command = [sys.executable]
         if name == "zoom":
@@ -146,6 +168,12 @@ class Recorder:
             command += [str(HERE/"dmx.py"), "--folder", str(self.folder), "--listen", self.dmx_listen]
             if self.dmx_peer:
                 command += ["--peer", self.dmx_peer]
+        elif name == "midi-devices":
+            command += [str(HERE/"midi_device_capture.py"), "--folder", str(self.folder),
+                        "--take-start-ns", str(self.take_start_ns),
+                        "--config", str(self.midi_devices_config)]
+            for index in sorted(self.midi_device_indices):
+                command += ["--device-index", str(index)]
         else:
             command += [str(HERE/"video.py"), name, str(self.folder), "--grabber", str(self.grabber),
                         "--preview-fps", str(self.preview_fps)]
@@ -181,6 +209,8 @@ class Recorder:
                 self.launch_source(name)
             if self.dmx_listen:
                 self.launch_source("dmx")
+            if self.midi_device_indices:
+                self.launch_source("midi-devices")
             self.event("start")
 
     def event(self, name):
@@ -246,6 +276,8 @@ class Recorder:
                 sources["usb-dmx"] = AUXILIARY_SOURCES["usb-dmx"]
             if self.dmx_listen or (self.folder and (self.folder/"dmx-artnet.jsonl").exists()):
                 sources["dmx"] = AUXILIARY_SOURCES["dmx"]
+            if self.midi_device_indices or (self.folder and (self.folder/"midi-devices.jsonl").exists()):
+                sources["midi-devices"] = AUXILIARY_SOURCES["midi-devices"]
             for name, (label, filename) in sources.items():
                 if self.folder:
                     progress, age = recent_progress(self.folder, name)
@@ -262,7 +294,12 @@ class Recorder:
                     elif self.stopping:
                         state = "Saving"
                     elif running:
-                        if name in AUXILIARY_SOURCES:
+                        if name == "midi-devices":
+                            if any(device["connected"] for device in progress.get("devices", [])):
+                                state = "Recording" if progress.get("events") else "Listening"
+                            else:
+                                state = "Waiting for devices"
+                        elif name in AUXILIARY_SOURCES:
                             last = progress.get("last_frame")
                             state = "Recording" if last and time.time() - last < 4 else "Waiting for frames"
                         else:
@@ -306,6 +343,10 @@ class Recorder:
                     "seconds": max(0, at-self.started) if self.started else 0, "marks": self.marks,
                     "folder": str(self.folder or self.root), "free": shutil.disk_usage(available).free,
                     "sources": rows, "midi": self.midi, "osc": self.osc,
+                    "midi_devices": [{"name": device["name"], "enabled": index in self.midi_device_indices,
+                                      "two_way": device["transport"] == "usb" or all(key in device for key in ("U", "D")),
+                                      "send_only": device["transport"] == "alsa" and "U" not in device}
+                                     for index, device in enumerate(self.midi_devices)],
                     "next_audio": "All native Zoom inputs" if self.multitrack else "Zoom Master L/R"}
 
 
@@ -407,6 +448,10 @@ def serve(recorder, port):
             action = self.path.removeprefix("/api/")
             if self.headers.get("Origin") != origin or self.headers.get("Host") != f"127.0.0.1:{port}":
                 self.reply({"error": "Open and control the recorder from its local page"}, status=403)
+            elif (device := re.fullmatch(r"midi-device/([0-7])/(on|off)", action)) and self.path.startswith("/api/"):
+                status = recorder.select_midi_device(int(device[1]), device[2] == "on")
+                messages = {404: "Unknown MIDI device", 409: "Select devices between takes"}
+                self.reply({"error": messages[status]} if status != 200 else {"accepted": True}, status=status)
             elif action not in ACTIONS or self.path != f"/api/{action}":
                 self.reply({"error": "Unknown command"}, status=404)
             else:
@@ -454,6 +499,7 @@ if __name__ == "__main__":
     parser.add_argument("--midi")
     parser.add_argument("--multitrack", action="store_true", help="Record all native Zoom inputs on new takes")
     parser.add_argument("--archive-midi", action="store_true", help="Record all short messages from the selected input")
+    parser.add_argument("--midi-devices-config", type=Path, help="Record selected Key 37 MIDI devices")
     parser.add_argument("--dmx-listen", help="Optional archival Art-Net listener, e.g. 127.0.0.1:19110")
     parser.add_argument("--dmx-peer", help="Accept archive packets from this IPv4 address only")
     parser.add_argument("--preview-fps", type=int, choices=(0, 1, 2, 4), default=0)
@@ -464,4 +510,5 @@ if __name__ == "__main__":
     settings = parser.parse_args()
     serve(Recorder(settings.root, settings.adopt, settings.grabber, multitrack=settings.multitrack,
                    archive_midi=settings.archive_midi, dmx_listen=settings.dmx_listen,
-                   dmx_peer=settings.dmx_peer, preview_fps=settings.preview_fps), settings.port)
+                   dmx_peer=settings.dmx_peer, preview_fps=settings.preview_fps,
+                   midi_devices_config=settings.midi_devices_config), settings.port)

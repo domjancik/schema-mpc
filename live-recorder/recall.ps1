@@ -16,6 +16,10 @@ if (!$status -and $Action -in 'Page','Start') {
                    '--osc-peer', '192.168.1.245', '--archive-midi', '--multitrack',
                    '--dmx-listen', '0.0.0.0:19110', '--dmx-peer', '192.168.1.245')
     $remoteToken = Join-Path $PSScriptRoot 'recorder-remote-token.txt'
+    $midiDevices = Join-Path $PSScriptRoot 'midi-devices.json'
+    if (Test-Path -LiteralPath $midiDevices -PathType Leaf) {
+        $arguments += @('--midi-devices-config', ('"' + $midiDevices + '"'))
+    }
     if (Test-Path -LiteralPath $remoteToken -PathType Leaf) {
         $arguments += @('--remote-token-file', ('"' + $remoteToken + '"'),
                         '--remote-bind', '0.0.0.0', '--remote-peer', '192.168.1.245',

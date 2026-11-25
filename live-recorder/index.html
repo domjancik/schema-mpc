@@ -38,6 +38,7 @@ footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
 <div><strong id="take">E:\Schéma Live Sessions</strong><div class="muted" id="space">&nbsp;</div><small id="next-audio"></small></div>
 <div class="actions"><button class="primary" id="start" disabled>Start recording</button><button id="mark" disabled>Add marker</button><button class="stop" id="stop" disabled>Stop &amp; save</button></div>
 </section>
+<fieldset id="midi-device-picker" hidden><legend>MPC MIDI devices for next take</legend><div id="midi-device-options"></div></fieldset>
 <section class="grid" id="sources" aria-label="Recording sources">
 <article class="card" id="c922"><h2>Logitech C922</h2><div class="source-state"></div><div class="source-details muted"></div></article>
 <article class="card" id="zoom"><h2>Zoom L6max</h2><div class="source-state"></div><div class="track" role="meter" aria-label="Master peak" aria-valuemin="-60" aria-valuemax="6" aria-valuenow="-60"><div class="fill"></div></div><div class="source-details muted"></div></article>
@@ -64,6 +65,37 @@ async function request(action) {
   } catch(error) {element('notice').textContent = error.message;}
 }
 for(const action of ['start','mark','stop']) element(action).onclick=()=>request(action);
+function updateMidiDevices(devices, busy){
+  element('midi-device-picker').hidden=!devices.length;
+  for(const [index,device] of devices.entries()){
+    let option=element('midi-device-'+index);
+    if(!option){
+      const label=document.createElement('label');
+      label.style.display='block';
+      option=document.createElement('input');
+      option.type='checkbox';
+      option.id='midi-device-'+index;
+      const direction=device.two_way?'Both directions':device.send_only?'MPC to device':'Device to MPC';
+      label.append(option, ' '+device.name+' · '+direction);
+      element('midi-device-options').append(label);
+      option.onchange=async()=>{
+        option.dataset.pending='yes';
+        option.disabled=true;
+        element('start').disabled=true;
+        try {
+          const reply=await fetch('/api/midi-device/'+index+'/'+(option.checked?'on':'off'),{method:'POST'});
+          if(!reply.ok)throw Error((await reply.json()).error);
+        }catch(error){element('notice').textContent=error.message;}
+        delete option.dataset.pending;
+        await refresh();
+      };
+    }
+    if(!option.dataset.pending){
+      option.checked=device.enabled;
+      option.disabled=busy;
+    }
+  }
+}
 async function refresh() {
   try {
     const s = await (await fetch('/api/status',{cache:'no-store'})).json();
@@ -72,12 +104,13 @@ async function refresh() {
     element('clock').textContent = duration(s.seconds);
     element('take').textContent=s.folder;
     element('space').textContent=gib(s.free)+' free on E:  ·  '+s.marks+' '+(s.marks===1?'marker':'markers');
-    element('start').disabled=s.recording||s.saving;
+    element('start').disabled=s.recording||s.saving||Boolean(element('midi-device-options').querySelector('[data-pending]'));
     element('mark').disabled=!s.recording||s.saving;
     element('stop').disabled=!s.recording||s.saving;
     element('next-audio').textContent = 'Next take audio · ' + s.next_audio;
     element('midi').textContent=s.midi;
     element('osc').textContent=s.osc;
+    updateMidiDevices(s.midi_devices||[],s.recording||s.saving);
     const sourceIds = new Set(s.sources.map(source => source.id));
     for(const existing of element('sources').children) existing.hidden = !sourceIds.has(existing.id);
     for(const src of s.sources) {
@@ -103,6 +136,12 @@ async function refresh() {
       if(src.id==='c922')format='1920 × 1080';
       if(src.id==='mpc')format='1280 × 800';
       if(src.id==='midi')format=(p.events||0)+' events · '+(p.tracks||0)+' channel tracks';
+      if(src.id==='midi-devices'){
+        const devices=(p.devices||[]).map(d=>d.name+' ('+d.directions.join(', ')+')');
+        const counts=Object.entries(p.by_direction||{}).map(([track,count])=>track+' · '+count);
+        const errors=Object.entries(p.device_errors||{}).map(([name,error])=>name+' · '+error);
+        format=[...devices,...counts,...errors].join(' · ');
+      }
       if(src.id==='usb-dmx')format=(p.slot_count||512)+' slots · '+(p.frames||0)+' frames';
       if(src.id==='dmx')format=(p.frames||0)+' frames · '+(p.universes||[]).length+' universes';
       if(src.id==='zoom') {
@@ -117,7 +156,7 @@ async function refresh() {
       if(p.frame)format+=' · '+p.frame+' frames';
       if(src.id==='midi' && p.dropped)format+=' · '+p.dropped+' dropped events';
       details.textContent=src.error||[format,size].filter(Boolean).join(' · ');
-      details.classList.toggle('error',Boolean(src.error||p.dropped));
+      details.classList.toggle('error',Boolean(src.error||p.dropped||Object.keys(p.device_errors||{}).length));
     }
   } catch {
     element('session-state').textContent='Recorder disconnected';
