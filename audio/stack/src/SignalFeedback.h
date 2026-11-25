@@ -113,4 +113,31 @@ private:
     float samplesPerPoint_ = 1.f, elapsed_ = 0.f, sum_ = 0.f;
 };
 
+class ScopePresentation {
+public:
+    bool pending() const { return next_ < ScopeColumns; }
+
+    void submit(const ScopeHistory::Trace& trace, bool controlScope)
+    {
+        const auto levels = [controlScope](float sample) { return controlScope ? 2.f * sample - 1.f : sample; };
+        for (int column = 0; column < ScopeColumns; ++column)
+            segments_[column] = trace.ready
+                ? scopeSegment(levels(trace.points[column]), levels(trace.points[column + 1])) : ScopeSegment{};
+        next_ = 0;
+    }
+
+    template <typename Publish>
+    void publish(Publish&& emit)
+    {
+        constexpr int ColumnsPerService = 12;
+        const int end = std::min(next_ + ColumnsPerService, ScopeColumns);
+        for (; next_ < end; ++next_)
+            emit(next_, segments_[next_]);
+    }
+
+private:
+    std::array<ScopeSegment, ScopeColumns> segments_{};
+    int next_ = ScopeColumns;
+};
+
 } // namespace schema_audio

@@ -611,7 +611,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 109;
+        info.version = 110;
         return info;
     }
 
@@ -1100,7 +1100,13 @@ private:
 
     void runFeedback()
     {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
         std::array<int, Capacity> held{};
+        ScopePresentation presentation;
+        unsigned lastProbe = 0;
+        auto feedbackAt = Clock::now() + 50ms;
+        auto scopeAt = feedbackAt;
 #if defined(__linux__) && defined(__arm__)
         static_assert(ExportCount == GraphExportCount);
         static std::atomic<uint32_t> instance{};
@@ -1113,9 +1119,32 @@ private:
         uint32_t lastExport = 0;
 #endif
         while (!stopped_.load(std::memory_order_relaxed)) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            const auto scopeWake = presentation.pending() ? Clock::now() + 10ms :
+                                   lastProbe ? scopeAt : feedbackAt;
+            std::this_thread::sleep_until(std::min(feedbackAt, scopeWake));
             if (stopped_.load(std::memory_order_relaxed)) break;
+            const auto now = Clock::now();
+            const bool updateFeedback = now >= feedbackAt;
+            if (updateFeedback) feedbackAt = now + 50ms;
             if (!feedbackReady_.load(std::memory_order_acquire)) continue;
+
+            const auto probe = scopeProbe_.load(std::memory_order_relaxed);
+            if (probe != lastProbe || (probe && !presentation.pending() && now >= scopeAt)) {
+                const bool controlScope = (probe & 32) != 0;
+                const auto trace = scope_.snapshot(static_cast<int>(probe >> 6), !controlScope);
+                presentation.submit(trace, controlScope);
+                lastProbe = probe;
+                scopeAt = now + 100ms;
+            }
+            // Space out host callbacks. Leave meter and export ticks to their
+            // existing work, including when a scope frame has just been captured.
+            if (!updateFeedback) {
+                presentation.publish([&](int column, ScopeSegment segment) {
+                    show(ScopeBankFirst + column, static_cast<float>(segment.bank));
+                    show(ScopeFirst + column, static_cast<float>(segment.frame));
+                });
+                continue;
+            }
 #if defined(__linux__) && defined(__arm__)
             const auto sequence = exportSequence_.load(std::memory_order_acquire);
             if (bus >= 0 && lastExport != sequence) {
@@ -1133,7 +1162,6 @@ private:
             const bool live = getBool(Live);
             std::array<int, CompactCells> visible;
             View viewport;
-            unsigned probe;
             {
                 const std::lock_guard<std::recursive_mutex> lock(editor_);
                 if (padPlaying_.load(std::memory_order_acquire) && getBool(PadEdit))
@@ -1147,7 +1175,6 @@ private:
                 }
                 visible = visible_;
                 viewport = view();
-                probe = scopeProbe_.load(std::memory_order_relaxed);
                 if (graph_.contains(selected_) && field_ < definition(graph_.nodes[selected_].kind).count) {
                     const auto lane = graph_.nodes[selected_].macro[field_].lane;
                     if (lane) {
@@ -1166,17 +1193,6 @@ private:
             for (int cell = 0; cell < viewport.cells; ++cell)
                 show(viewport.activity + cell, live && visible[cell] >= 0 ?
                     1.f + static_cast<float>((held[visible[cell]] + 50) / 100) : 0.f);
-            const bool controlScope = (probe & 32) != 0;
-            const auto trace = scope_.snapshot(static_cast<int>(probe >> 6), !controlScope);
-            const auto displayed = [controlScope](float sample) {
-                return controlScope ? 2.f * sample - 1.f : sample;
-            };
-            for (int i = 0; i < ScopeColumns; ++i) {
-                const auto segment = trace.ready ? scopeSegment(displayed(trace.points[i]),
-                    displayed(trace.points[i + 1])) : ScopeSegment{};
-                show(ScopeBankFirst + i, static_cast<float>(segment.bank));
-                show(ScopeFirst + i, static_cast<float>(segment.frame));
-            }
         }
 #if defined(__linux__) && defined(__arm__)
         if (bus >= 0) close(bus);

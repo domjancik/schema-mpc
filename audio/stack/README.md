@@ -13,6 +13,8 @@ Audio and Schéma Session use the shared `stack_skin.py` renderer for the Detail
 
 **Live feedback** toggles the per-block peak meters and the selected-block scope. **Hide scope** leaves the meters on. The scope draws an 80-segment trace. Audio shows 10 ms with a rising zero-crossing trigger and a rolling fallback, while LFO and MIDI controls show 800 ms of rolling history. Each point averages its short sample window to reduce display aliasing.
 
+The scope samples its display at up to 10 frames per second and sends at most 12 segments to the host at a time. Block meters and lighting exports keep their separate 50 ms updates. For a playback comparison, run the same passage with **Hide scope**, then with **Live feedback** off to isolate the two visual workloads.
+
 Project state stores the graph and each block's settings. This prototype supports a single-output tree with up to four children per combiner. Sample playback, audio input processing, and shared branches are outside this build. The original fixed `Schema Audio` keeps its existing VST identity for previously saved projects.
 
 ## Build and test

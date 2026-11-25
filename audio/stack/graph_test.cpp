@@ -313,6 +313,38 @@ static void testOrderedGraphState()
     assert(restored.encode() == current);
 }
 
+static void testScopePresentationBudget()
+{
+    ScopePresentation presentation;
+    assert(!presentation.pending());
+    ScopeHistory::Trace trace{true, {}};
+    trace.points.fill(.5f);
+    presentation.submit(trace, false);
+    int total = 0;
+    while (presentation.pending()) {
+        int columns = 0;
+        presentation.publish([&](int column, ScopeSegment segment) {
+            assert(column == total++);
+            assert(segment.frame > 0);
+            ++columns;
+        });
+        assert(columns > 0 && columns <= 12);
+    }
+    assert(total == ScopeColumns);
+
+    presentation.submit(trace, true);
+    presentation.publish([](int, ScopeSegment) {});
+    presentation.submit({}, false); // disabling scope replaces even a partially published frame
+    total = 0;
+    while (presentation.pending()) {
+        presentation.publish([&](int column, ScopeSegment segment) {
+            assert(column == total++);
+            assert(segment.bank == 0 && segment.frame == 0);
+        });
+    }
+    assert(total == ScopeColumns);
+}
+
 static bool testFeedbackAndZoom()
 {
     if (ScopeColumns < 80 || ScopeLevels < 24) {
@@ -374,11 +406,17 @@ static bool testFeedbackAndZoom()
     if (!waitFor([&] { return instrument.getInt(activity) > 1 && instrument.getInt(lastColumn) > 0; }))
         return false;
     instrument.set(live, 0);
-    return waitFor([&] { return instrument.getInt(activity) == 0 && instrument.getInt(lastColumn) == 0; });
+    if (!waitFor([&] { return instrument.getInt(activity) == 0 && instrument.getInt(lastColumn) == 0; }))
+        return false;
+    SchemaAudioStack withoutFeedback;
+    withoutFeedback.set(live, 0);
+    withoutFeedback.prepare(44100, 512);
+    return audio == audition(withoutFeedback);
 }
 
 int main()
 {
+    testScopePresentationBudget();
     if (!testFeedbackAndZoom()) return 1;
     testInputSlots();
     testOrderedGraphState();
