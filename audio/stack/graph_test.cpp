@@ -57,6 +57,34 @@ static void testGraphExports()
     assert(reopened.compile().exports == 0);
 }
 
+static void testFoldZoomAndMacroDial()
+{
+    SchemaAudioStack instrument;
+    instrument.prepare(44100, 512);
+    const auto original = audition(instrument);
+    instrument.set(ZoomOut, 1);
+    assert(instrument.getInt(Zoom) == 1);
+    instrument.set(ZoomOut, 1);
+    assert(instrument.getInt(Zoom) == 2);
+    instrument.set(ZoomOut, 1);
+    assert(instrument.getInt(Zoom) == 2);
+    instrument.set(Next, 1);
+    instrument.set(Previous, 1);
+    // The root Envelope is the first graph row in navigation order.
+    assert(instrument.getInt(FoldState) == 1);
+    instrument.set(FoldBranch, 1);
+    assert(instrument.getInt(FoldState) == 2);
+    instrument.set(Next, 1);
+    assert(instrument.getInt(FoldState) == 2);
+    assert(audition(instrument) == original);
+    instrument.set(FoldBranch, 1);
+    assert(instrument.getInt(FoldState) == 1);
+    instrument.set(MacroMappingOpen, 1);
+    assert(instrument.getBool(MacroMappingMode));
+    instrument.set(SlotDial, StackDial::Center + 10);
+    assert(instrument.getInt(MacroMappingLane) > 1);
+}
+
 static void testPadQueue()
 {
     assert(stackPadIndex(35) == -1 && stackPadIndex(52) == -1);
@@ -393,6 +421,7 @@ int main()
     voice.release();
     for (int i = 0; i < 44100; ++i) voice.render(program, context);
     assert(voice.render(program, context) == 0);
+    testFoldZoomAndMacroDial();
     testPadQueue();
     testGraphExports();
     testMacroMapping();

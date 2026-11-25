@@ -9,7 +9,7 @@ import sys
 from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from stack_skin import (DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH, STACK_LEFT,
+from stack_skin import (COMPACT, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH, STACK_LEFT,
                         StackSkin, card_grid_art, grid_art, macro_tab, stack_controls_art)
 
 
@@ -75,17 +75,19 @@ def patch(package):
     grid_art(folder)
     card_grid_art(folder, fonts, DETAIL)
     card_grid_art(folder, fonts, OVERVIEW)
+    card_grid_art(folder, fonts, COMPACT)
     stack_controls_art(folder, fonts)
     controls.append(editor.artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
-    add("Stack heading", (48, 18, 278, 50), handles["Block"], "Block stack")
-    editor.zoom_controls(handles["Overview"])
+    editor.zoom_controls(handles)
     for shown, caption in enumerate(("Live feedback off", "Live feedback on")):
         add(caption, (574, 18, 154, 50), handles["Live feedback"], caption, "Toggle Switch",
             visible=(flag("Live feedback", shown),), size=22.)
 
     pane = (flag("Catalog mode", 0, 5), flag("Macro mapping editor", 0))
-    detail = (flag("Overview", 0),)
-    overview = (flag("Overview"),)
+    detail = (flag("Overview", 0, 3),)
+    overview = (flag("Overview", 1, 3),)
+    compact = (flag("Overview", 2, 3),)
+    editor.fold_control(handles, pane)
     seams = []
     for cell in range(DETAIL.columns * DETAIL.rows):
         row, column = divmod(cell, DETAIL.columns)
@@ -105,21 +107,15 @@ def patch(package):
         add(name, (x, y, 64, 50), handles["Wrap"], action="Toggle Switch",
             visible=conditions, image="schema-insert-seam.png")
 
-    for cell in range(OVERVIEW.columns * OVERVIEW.rows):
-        column = cell % OVERVIEW.columns
-        hit = handles[f"Overview block {cell}"]
-        art = tuple(handles[f"Overview {part} {cell}"] for part in ("body", "studs", "socket"))
-        for span in range(1, OVERVIEW.columns - column + 1):
-            editor.card(OVERVIEW, cell, span, hit, art,
-                        (*overview, flag(f"Overview span {cell}", span, OVERVIEW.columns + 1)),
-                        activity=handles[f"Overview activity {cell}"], clipped=handles[f"Overview edge {cell}"])
+    editor.overview_cards(OVERVIEW, "Overview", handles, overview)
+    editor.overview_cards(COMPACT, "Compact", handles, compact)
 
-    for grid, view in ((DETAIL, detail), (OVERVIEW, overview)):
+    for grid, view in ((DETAIL, detail), (OVERVIEW, overview), (COMPACT, compact)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
 
     for edge, (name, command, x, y) in enumerate((
         ("More left", "Pan left", 10, 260), ("More right", "Pan right", 730, 260),
-        ("More above", "Pan up", 10, 78), ("More below", "Pan down", 363, 542),
+        ("More above", "Pan up", 363, 19), ("More below", "Pan down", 363, 542),
     )):
         add(name, (x, y, 44, 48), handles[command], action="Toggle Switch",
             visible=(flag(name),), image=f"schema-edge-{edge}.png")
@@ -145,8 +141,9 @@ def patch(package):
         add("Value caption", (1140, 229, 100, 50), handles["Value"], "Q3", visible=direct, size=24.)
         add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), handles["Value"],
             action="Q-Link", visible=direct, slider="wide")
-    for title, state in (("Assign macro", 1), ("Edit macro mapping", 2)):
-        add(title, (991, 326, 249, 42), handles["Open macro mapping"], title, "Toggle Switch",
+    for title, state in (("Assign macro", 1), ("Edit macro", 2)):
+        add(title, (796, 325, 184, 40), handles["Open macro mapping"], None, "Toggle Switch",
+            label_source=handles["Open macro mapping"],
             visible=(*pane, flag("Mapping state", state, 4)), size=24.0)
     editor.macro_mapping(handles, handles["Field name"], handles["Mapping error"])
 
@@ -183,8 +180,8 @@ def patch(package):
                     (handles["Delete"], (flag("Has remove"), flag("Can paste", 0))),
                     (handles["Paste branch"], (flag("Can paste"),)), (handles["Cancel"], (flag("Can paste"),)))
     add("Status", (56, 593, 665, 31), handles["Status"], visible=pane, size=20.)
-    add("Export label", (795, 324, 173, 24), handles["Audio export"], visible=(*pane, flag("Has selection")), size=19.0)
-    add("Audio export", (795, 349, 173, 20), handles["Audio export"], action="Q-Link",
+    add("Export label", (998, 324, 242, 24), handles["Audio export"], visible=(*pane, flag("Has selection")), size=19.0)
+    add("Audio export", (998, 349, 242, 20), handles["Audio export"], action="Q-Link",
         slider="wide", visible=(*pane, flag("Has selection")))
 
     editor.categories([handles[f"Show {name}"] for name in ("Create", "Modify", "Combine")],
@@ -212,6 +209,7 @@ def patch(package):
     readouts = {"Selection name", "Field name", "Field value", "Status", "Edit mode"}
     readouts.update(f"card {i}" for i in range(DETAIL.columns * DETAIL.rows))
     readouts.update(f"Overview block {i}" for i in range(OVERVIEW.columns * OVERVIEW.rows))
+    readouts.update(f"Compact block {i}" for i in range(COMPACT.columns * COMPACT.rows))
     readouts.update(f"Property label {i}" for i in range(4))
     readouts.update(f"Card value {i}" for i in range(DETAIL.columns * DETAIL.rows * 3))
     remove = {f"Parameter {handles[name]}" for name in readouts}

@@ -54,6 +54,7 @@ class CardGrid:
 
 DETAIL = CardGrid("detail", 3, 3, 214, 224, 142, 130, 77, 28, 116, 9, 38)
 OVERVIEW = CardGrid("overview", 4, 5, 158, 168, 92, 84, 84, 15, 76, 13, 24)
+COMPACT = CardGrid("compact", 5, 6, 127, 137, 76, 69, 90, 13, 62, 11, 20)
 STACK_LEFT = 58
 EDGE_TILE_WIDTH = 16
 
@@ -203,7 +204,7 @@ def shell_mask(grid, width, studs=0, socket=0, clip=0):
     padding = EDGE_TILE_WIDTH * 2
     shape = Image.new("L", (width * 2 + 2 * padding, grid.height * 2))
     mask = ImageDraw.Draw(shape)
-    overview = grid == OVERVIEW
+    overview = grid != DETAIL
     radius = 16 if overview else 24
     tab = 16 if overview else 24
     mask.rounded_rectangle((padding + (-padding if clip & 1 else 4), 16 if overview else 24,
@@ -252,7 +253,9 @@ def card_grid_art(folder, fonts, grid):
         )
         for piece, top, bottom, variants in sections:
             tile_height = bottom - top
-            strip = Image.new("RGBA", (width, tile_height * len(variants) * 8))
+            compact_studs = grid == COMPACT and piece == "studs"
+            strips = [Image.new("RGBA", (width, tile_height * len(variants) * (1 if compact_studs else 8)))
+                      for _ in range(8 if compact_studs else 1)]
             for variant, (studs, socket) in enumerate(variants):
                 shape = shell_mask(grid, width, studs, socket)
                 crop = (padding, top * 2, padding + width * 2, bottom * 2)
@@ -264,8 +267,12 @@ def card_grid_art(folder, fonts, grid):
                         ImageDraw.Draw(frame).text((32, 6), label.upper(),
                                                    font=ImageFont.truetype(str(fonts), 30), fill=edge, anchor="lt")
                     frame = frame.resize((width, tile_height), Image.Resampling.LANCZOS)
-                    strip.paste(frame, (0, (body * len(variants) + variant) * tile_height))
-            strip.save(folder / f"{prefix}-{piece}.png")
+                    bank = body if compact_studs else 0
+                    frame_index = variant if compact_studs else body * len(variants) + variant
+                    strips[bank].paste(frame, (0, frame_index * tile_height))
+            for bank, strip in enumerate(strips):
+                suffix = f"-{bank}" if compact_studs else ""
+                strip.save(folder / f"{prefix}-{piece}{suffix}.png")
 
         for side in ("above", "below"):
             top, bottom = grid.peek_slice(side)
@@ -357,9 +364,20 @@ class StackSkin:
             grid = card_grid
             width = bounds[2]
             prefix = f"schema-{grid.name}-{span}"
+            if grid == COMPACT:
+                studs = []
+                for bank in range(8):
+                    tile = self.artwork(f"studs {bank}", f"0 0 {width} {grid.top_height}",
+                                        f"{prefix}-studs-{bank}.png", "Studs", len(grid.stud_masks))
+                    tile["bounds"].update(version=2, additionalInvalidatingHandles=[
+                        f"IndexedEnabling/{bank}/8/Parameter {art[0]}"
+                    ])
+                    studs.append(tile)
+            else:
+                studs = [self.artwork("studs", f"0 0 {width} {grid.top_height}",
+                                     f"{prefix}-studs.png", "Studs", len(grid.stud_masks) * 8)]
             children[:0] = [
-                self.artwork("studs", f"0 0 {width} {grid.top_height}",
-                        f"{prefix}-studs.png", "Studs", len(grid.stud_masks) * 8),
+                *studs,
                 self.artwork("shell", f"0 {grid.top_height} {width} {grid.bottom_y - grid.top_height}",
                         f"{prefix}-body.png", "Body", 8),
                 self.artwork("socket", f"0 {grid.bottom_y} {width} {grid.height - grid.bottom_y}",
@@ -370,7 +388,7 @@ class StackSkin:
                     children.insert(-1, self.artwork(f"Clipped {side}", f"{x} 0 {EDGE_TILE_WIDTH} {grid.height}",
                                                f"schema-{grid.name}-edge-{side}.png", "Clip", 25))
         if activity is not None:
-            activity_bounds = "16 105 128 21" if card_grid == DETAIL else "14 62 100 16"
+            activity_bounds = {DETAIL: "16 105 128 21", OVERVIEW: "14 62 100 16", COMPACT: "12 49 80 13"}[card_grid]
             children.append(self.artwork("Live output", activity_bounds, "schema-activity.png", "Activity", 38))
         if card_values is not None:
             label["bounds"]["bounds"] = f"18 54 {bounds[2] - 36} 30"
@@ -468,10 +486,10 @@ class StackSkin:
         row, column = divmod(cell, grid.columns)
         x = STACK_LEFT + column * grid.column_pitch
         y = grid.first_y + row * grid.row_pitch
-        name = "Overview cell" if grid == OVERVIEW else "Cell"
+        name = f"{grid.name.title()} cell"
         self.add(f"{name} {cell} {span}", (x, y, grid.width(span), grid.height),
-                 hit, action="Toggle Switch", art=art, size=22.0 if grid == OVERVIEW else 32.0,
-                 centered=grid == OVERVIEW, visible=visible, activity=activity, card_grid=grid, span=span,
+                 hit, action="Toggle Switch", art=art, size=18.0 if grid == COMPACT else 22.0 if grid == OVERVIEW else 32.0,
+                 centered=grid != DETAIL, visible=visible, activity=activity, card_grid=grid, span=span,
                  card_values=values, clipped=clipped)
 
     def categories(self, actions, category_handle, visible):
@@ -480,15 +498,36 @@ class StackSkin:
                      action, action="Toggle Switch", visible=visible,
                      strip=(f"schema-category-{category}.png", category_handle, len(CATEGORIES)))
 
-    def zoom_controls(self, overview_handle):
-        for step, caption in enumerate(("Zoom out", "Zoom in")):
-            self.add(caption, (352, 18, 172, 50), overview_handle, caption, "Toggle Switch",
-                     visible=((overview_handle, step, 2),))
+    def zoom_controls(self, handles):
+        level = handles["Overview"]
+        for step, caption in enumerate(("Detail", "Overview", "Compact")):
+            shown = ((level, step, 3),)
+            self.add(f"Zoom level {step}", (108, 18, 106, 50), level, caption, visible=shown,
+                     centered=True, size=21.0)
+            for direction, x, available, glyph in (
+                ("out", 48, step < 2, "−"), ("in", 220, step > 0, "+"),
+            ):
+                self.add(f"Zoom {direction} {step}", (x, 18, 54, 50), handles[f"Stack zoom {direction}"],
+                         glyph, "Toggle Switch" if available else None, visible=shown, centered=True, size=28.0)
+
+    def fold_control(self, handles, visible):
+        for state, title in ((1, "Fold branch"), (2, "Unfold branch")):
+            self.add(title, (419, 18, 149, 50), handles["Fold selected branch"], title, "Toggle Switch",
+                     visible=(*visible, (handles["Branch fold state"], state, 3)), size=20.0, centered=True)
+
+    def overview_cards(self, grid, prefix, handles, visible):
+        for cell in range(grid.columns * grid.rows):
+            hit = handles[f"{prefix} block {cell}"]
+            art = tuple(handles[f"{prefix} {part} {cell}"] for part in ("body", "studs", "socket"))
+            for span in range(1, grid.columns - cell % grid.columns + 1):
+                self.card(grid, cell, span, hit, art,
+                    (*visible, (handles[f"{prefix} span {cell}"], span, grid.columns + 1)),
+                    activity=handles[f"{prefix} activity {cell}"], clipped=handles[f"{prefix} edge {cell}"])
 
     def input_marker(self, grid, handle, visible):
         # A row has its boundaries and centres, followed by two offscreen directions.
         edge = 2 * grid.columns
-        states = 1 + OVERVIEW.rows * (2 * OVERVIEW.columns + 3)
+        states = 1 + COMPACT.rows * (2 * COMPACT.columns + 3)
         for row in range(grid.rows):
             y = grid.first_y + row * grid.row_pitch + grid.top_height // 2 - 23
             for position in range(edge + 3):
@@ -533,8 +572,15 @@ class StackSkin:
         active = ((mode, 1, 2),)
         self.add("Mapping heading", (796, 18, 444, 64), heading, "Macro mapping", visible=active, size=40.0)
         self.add("Mapping property", (796, 86, 444, 48), heading, visible=active, size=30.0)
-        for title, index, y in (("Macro", "Mapping lane", 147), ("At 0%", "Mapping start", 223),
-                                ("At 100%", "Mapping end", 299)):
+        lane = handles["Mapping lane"]
+        self.add("Macro lane heading", (796, 139, 154, 34), lane, "Q4   Macro", visible=active)
+        self.add("Macro lane value", (1000, 139, 240, 34), lane, visible=active)
+        self.add("Macro lane slider", (914, 172, 326, 29), lane, action="Q-Link",
+                 visible=active, slider="wide")
+        for index in range(8):
+            self.add(f"Macro lane tick {index + 1}", (904 + round(324 * index / 7), 201, 20, 24),
+                     lane, str(index + 1), visible=active, centered=True, size=18.0)
+        for title, index, y in (("At 0%", "Mapping start", 230), ("At 100%", "Mapping end", 307)):
             self.add(f"{index} caption", (796, y, 125, 32), handles[index], title, visible=active)
             self.add(f"{index} value", (1000, y, 240, 32), handles[index], visible=active)
             self.add(index, (914, y + 33, 326, 37), handles[index], action="Q-Link", visible=active,

@@ -23,6 +23,8 @@ constexpr int Columns = 3, Rows = 3, Cells = 12, VoiceCount = 8;
 constexpr int StudMaskCount = 13, SocketCount = 6;
 constexpr int OverviewColumns = 4, OverviewRows = 5, OverviewCells = OverviewColumns * OverviewRows;
 constexpr int OverviewStudMaskCount = 34, OverviewSocketCount = 8;
+constexpr int CompactColumns = 5, CompactRows = 6, CompactCells = CompactColumns * CompactRows;
+constexpr int CompactStudMaskCount = 89, CompactSocketCount = 10;
 enum Param {
     Level, Block, Field, Value, Scroll, Previous, Next, PreviousField, NextField,
     AddInput, Wrap, Exchange, Remove, Mark, Paste, Cancel, Category,
@@ -48,6 +50,11 @@ enum Param {
     MacroFirst, MacroEnd = MacroFirst + MacroCount,
     MacroMappingState = MacroEnd, MacroMappingMode, MacroMappingOpen, MacroMappingLane, MacroMappingA, MacroMappingB,
     MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo, MacroMappingError, ExportSlot, PadEdit, MacroChoice, MacroTargetsFirst,
+    ZoomOut = MacroTargetsFirst + MacroCount, ZoomIn, FoldBranch, FoldState,
+    CompactHitFirst, CompactSpanFirst = CompactHitFirst + CompactCells,
+    CompactBodyFirst = CompactSpanFirst + CompactCells, CompactStudFirst = CompactBodyFirst + CompactCells,
+    CompactSocketFirst = CompactStudFirst + CompactCells, CompactClipFirst = CompactSocketFirst + CompactCells,
+    CompactActivityFirst = CompactClipFirst + CompactCells,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -128,7 +135,7 @@ public:
             addParam(intParam(("seam" + std::to_string(i)).c_str(),
                 ("Selected seam " + std::to_string(i)).c_str(), 0, SocketCount - 1, 0));
         addFlag("Picker active");
-        addParam(boolParam("overview", "Overview", false));
+        addParam(intParam("overview", "Overview", 0, 2, 0));
         addParam(boolParam("live_feedback", "Live feedback", true));
         addParam(boolParam("show_scope", "Show scope", true));
         addGridParams("Scope kind", 1, 2);
@@ -146,7 +153,7 @@ public:
         addFlag("Slot position");
         addFlag("Next slot");
         addFlag("Has slots");
-        addParam(intParam("input_marker", "Selected input marker", 0, OverviewRows * (2 * OverviewColumns + 3), 0));
+        addParam(intParam("input_marker", "Selected input marker", 0, CompactRows * (2 * CompactColumns + 3), 0));
         for (int lane = 1; lane <= MacroCount; ++lane) {
             const auto id = "macro_" + std::to_string(lane);
             const auto name = "Macro " + std::to_string(lane);
@@ -176,6 +183,17 @@ public:
             const auto name = "Macro targets " + std::to_string(lane);
             panel(intParam(id.c_str(), name.c_str(), 0, 1, 0));
         }
+        panel(boolParam("zoom_out", "Stack zoom out", false));
+        panel(boolParam("zoom_in", "Stack zoom in", false));
+        panel(boolParam("branch_fold", "Fold selected branch", false));
+        panel(intParam("branch_fold_state", "Branch fold state", 0, 2, 0));
+        addGridParams("Compact block", CompactCells, 1);
+        addGridParams("Compact span", CompactCells, CompactColumns);
+        addGridParams("Compact body", CompactCells, 7);
+        addGridParams("Compact studs", CompactCells, CompactStudMaskCount - 1);
+        addGridParams("Compact socket", CompactCells, 8 * CompactSocketCount - 1);
+        addGridParams("Compact edge", CompactCells, 24);
+        addGridParams("Compact activity", CompactCells, 37);
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -336,6 +354,22 @@ public:
             padEpoch_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
+        if ((index >= ZoomOut && index <= FoldBranch) || (index >= CompactHitFirst && index < CompactSpanFirst)) {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            if (!publishing_ && value >= .5f) {
+                publishing_ = true;
+                if (index == ZoomOut || index == ZoomIn) {
+                    show(Zoom, std::clamp(getInt(Zoom) + (index == ZoomOut ? 1 : -1), 0, 2));
+                    followSelection();
+                } else {
+                    action(index);
+                }
+                show(index, 0);
+                refreshPanel();
+                publishing_ = false;
+            }
+            return;
+        }
         if (index >= MacroFirst) {
             if (index == MacroChoice) {
                 const std::lock_guard<std::recursive_mutex> lock(editor_);
@@ -374,18 +408,20 @@ public:
             (index >= ScopeKind && !overviewHit && index != SlotDial && index != NextSlot))
             return;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
-        if (publishing_ || !std::isfinite(value) || getBool(MacroMappingMode)) return;
+        if (publishing_ || !std::isfinite(value) || (getBool(MacroMappingMode) && index != SlotDial)) return;
         publishing_ = true;
         if (index == Zoom) {
             followSelection();
         } else if (index == SlotDial) {
-            if (edit_ == Edit::None && slotLimit_ > 0) {
+            const bool mapping = getBool(MacroMappingMode);
+            if (mapping || (edit_ == Edit::None && slotLimit_ > 0)) {
                 slotDial_.move(static_cast<int>(value));
                 const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 const int step = slotDial_.take(now);
                 if (step) {
-                    slot_ = stackStep(slot_, slotLimit_, step);
+                    if (mapping) show(MacroMappingLane, std::clamp(getInt(MacroMappingLane) + step, 1, MacroCount));
+                    else slot_ = stackStep(slot_, slotLimit_, step);
                     slotDial_.recenter();
                     show(SlotDial, StackDial::Center);
                 }
@@ -422,8 +458,14 @@ public:
             result = value == 0 ? "Export off" : "Export " + std::to_string(static_cast<int>(value));
             return true;
         }
-        if (index == MacroMappingLane) {
-            result = "Macro " + std::to_string(static_cast<int>(value));
+        if (index == MacroMappingOpen) {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            const auto lane = graph_.contains(selected_) ? graph_.nodes[selected_].macro[field_].lane : 0;
+            result = lane == 0 ? "Assign macro" : "Edit Macro " + std::to_string(lane);
+            return true;
+        }
+        if (index == MacroMappingLane || (index == SlotDial && getBool(MacroMappingMode))) {
+            result = "Macro " + std::to_string(index == SlotDial ? getInt(MacroMappingLane) : static_cast<int>(value));
             return true;
         }
         if (index == MacroMappingA || index == MacroMappingB) {
@@ -438,14 +480,15 @@ public:
         }
         const bool card = index >= CellFirst && index < SpanFirst;
         const bool overviewCard = index >= OverviewHitFirst && index < OverviewSpanFirst;
+        const bool compactCard = index >= CompactHitFirst && index < CompactSpanFirst;
         const bool cardValue = index >= CardValueFirst && index < SeamFirst;
         const bool propertyLabel = index >= PropertyLabelFirst && index < CardValueFirst;
         if (!(index == SelectedName || index == FieldName || index == FieldValue || index == Status ||
               index == Editing || index == SlotPosition || index == SlotDial ||
-              card || overviewCard || cardValue || propertyLabel)) return false;
+              card || overviewCard || compactCard || cardValue || propertyLabel)) return false;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
-        if (card || overviewCard) {
-            const int node = visible_[index - (card ? CellFirst : OverviewHitFirst)];
+        if (card || overviewCard || compactCard) {
+            const int node = visible_[index - (card ? CellFirst : compactCard ? CompactHitFirst : OverviewHitFirst)];
             result = graph_.contains(node) ? definition(graph_.nodes[node].kind).name : "";
         } else if (cardValue) {
             const int offset = index - CardValueFirst;
@@ -492,6 +535,7 @@ public:
     {
         const std::lock_guard<std::recursive_mutex> lock(editor_);
         if (!graph_.decode(bytes, size)) return;
+        folded_.fill(0);
         show(MacroMappingMode, 0);
         show(PadEdit, 0);
         padEpoch_.fetch_add(1, std::memory_order_relaxed);
@@ -528,7 +572,11 @@ private:
 
     View view() const
     {
-        if (getBool(Zoom))
+        if (getInt(Zoom) == 2)
+            return {CompactColumns, CompactRows, CompactCells, CompactHitFirst, CompactSpanFirst, CompactBodyFirst,
+                    CompactStudFirst, CompactSocketFirst, CompactClipFirst, CompactActivityFirst,
+                    CompactStudMaskCount, CompactSocketCount};
+        if (getInt(Zoom) == 1)
             return {OverviewColumns, OverviewRows, OverviewCells, OverviewHitFirst, OverviewSpanFirst,
                     OverviewStyleFirst, OverviewStudFirst, OverviewSocketFirst, OverviewClipFirst,
                     OverviewActivityFirst, OverviewStudMaskCount, OverviewSocketCount};
@@ -555,7 +603,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 107;
+        info.version = 108;
         return info;
     }
 
@@ -616,22 +664,29 @@ private:
         }
     }
 
+    bool folded(int index) const
+    {
+        return graph_.contains(index) && folded_[index] == graph_.nodes[index].generation;
+    }
+
     int layout(int index, int x, int depth, int& deepest)
     {
         deepest = std::max(depth, deepest);
         order_[count_++] = index;
         std::array<int, 4> inputs{};
-        const int count = graph_.children(index, inputs);
+        const int count = folded(index) ? 0 : graph_.children(index, inputs);
         int width = 0;
         for (int i = 0; i < count; ++i) width += layout(inputs[i], x + width, depth + 1, deepest);
         tiles_[index] = {x, depth, std::max(1, width)};
         return tiles_[index].width;
     }
 
-    void commit(bool follow = true)
+    void commit(bool follow = true, bool graphChanged = true)
     {
-        mailbox_.publish(graph_.compile());
-        refreshMacroTargets();
+        if (graphChanged) {
+            mailbox_.publish(graph_.compile());
+            refreshMacroTargets();
+        }
         count_ = 0;
         int deepest = 0;
         columns_ = graph_.root >= 0 ? layout(graph_.root, 0, 0, deepest) : 1;
@@ -820,7 +875,13 @@ private:
             } else if (selected_ >= 0) edit_ = Edit::Remove;
         } else if (edit_ == Edit::None) {
             const auto viewport = view();
-            if (index >= viewport.hit && index < viewport.hit + viewport.cells)
+            if (index == FoldBranch && graph_.contains(selected_)) {
+                std::array<int, 4> children{};
+                if (graph_.children(selected_, children) > 0) {
+                    folded_[selected_] = folded(selected_) ? 0 : graph_.nodes[selected_].generation;
+                    commit(true, false);
+                }
+            } else if (index >= viewport.hit && index < viewport.hit + viewport.cells)
                 select(visible_[index - viewport.hit], true);
             else if ((index == Previous || index == Next) && count_) {
                 int at = 0;
@@ -842,6 +903,7 @@ private:
                 message_ = Message::MoveReady;
             } else if (index == Paste && marked_ >= 0) {
                 if (graph_.move(marked_, selected_, slot_)) {
+                    folded_[selected_] = 0;
                     selected_ = marked_;
                     marked_ = -1;
                     message_ = Message::None;
@@ -857,7 +919,10 @@ private:
     void choose(Kind kind)
     {
         int result = -1;
-        if (edit_ == Edit::Add) result = graph_.add(selected_, kind, slot_);
+        if (edit_ == Edit::Add) {
+            result = graph_.add(selected_, kind, slot_);
+            if (result >= 0 && selected_ >= 0) folded_[selected_] = 0;
+        }
         else if (edit_ == Edit::Wrap) result = graph_.wrap(selected_, kind);
         else if (edit_ == Edit::Exchange && graph_.exchange(selected_, kind)) result = selected_;
         if (result < 0) {
@@ -891,7 +956,7 @@ private:
         visible_.fill(-1);
         offsetX_ = std::clamp(offsetX_, 0, std::max(0, columns_ - viewport.columns));
         offsetY_ = std::clamp(offsetY_, 0, std::max(0, rows_ - viewport.rows));
-        std::array<int, OverviewCells> spans{}, styles{}, studs{}, sockets{}, clips{}, seams{};
+        std::array<int, CompactCells> spans{}, styles{}, studs{}, sockets{}, clips{}, seams{};
         for (int i = 0; i < count_; ++i) {
             const int index = order_[i];
             const auto& tile = tiles_[index];
@@ -908,7 +973,7 @@ private:
                 sockets[cell] = socket + 1;
             if (index == selected_) seams[cell] = sockets[cell];
             std::array<int, 4> inputs{};
-            const int count = graph_.children(index, inputs);
+            const int count = folded(index) ? 0 : graph_.children(index, inputs);
             for (int child = 0; child < count; ++child) {
                 const auto& input = tiles_[inputs[child]];
                 const int stud = 2 * (input.x - left) + input.width - 1;
@@ -918,7 +983,7 @@ private:
         for (int cell = 0; cell < viewport.cells; ++cell) {
             show(viewport.span + cell, static_cast<float>(spans[cell]));
             show(viewport.body + cell, static_cast<float>(styles[cell]));
-            show(viewport.studs + cell, static_cast<float>(styles[cell] * viewport.masks + studFrame(studs[cell])));
+            show(viewport.studs + cell, static_cast<float>((viewport.columns == CompactColumns ? 0 : styles[cell] * viewport.masks) + studFrame(studs[cell])));
             show(viewport.socket + cell, static_cast<float>(styles[cell] * viewport.sockets + sockets[cell]));
             show(viewport.clip + cell, static_cast<float>(clips[cell] ? 1 + (clips[cell] - 1) * 8 + styles[cell] : 0));
             notifyHostParameterChanged(viewport.hit + cell);
@@ -938,8 +1003,10 @@ private:
             show(SlotDial, StackDial::Center);
         }
         slot_ = std::min(slot_, slotLimit_);
-        show(HasSlots, type.inputs > 0);
-        show(InputMarker, selected_ >= 0 && type.inputs > 0 ? inputMarker(viewport, children) : 0);
+        const bool isFolded = folded(selected_);
+        show(FoldState, inputs > 0 ? isFolded ? 2 : 1 : 0);
+        show(HasSlots, type.inputs > 0 && !isFolded);
+        show(InputMarker, selected_ >= 0 && type.inputs > 0 && !isFolded ? inputMarker(viewport, children) : 0);
         show(HasSelection, selected_ >= 0);
         show(HasField, type.count > 0);
         show(ExportSlot, graph_.contains(selected_) ? graph_.nodes[selected_].exportSlot : 0);
@@ -947,7 +1014,8 @@ private:
         const bool mapped = eligible && graph_.nodes[selected_].macro[field_].lane != 0;
         show(MacroMappingState, mapped ? 2 : eligible ? 1 : 0);
         show(MacroMappingCanUndo, canUndoMapping());
-        show(HasAdd, count_ < Capacity && (selected_ < 0 || inputs < type.inputs));
+        notifyHostParameterChanged(MacroMappingOpen);
+        show(HasAdd, std::any_of(graph_.nodes.begin(), graph_.nodes.end(), [](const auto& node) { return node.kind == Kind::Empty; }) && (selected_ < 0 || inputs < type.inputs));
         show(HasRemove, selected_ >= 0 && inputs <= 1);
         show(CanMark, selected_ >= 0 && selected_ != graph_.root && marked_ < 0);
         show(CanPaste, marked_ >= 0);
@@ -1040,7 +1108,7 @@ private:
             }
 #endif
             const bool live = getBool(Live);
-            std::array<int, OverviewCells> visible;
+            std::array<int, CompactCells> visible;
             View viewport;
             unsigned probe;
             {
@@ -1112,8 +1180,9 @@ private:
     ProgramMailbox mailbox_;
     std::recursive_mutex editor_;
     std::array<Tile, Capacity> tiles_{};
+    std::array<uint32_t, Capacity> folded_{};
     std::array<int, Capacity> order_{};
-    std::array<int, OverviewCells> visible_{};
+    std::array<int, CompactCells> visible_{};
     int selected_ = -1, marked_ = -1, field_ = 0;
     int slot_ = 0, slotLimit_ = 0, slotOwner_ = -2;
     StackDial slotDial_;

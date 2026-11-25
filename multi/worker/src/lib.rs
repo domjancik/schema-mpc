@@ -68,6 +68,7 @@ struct Session {
     engine: Engine,
     revision: u64,
     marked_branch: Option<(usize, u64, u64)>,
+    folded_branches: std::collections::BTreeSet<(usize, u64)>,
     beats: f64,
     bpm: f64,
     macros: Option<[f32; MACRO_NAMES.len()]>,
@@ -99,7 +100,7 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, beats: 0., bpm: 120., macros: None, audio_exports: None, midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None })
+        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None, midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None })
     }
 
     fn document(&self) -> &Project {
@@ -128,6 +129,7 @@ impl Session {
         }
         project.output.enabled = false;
         self.engine = mpc_engine(project)?;
+        self.folded_branches.clear();
         self.macros = None;
         self.macro_clear_undo = None;
         self.audio_exports = None;

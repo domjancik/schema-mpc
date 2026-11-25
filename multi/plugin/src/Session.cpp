@@ -54,10 +54,12 @@ extern "C" size_t schema_session_catalog_size();
 extern "C" size_t schema_session_candidate(uint32_t, float);
 extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" int32_t schema_session_stack_row(const GraphHandle*, size_t, size_t, size_t);
-extern "C" void schema_session_grid_view(const GraphHandle*, size_t, size_t, bool, int32_t*);
-extern "C" size_t schema_session_grid_input_marker(const GraphHandle*, size_t, size_t, size_t, bool);
+extern "C" void schema_session_grid_view(const GraphHandle*, size_t, size_t, uint32_t, int32_t*);
+extern "C" uint32_t schema_session_grid_fold(const GraphHandle*, size_t, size_t, bool);
+extern "C" size_t schema_session_grid_step(const GraphHandle*, size_t, size_t, int32_t);
+extern "C" size_t schema_session_grid_input_marker(const GraphHandle*, size_t, size_t, size_t, uint32_t);
 extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_t, float*);
-extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, bool, uint8_t*);
+extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, uint32_t, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
 extern "C" void schema_session_grid_macro(const GraphHandle*, size_t, size_t, size_t, float*, uint64_t*);
 extern "C" bool schema_session_grid_edit_macro(const GraphHandle*, size_t, size_t, size_t, size_t, size_t,
@@ -69,7 +71,7 @@ extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t
 extern "C" size_t schema_session_grid_catalog(size_t, size_t, size_t);
 extern "C" size_t schema_session_grid_subcategory_count(size_t);
 extern "C" const char* schema_session_grid_subcategory_label(size_t, size_t, size_t*);
-extern "C" int32_t schema_session_grid_neighbor(const GraphHandle*, size_t, size_t, size_t, bool);
+extern "C" int32_t schema_session_grid_neighbor(const GraphHandle*, size_t, size_t, size_t, uint32_t);
 extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_t, size_t, uint32_t, float, uint16_t);
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
 #endif
@@ -254,7 +256,7 @@ public:
         addPanelParam(mpc::choiceParam("apply_artnet", "Apply IP", {"Idle", "Apply"}, 0));
         addPanelParam(mpc::intParam("patch_status", "Patch status", 0, 1, 0));
         addPanelParam(mpc::choiceParam("reset_artnet", "Use SD IP", {"Idle", "Reset"}, 0));
-        addPanelParam(mpc::boolParam("grid_overview", "Overview", false));
+        addPanelParam(mpc::intParam("grid_overview", "Overview", 0, 2, 0));
         addGridParams("detail_clip", "Detail edge", GridCells, 24);
         addGridParams("overview_hit", "Overview block", OverviewCells, 1);
         addGridParams("overview_width", "Overview span", OverviewCells, OverviewColumns);
@@ -286,7 +288,7 @@ public:
         }
         addPanelParam(mpc::intParam("usb_dmx_status", "USB-DMX status", 0, 1, 0));
         addPanelParam(mpc::intParam("input_marker", "Selected input marker", 0,
-            OverviewCells / OverviewColumns * (2 * OverviewColumns + 3), 0));
+            CompactRows * (2 * CompactColumns + 3), 0));
         addPanelParam(mpc::boolParam("midi_io", "MIDI I/O", false));
         addPanelParam(mpc::intParam("midi_io_status", "MIDI I/O status", 0, 1, 0));
         addPanelParam(mpc::intParam("macro_mapping_state", "Mapping state", 0, 3, 0));
@@ -321,6 +323,19 @@ public:
             const auto name = "Macro targets " + std::to_string(lane);
             addPanelParam(mpc::intParam(id.c_str(), name.c_str(), 0, 1, 0));
         }
+        addPanelParam(mpc::boolParam("zoom_out", "Stack zoom out", false));
+        addPanelParam(mpc::boolParam("zoom_in", "Stack zoom in", false));
+        addPanelParam(mpc::boolParam("branch_fold", "Fold selected branch", false));
+        addPanelParam(mpc::intParam("branch_fold_state", "Branch fold state", 0, 2, 0));
+        addGridParams("compact_hit", "Compact block", CompactCells, 1);
+        addGridParams("compact_width", "Compact span", CompactCells, CompactColumns);
+        addGridParams("compact_body", "Compact body", CompactCells, 7);
+        addGridParams("compact_studs", "Compact studs", CompactCells, CompactStudMasks - 1);
+        addGridParams("compact_socket", "Compact socket", CompactCells, 8 * (2 * CompactColumns) - 1);
+        addGridParams("compact_clip", "Compact edge", CompactCells, 24);
+        addGridParams("compact_activity", "Compact activity", CompactCells, 37);
+        addGridParams("compact_peek_width", "Compact peek span", 2 * CompactColumns, CompactColumns);
+        addGridParams("compact_peek_body", "Compact peek shell", 2 * CompactColumns, 31);
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -461,6 +476,8 @@ public:
             (index == Commit || index == Insert || index == Reorder ||
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
              index == ApplyArtTarget || index == ResetArtTarget || index == MacroMappingOpen ||
+             (index >= ZoomOut && index <= FoldBranch) ||
+             (index >= CompactHitFirst && index < CompactWidthFirst) ||
              (index >= MacroMappingApply && index <= MacroMappingCancel) ||
              (index >= StackFirst && index <= StackNextPage) || gridCellControl(index) >= 0 ||
              (index >= OverviewHitFirst && index < OverviewWidthFirst) ||
@@ -523,8 +540,13 @@ public:
             out = reinterpret_cast<const char*>(label);
             return true;
         }
-        if (index == MacroMappingLane) {
-            out = "Macro " + std::to_string(static_cast<int>(value));
+        if (index == MacroMappingOpen) {
+            const int lane = assignedMacro_.load(std::memory_order_relaxed);
+            out = lane == 0 ? "Assign macro" : "Edit Macro " + std::to_string(lane);
+            return true;
+        }
+        if (index == MacroMappingLane || (index == StackInputDial && getBool(MacroMappingMode))) {
+            out = "Macro " + std::to_string(index == StackInputDial ? getInt(MacroMappingLane) : static_cast<int>(value));
             return true;
         }
         if (index == MacroMappingA || index == MacroMappingB) {
@@ -675,10 +697,11 @@ public:
             out.append(label, length);
             return true;
         }
-        if (index >= OverviewHitFirst && index < OverviewWidthFirst) {
+        const bool compactHit = index >= CompactHitFirst && index < CompactWidthFirst;
+        if (compactHit || (index >= OverviewHitFirst && index < OverviewWidthFirst)) {
             uint8_t label[48]{};
-            schema_session_editor_label(graph_, 24, getInt(Fixture), getInt(Block), 0,
-                                        index - OverviewHitFirst, label, sizeof(label));
+            schema_session_editor_label(graph_, compactHit ? 28 : 24, getInt(Fixture), getInt(Block), 0,
+                                        index - (compactHit ? CompactHitFirst : OverviewHitFirst), label, sizeof(label));
             out = reinterpret_cast<const char*>(label);
             return true;
         }
@@ -760,7 +783,10 @@ public:
 private:
     static constexpr int DetailColumns = 3, GridCells = DetailColumns * 3, GridSpanSlots = 18;
     static constexpr int OverviewColumns = 4, OverviewCells = OverviewColumns * 5, OverviewStudMasks = 34;
-    static constexpr int MaxViewCells = OverviewCells + 2 * OverviewColumns;
+    static constexpr int CompactColumns = 5, CompactRows = 6, CompactCells = CompactColumns * CompactRows;
+    static constexpr int CompactStudMasks = 89, MaxViewCells = CompactColumns * (CompactRows + 2);
+    static int viewColumns(int level) { return DetailColumns + level; }
+    static int viewCells(int level) { return level == 2 ? CompactCells : level == 1 ? OverviewCells : GridCells; }
     static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
     static constexpr int ColorEntryKind = 5, ColorChannels = 4;
     static constexpr const char* ColorChannelNames[]{"Red", "Green", "Blue", "Alpha"};
@@ -811,7 +837,14 @@ private:
            GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size(),
            UsbDmxStatus = ColorPresetEnd, GridInputMarker, MidiIo, MidiIoStatus,
            MacroMappingState, MacroMappingMode, MacroMappingOpen, MacroMappingLane, MacroMappingA, MacroMappingB,
-           MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo, PadEdit, MidiRouteFirst, MacroTargetsFirst = MidiRouteFirst + 16 };
+           MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo, PadEdit, MidiRouteFirst, MacroTargetsFirst = MidiRouteFirst + 16,
+           ZoomOut = MacroTargetsFirst + MacroCount, ZoomIn, FoldBranch, FoldState,
+           CompactHitFirst, CompactWidthFirst = CompactHitFirst + CompactCells,
+           CompactBodyFirst = CompactWidthFirst + CompactCells, CompactStudFirst = CompactBodyFirst + CompactCells,
+           CompactSocketFirst = CompactStudFirst + CompactCells, CompactClipFirst = CompactSocketFirst + CompactCells,
+           CompactActivityFirst = CompactClipFirst + CompactCells,
+           CompactPeekWidthFirst = CompactActivityFirst + CompactCells,
+           CompactPeekBodyFirst = CompactPeekWidthFirst + 2 * CompactColumns };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -844,7 +877,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 137;
+        info.version = 138;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -875,6 +908,9 @@ private:
 #ifdef SCHEMA_SESSION_ARM
         refreshMacroTargets();
         enumField_ = -1;
+        const auto visible = schema_session_grid_step(graph_, getInt(Fixture), getInt(Block), 0);
+        if (getInt(Block) != static_cast<int>(visible))
+            publishPanel(Block, static_cast<float>(visible));
         notifyHostParameterChanged(GridTitle);
         if (getInt(GridPicker) && (getInt(Block) != pickerBlock_ || getInt(Fixture) != pickerFixture_))
             updatePicker(0);
@@ -902,37 +938,39 @@ private:
             : block(packed < 0 ? -1 : packed & 63),
               width(packed < 0 ? 0 : (packed >> 6) & 7),
               body(packed < 0 ? 0 : (packed >> 9) & 7),
-              studs(packed < 0 ? 0 : (packed >> 12) & 63),
-              socket(packed < 0 ? 0 : (packed >> 18) & 7),
-              clip(packed < 0 ? 0 : (packed >> 21) & 3)
+              studs(packed < 0 ? 0 : (packed >> 12) & 127),
+              socket(packed < 0 ? 0 : (packed >> 19) & 15),
+              clip(packed < 0 ? 0 : (packed >> 23) & 3)
         {}
 
         int edgeFrame() const { return clip == 0 ? 0 : 1 + (clip - 1) * 8 + body; }
     };
 
-    std::array<int32_t, MaxViewCells> projectGrid(bool overview) const
+    std::array<int32_t, MaxViewCells> projectGrid(int level) const
     {
         std::array<int32_t, MaxViewCells> cards;
-        schema_session_grid_view(graph_, getInt(Fixture), getInt(Block), overview, cards.data());
+        schema_session_grid_view(graph_, getInt(Fixture), getInt(Block), level, cards.data());
         return cards;
     }
 
     void refreshGridView()
     {
-        const bool overview = getBool(GridOverview);
-        const auto cards = projectGrid(overview);
-        const int columns = overview ? OverviewColumns : DetailColumns;
-        const int cells = overview ? OverviewCells : GridCells;
+        const int level = getInt(GridOverview);
+        const auto cards = projectGrid(level);
+        const int columns = viewColumns(level), cells = viewCells(level);
         int spanSlot = 0;
         for (int cell = 0; cell < cells; ++cell) {
             const ProjectedCard card(cards[columns + cell]);
-            if (overview) {
-                publishPanel(OverviewWidthFirst + cell, card.width);
-                publishPanel(OverviewBodyFirst + cell, card.body);
-                publishPanel(OverviewStudsFirst + cell, card.body * OverviewStudMasks + card.studs);
-                publishPanel(OverviewSocketFirst + cell, card.body * 8 + card.socket);
-                publishPanel(OverviewClipFirst + cell, card.edgeFrame());
-                notifyHostParameterChanged(OverviewHitFirst + cell);
+            if (level != 0) {
+                const bool compact = level == 2;
+                publishPanel((compact ? CompactWidthFirst : OverviewWidthFirst) + cell, card.width);
+                publishPanel((compact ? CompactBodyFirst : OverviewBodyFirst) + cell, card.body);
+                publishPanel((compact ? CompactStudFirst : OverviewStudsFirst) + cell,
+                             (compact ? 0 : card.body * OverviewStudMasks) + card.studs);
+                publishPanel((compact ? CompactSocketFirst : OverviewSocketFirst) + cell,
+                             card.body * 2 * columns + card.socket);
+                publishPanel((compact ? CompactClipFirst : OverviewClipFirst) + cell, card.edgeFrame());
+                notifyHostParameterChanged((compact ? CompactHitFirst : OverviewHitFirst) + cell);
             } else {
                 publishPanel(gridParameter(GridShape, GridShapeExtra, cell), card.body);
                 publishPanel(gridParameter(GridStyle, GridStyleExtra, cell), card.body * 13 + card.studs);
@@ -946,8 +984,8 @@ private:
                 notifyCardValues(cell);
             }
         }
-        const int peekWidth = overview ? OverviewPeekWidthFirst : DetailPeekWidthFirst;
-        const int peekBody = overview ? OverviewPeekBodyFirst : DetailPeekBodyFirst;
+        const int peekWidth = level == 2 ? CompactPeekWidthFirst : level == 1 ? OverviewPeekWidthFirst : DetailPeekWidthFirst;
+        const int peekBody = level == 2 ? CompactPeekBodyFirst : level == 1 ? OverviewPeekBodyFirst : DetailPeekBodyFirst;
         for (int index = 0; index < 2 * columns; ++index) {
             const ProjectedCard card(cards[index < columns ? index : cells + index]);
             publishPanel(peekWidth + index, card.width);
@@ -955,15 +993,16 @@ private:
         }
         for (int edge = 0; edge < 4; ++edge)
             publishPanel(GridEdgeAvailable + edge,
-                schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block), edge, overview) >= 0 ? 1.0f : 0.0f);
+                schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block), edge, level) >= 0 ? 1.0f : 0.0f);
         refreshActivity(getBool(GridActivity));
+        publishPanel(FoldState, schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), false));
         refreshInputMarker();
     }
 
     void refreshInputMarker()
     {
         publishPanel(GridInputMarker, schema_session_grid_input_marker(graph_, getInt(Fixture), getInt(Block),
-            getInt(GridInput), getBool(GridOverview)));
+            getInt(GridInput), getInt(GridOverview)));
     }
 
     void notifyCardValues(int cell)
@@ -1034,6 +1073,8 @@ private:
         float mapping[7]{};
         schema_session_grid_macro(graph_, fixture, block, selected, mapping, nullptr);
         publishPanel(MacroMappingState, mapping[0]);
+        assignedMacro_.store(mapping[0] == 2 ? static_cast<int>(mapping[1]) + 1 : 0, std::memory_order_relaxed);
+        notifyHostParameterChanged(MacroMappingOpen);
         if (getBool(MacroMappingMode) && mappingContext_ != gridContext())
             publishPanel(MacroMappingMode, 0);
         if (getBool(GridEntryKind) && entryContext_ != gridContext())
@@ -1103,8 +1144,10 @@ private:
             if (!step || reset)
                 continue;
             if (parameter == StackBlockDial) {
-                const auto target = schema_session_step(graph_, getInt(Fixture), getInt(Block), step);
+                const auto target = schema_session_grid_step(graph_, getInt(Fixture), getInt(Block), step);
                 publishPanel(Block, static_cast<float>(target));
+            } else if (getBool(MacroMappingMode)) {
+                publishPanel(MacroMappingLane, std::clamp(getInt(MacroMappingLane) + step, 1, 8));
             } else {
                 publishPanel(GridInput, static_cast<float>(stackStep(getInt(GridInput), getInt(GridInputCount), step)));
             }
@@ -1114,12 +1157,12 @@ private:
     void refreshActivity(bool visible)
     {
         uint8_t frames[MaxViewCells]{};
-        const bool overview = getBool(GridOverview);
+        const int level = getInt(GridOverview);
         if (visible)
-            schema_session_grid_feedback(graph_, getInt(Fixture), getInt(Block), overview, frames);
-        const int cells = overview ? OverviewCells : GridCells;
+            schema_session_grid_feedback(graph_, getInt(Fixture), getInt(Block), level, frames);
+        const int cells = viewCells(level);
         for (int cell = 0; cell < cells; ++cell)
-            publishPanel(overview ? OverviewActivityFirst + cell : gridParameter(GridActivityFirst, GridActivityExtra, cell),
+            publishPanel(level == 2 ? CompactActivityFirst + cell : level == 1 ? OverviewActivityFirst + cell : gridParameter(GridActivityFirst, GridActivityExtra, cell),
                          frames[cell]);
     }
 
@@ -1146,8 +1189,11 @@ private:
             result = schema_session_grid_branch(graph_, fixture, block, action);
             if (result >= 0) {
                 publishPanel(GridMoving, action == 1 ? 1.0f : 0.0f);
-                if (action == 2)
+                if (action == 2) {
+                    if (schema_session_grid_fold(graph_, fixture, block, false) == 2)
+                        schema_session_grid_fold(graph_, fixture, block, true);
                     publishPanel(Block, static_cast<float>(result));
+                }
             }
         }
         publishPanel(control, 0);
@@ -1228,6 +1274,10 @@ private:
     {
         int mode = getInt(GridPicker);
         if (control == GridAdd || control == GridInsert || control == GridExchange) {
+            if (control == GridAdd && getInt(FoldState) == 2) {
+                schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), true);
+                refreshGridView();
+            }
             pickerBlock_ = getInt(Block);
             pickerFixture_ = getInt(Fixture);
             gridCatalogPage_.store(0, std::memory_order_relaxed);
@@ -1529,6 +1579,18 @@ private:
     {
         const int control = request / 8;
         const int choice = request % 8;
+        if (control == ZoomIn || control == ZoomOut) {
+            publishPanel(GridOverview, std::clamp(getInt(GridOverview) + (control == ZoomOut ? 1 : -1), 0, 2));
+            publishPanel(control, 0);
+            return;
+        }
+        if (control == FoldBranch) {
+            schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), true);
+            publishPanel(control, 0);
+            refreshGridView();
+            requestDisplayUpdate();
+            return;
+        }
         if (control == MacroMappingOpen || (control >= MacroMappingApply && control <= MacroMappingCancel)) {
             runMacroMapping(control);
             return;
@@ -1549,18 +1611,20 @@ private:
         }
         if (control >= GridEdgeFirst && control < GridEdgeAvailable) {
             const int target = schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block),
-                                                            control - GridEdgeFirst, getBool(GridOverview));
+                                                            control - GridEdgeFirst, getInt(GridOverview));
             if (target >= 0)
                 publishPanel(Block, static_cast<float>(target));
             publishPanel(control, 0);
             return;
         }
-        const bool overviewCell = control >= OverviewHitFirst && control < OverviewWidthFirst;
-        const int cell = overviewCell ? control - OverviewHitFirst : gridCellControl(control);
+        const int hitLevel = control >= CompactHitFirst && control < CompactWidthFirst ? 2 :
+                             control >= OverviewHitFirst && control < OverviewWidthFirst ? 1 : 0;
+        const int cell = hitLevel == 2 ? control - CompactHitFirst :
+                         hitLevel == 1 ? control - OverviewHitFirst : gridCellControl(control);
         if (cell >= 0) {
-            if (overviewCell == getBool(GridOverview)) {
-                const auto cards = projectGrid(overviewCell);
-                const auto target = ProjectedCard(cards[(overviewCell ? OverviewColumns : DetailColumns) + cell]).block;
+            if (hitLevel == getInt(GridOverview)) {
+                const auto cards = projectGrid(hitLevel);
+                const auto target = ProjectedCard(cards[viewColumns(hitLevel) + cell]).block;
                 if (target >= 0)
                     publishPanel(Block, static_cast<float>(target));
             }
@@ -1575,7 +1639,7 @@ private:
             } else {
                 const int step = control == Browse ? (choice == 1 ? -1 : 1) :
                     (control == StackPrevPage ? -5 : 5);
-                selection = static_cast<int>(schema_session_step(graph_, getInt(Fixture), getInt(Block), step));
+                selection = static_cast<int>(schema_session_grid_step(graph_, getInt(Fixture), getInt(Block), step));
             }
             if (selection >= 0)
                 set(Block, static_cast<float>(selection));
@@ -1697,10 +1761,9 @@ private:
             return;
         }
         if (picker != 0) return;
-        const bool overview = getBool(GridOverview);
-        const auto cards = projectGrid(overview);
-        const int columns = overview ? OverviewColumns : DetailColumns;
-        const int cells = overview ? OverviewCells : GridCells;
+        const int level = getInt(GridOverview);
+        const auto cards = projectGrid(level);
+        const int columns = viewColumns(level), cells = viewCells(level);
         for (int cell = 0; cell < cells; ++cell) {
             const auto candidate = ProjectedCard(cards[columns + cell]).block;
             if (candidate < 0) continue;
@@ -2136,6 +2199,7 @@ private:
     StackPadQueue padQueue_;
     std::atomic<bool> recording_{false};
     std::atomic<uint32_t> padEpoch_{0};
+    std::atomic<int> assignedMacro_{0};
     unsigned mappingContext_{0};
     uint64_t mappingRevision_{0};
     float mappingLow_{0}, mappingHigh_{1};

@@ -8,7 +8,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from stack_skin import (macro_tab, CATEGORIES, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
+from stack_skin import (macro_tab, CATEGORIES, COMPACT, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
                         STACK_LEFT, StackSkin, card_grid_art, grid_art, stack_controls_art)
 
 
@@ -123,6 +123,7 @@ def stack_tab(tab):
     grid_art(folder)
     card_grid_art(folder, fonts, DETAIL)
     card_grid_art(folder, fonts, OVERVIEW)
+    card_grid_art(folder, fonts, COMPACT)
     stack_controls_art(folder, fonts)
     params = json.loads((folder.parent.parent / "params.json").read_text(encoding="utf-8"))["params"]
     handles = {param["name"]: param["index"] for param in params}
@@ -134,11 +135,11 @@ def stack_tab(tab):
     add, artwork, timeline = editor.add, editor.artwork, editor.timeline
 
     controls.append(artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
-    add("Stack heading", (48, 18, 278, 50), 7, "Block stack")
     add("Live feedback", (574, 18, 154, 50), 74, action="Toggle Switch")
-    detail_only = ((overview_handle, 0, 2),)
-    overview_only = ((overview_handle, 1, 2),)
-    editor.zoom_controls(overview_handle)
+    detail_only = ((overview_handle, 0, 3),)
+    overview_only = ((overview_handle, 1, 3),)
+    compact_only = ((overview_handle, 2, 3),)
+    editor.zoom_controls(handles)
 
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
@@ -160,6 +161,7 @@ def stack_tab(tab):
 
     peek(DETAIL, "Detail", detail_only)
     peek(OVERVIEW, "Overview", overview_only)
+    peek(COMPACT, "Compact", compact_only)
 
     seams = []
     slot = 0
@@ -181,17 +183,11 @@ def stack_tab(tab):
             visible=(*detail_only, (153 + slot, position + 1, DETAIL.socket_states), (171, 1, 2)),
             image="schema-insert-seam.png")
 
-    for cell in range(OVERVIEW.columns * OVERVIEW.rows):
-        column = cell % OVERVIEW.columns
-        hit = handles[f"Overview block {cell}"]
-        art = tuple(handles[f"Overview {part} {cell}"] for part in ("body", "studs", "socket"))
-        for span in range(1, OVERVIEW.columns - column + 1):
-            editor.card(OVERVIEW, cell, span, hit, art,
-                        (*overview_only, (handles[f"Overview span {cell}"], span, OVERVIEW.columns + 1)),
-                        activity=handles[f"Overview activity {cell}"], clipped=handles[f"Overview edge {cell}"])
+    editor.overview_cards(OVERVIEW, "Overview", handles, overview_only)
+    editor.overview_cards(COMPACT, "Compact", handles, compact_only)
 
     for edge, (name, x, y) in enumerate((("More left", 10, 260), ("More right", 730, 260),
-                                         ("More inputs", 10, 78), ("More outputs", 363, 542))):
+                                         ("More inputs", 363, 19), ("More outputs", 363, 542))):
         add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
     add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
@@ -202,7 +198,8 @@ def stack_tab(tab):
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))
-    for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only)):
+    editor.fold_control(handles, pane)
+    for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only), (COMPACT, compact_only)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
     add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
@@ -235,17 +232,18 @@ def stack_tab(tab):
     for state in (2, 3):
         driven = (*editable, (mapping_state, state, 4))
         add("Driven value", (1004, 229, 236, 50), 82, visible=driven, size=26.0)
-    add("Bypass", (796, 326, 197, 39), 60, "Bypass", visible=pane)
-    add("Bypass value", (1004, 326, 236, 39), 60, action="Toggle Switch", visible=pane)
+    add("Bypass", (981, 326, 100, 39), 60, "Bypass", visible=pane)
+    add("Bypass value", (1089, 326, 151, 39), 60, action="Toggle Switch", visible=pane)
     editor.slot(84, 86, pane)
     editor.commands(pane, (64, ()), (65, ()), (177, ()), (87, ((90, 0, 2),)),
                     (91, ((90, 0, 2),)), (88, ((90, 1, 2),)), (89, ((90, 1, 2),)))
     add("Move hint", (796, 557, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
     add("Edit rejected", (796, 557, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
-    for title, state in (("Assign macro", 1), ("Edit macro mapping", 2)):
-        add(title, (796, 557, 444, 42), handles["Open macro mapping"], title, "Toggle Switch",
+    for title, state in (("Assign macro", 1), ("Edit macro", 2)):
+        add(title, (796, 325, 175, 40), handles["Open macro mapping"], None, "Toggle Switch",
+            label_source=handles["Open macro mapping"],
             visible=(*pane, (mapping_state, state, 4), (90, 0, 2), (94, 0, 2)))
-    add("Studio driver", (796, 557, 444, 42), 81, "Driver · edit in Studio",
+    add("Studio driver", (796, 325, 175, 40), 81, "Driver in Studio",
         visible=(*pane, (mapping_state, 3, 4), (90, 0, 2), (94, 0, 2)))
     editor.macro_mapping(handles, 81, 94)
     confirm = ((173, 1, 2),)
