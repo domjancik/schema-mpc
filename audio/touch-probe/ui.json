@@ -1,0 +1,5 @@
+{
+  "kit": "cyan",
+  "qlinkGroups": "rows",
+  "pages": [{"name": "Touch", "controls": [{"param": "Touch X", "widget": "knob"}]}]
+}

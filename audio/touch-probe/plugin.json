@@ -1,0 +1,13 @@
+{
+  "name": "Schema Touch Probe",
+  "manufacturer": "Schema Lab",
+  "version": "0.1.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "ScTd",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "file32": "VST/schema-touch-probe-arm32.so",
+  "description": "Native MPC touch coordinates, contact telemetry and an inert Stack move preview."
+}

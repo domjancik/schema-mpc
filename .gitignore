@@ -9,3 +9,4 @@
 __pycache__/
 /audio/plugin/build/
 /audio/stack/build/
+/audio/touch-probe/build/
