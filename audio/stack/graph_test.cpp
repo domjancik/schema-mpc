@@ -70,6 +70,22 @@ static void testEditorAndState()
 
 static bool testFeedbackAndZoom()
 {
+    if (ScopeColumns < 80 || ScopeLevels < 24) {
+        std::fputs("Scope trace needs at least 80 segments and 24 levels\n", stderr);
+        return false;
+    }
+    ScopeHistory history;
+    history.begin(1, 2.f);
+    for (int i = 0; i < 280; ++i) history.sample(std::sin(static_cast<float>(i) * .23f));
+    const auto rolling = history.snapshot(1, false);
+    const auto triggered = history.snapshot(1, true);
+    if (!rolling.ready || !triggered.ready || std::abs(triggered.points.front()) > .001f ||
+        triggered.points[1] <= .05f || std::abs(rolling.points.front()) <= .001f) {
+        std::fputs("Audio scope must align a periodic signal to its rising crossing\n", stderr);
+        return false;
+    }
+    history.begin(2, 2.f);
+    if (history.snapshot(1, true).ready || history.snapshot(2, true).ready) return false;
     SchemaAudioStack instrument;
     const auto handle = [&instrument](const std::string& name) {
         for (int i = 0; i < instrument.numParams(); ++i)
@@ -95,9 +111,9 @@ static bool testFeedbackAndZoom()
     const auto audio = audition(instrument);
     if (std::none_of(audio.begin(), audio.end(), [](float v) { return std::abs(v) > .01f; })) return false;
 
-    // A short rendered note populates the end of the current history and the
+    // A short rendered note populates the trace and the
     // oscillator meter. Clearing Live must remove both display values.
-    const int lastColumn = handle("Scope column 39");
+    const int lastColumn = handle("Scope column " + std::to_string(ScopeColumns - 1));
     const int live = handle("Live feedback");
     const auto waitFor = [](auto predicate) {
         for (int i = 0; i < 40; ++i) {

@@ -13,8 +13,8 @@ from stack_skin import (DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_
                         StackSkin, card_grid_art, grid_art, stack_controls_art)
 
 
-def scope_art(folder, columns, levels):
-    column_width, height = 10, 68
+def scope_art(folder, columns):
+    column_width, height = 5, 68
     width = column_width * columns
     background = Image.new("RGB", (width, height), "#121b17")
     draw = ImageDraw.Draw(background)
@@ -24,18 +24,30 @@ def scope_art(folder, columns, levels):
     draw.rectangle((0, 0, width - 1, height - 1), outline="#35463d")
     background.save(folder / "audio-scope-grid.png")
 
-    frame_count = 1 + levels * (levels + 1) // 2
-    frame_height = 25
-    strip = Image.new("RGBA", (column_width, frame_count * frame_height))
-    draw = ImageDraw.Draw(strip)
-    for high in range(levels):
-        for low in range(high + 1):
-            frame = 1 + high * (high + 1) // 2 + low
-            top = frame * frame_height + 2 + round(20 * (1 - high / (levels - 1)))
-            bottom = frame * frame_height + 2 + round(20 * (1 - low / (levels - 1)))
-            draw.rectangle((1, top, column_width - 1, bottom), fill="#72dec2")
-    strip.save(folder / "audio-scope-column.png")
-    return column_width, height, frame_count
+    # Match the scope segment encoding in SignalFeedback.h. The SDK's parameter
+    # dump does not include the range of integer parameters.
+    levels, banks = 25, 5
+    starts_per_bank = levels // banks
+    frames = 1 + levels * starts_per_bank
+    frame_height, frame_width = 32, 10
+    def y(level):
+        return 8 + round(108 * (1 - level / (levels - 1)))
+
+    for bank in range(banks):
+        strip = Image.new("RGBA", (frame_width, frame_height * frames))
+        for start in range(starts_per_bank):
+            first_level = bank * starts_per_bank + start
+            for end in range(levels):
+                frame = 1 + start * levels + end
+                # Render the line segment at 4x and keep its ends on the
+                # shared y grid so neighboring segments meet without gaps.
+                tile = Image.new("RGBA", (4 * frame_width, 4 * frame_height))
+                ImageDraw.Draw(tile).line(
+                    (0, y(first_level), tile.width - 1, y(end)), fill="#72dec2", width=4)
+                strip.paste(tile.resize((frame_width, frame_height), Image.Resampling.LANCZOS),
+                            (0, frame * frame_height))
+        strip.save(folder / f"audio-scope-segment-{bank}.png")
+    return column_width, height, banks, frames
 
 
 def patch(package):
@@ -128,18 +140,27 @@ def patch(package):
         add(caption, (1070, 324, 151, 34), handles["Show scope"], caption, "Toggle Switch",
             visible=(*pane, flag("Live feedback"), flag("Has selection"), flag("Show scope", shown)), size=21.)
     scope_columns = [p for p in params if p["name"].startswith("Scope column ")]
-    level_count = 17
-    column_width, height, frame_count = scope_art(folder, len(scope_columns), level_count)
+    bank_params = [p for p in params if p["name"].startswith("Scope bank ")]
+    column_width, height, bank_count, frame_count = scope_art(folder, len(scope_columns))
     signal = (*pane, flag("Live feedback"), flag("Show scope"), flag("Has selection"))
-    for kind, caption in enumerate(("Signal · 25 ms", "Control · 800 ms"), start=1):
+    for kind, caption in enumerate(("Signal · 10 ms", "Control · 800 ms"), start=1):
         add(caption, (798, 324, 258, 34), handles["Scope kind 0"], caption,
             visible=(*signal, flag("Scope kind 0", kind, 3)), size=22.)
     add("Scope grid", (818, 359, column_width * len(scope_columns), height), handles["Scope kind 0"],
         visible=signal, image="audio-scope-grid.png")
-    for column, param in enumerate(scope_columns):
-        handle = param["index"]
-        add(f"Waveform {column}", (818 + column * column_width, 359, column_width, height), handle,
-            visible=signal, strip=("audio-scope-column.png", handle, frame_count))
+    for column, (point, band) in enumerate(zip(scope_columns, bank_params, strict=True)):
+        rect = f"{818 + column * column_width} 359 {column_width} {height}"
+        for bank in range(bank_count):
+            segment = editor.artwork(f"Waveform {column}.{bank}", rect,
+                                     f"audio-scope-segment-{bank}.png", "Data", frame_count)
+            segment["handle remapping"]["map"] = [{"key": "Data", "value": f"Parameter {point['index']}"}]
+            segment["bounds"] = {
+                **bounds, "bounds": rect, "additionalInvalidatingHandles": [
+                    f"IndexedEnabling/{step}/{count}/Parameter {handle}"
+                    for handle, step, count in (*signal, (band["index"], bank, bank_count))
+                ],
+            }
+            controls.append(segment)
 
     editor.commands(pane, (handles["Add input"], (flag("Has add"),)),
                     (handles["Wrap"], (flag("Has selection"),)), (handles["Exchange"], (flag("Has selection"),)),

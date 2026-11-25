@@ -36,6 +36,7 @@ enum Param {
     OverviewClipFirst = OverviewSocketFirst + OverviewCells,
     OverviewActivityFirst = OverviewClipFirst + OverviewCells,
     ScopeFirst = OverviewActivityFirst + OverviewCells,
+    ScopeBankFirst = ScopeFirst + ScopeColumns,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -128,6 +129,7 @@ public:
         addGridParams("Overview edge", OverviewCells, 24);
         addGridParams("Overview activity", OverviewCells, 37);
         addGridParams("Scope column", ScopeColumns, ScopeFrames - 1);
+        addGridParams("Scope bank", ScopeColumns, ScopeBanks - 1);
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -176,8 +178,9 @@ public:
         const unsigned probeConfig = scopeProbe_.load(std::memory_order_relaxed);
         const int probe = static_cast<int>(probeConfig & 31) - 1;
         const int token = static_cast<int>(probeConfig >> 6);
-        const double span = probeConfig & 32 ? .8 : .025;
-        scope_.begin(token, std::max(1, static_cast<int>(ctx.sampleRate * span / ScopeColumns)));
+        const bool controlScope = (probeConfig & 32) != 0;
+        const double span = controlScope ? .8 : .010;
+        scope_.begin(token, static_cast<float>(ctx.sampleRate * span / ScopeColumns));
         std::array<float, Capacity> peaks{};
         int event = 0;
         for (int frame = 0; frame < ctx.numFrames; ++frame) {
@@ -187,6 +190,7 @@ public:
                 refresh = true;
             }
             float mixed = 0.f, probeSum = 0.f;
+            int probeVoices = 0;
             for (int slot = 0; slot < VoiceCount; ++slot) {
                 if (!allocator_.isActive(slot)) continue;
                 auto& voice = voices_[slot];
@@ -210,8 +214,10 @@ public:
                                               probe, probe >= 0 ? &tapped : nullptr) *
                     voice.ramp * voice.velocity;
                 probeSum += tapped;
+                if (controlScope) ++probeVoices;
             }
-            if (probe >= 0) scope_.sample(probeSum);
+            if (probe >= 0)
+                scope_.sample(controlScope && probeVoices ? probeSum / probeVoices : probeSum);
             level_ += (level - level_) * .005f;
             const float output = mixed * level_ * .30f;
             for (int channel = 0; channel < ctx.numOutputs; ++channel)
@@ -357,7 +363,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 101;
+        info.version = 102;
         return info;
     }
 
@@ -699,8 +705,17 @@ private:
             for (int cell = 0; cell < viewport.cells; ++cell)
                 show(viewport.activity + cell, live && visible[cell] >= 0 ?
                     1.f + static_cast<float>((held[visible[cell]] + 50) / 100) : 0.f);
-            const auto columns = scope_.snapshot(static_cast<int>(probe >> 6));
-            for (int i = 0; i < ScopeColumns; ++i) show(ScopeFirst + i, static_cast<float>(columns[i]));
+            const bool controlScope = (probe & 32) != 0;
+            const auto trace = scope_.snapshot(static_cast<int>(probe >> 6), !controlScope);
+            const auto displayed = [controlScope](float sample) {
+                return controlScope ? 2.f * sample - 1.f : sample;
+            };
+            for (int i = 0; i < ScopeColumns; ++i) {
+                const auto segment = trace.ready ? scopeSegment(displayed(trace.points[i]),
+                    displayed(trace.points[i + 1])) : ScopeSegment{};
+                show(ScopeBankFirst + i, static_cast<float>(segment.bank));
+                show(ScopeFirst + i, static_cast<float>(segment.frame));
+            }
         }
     }
 

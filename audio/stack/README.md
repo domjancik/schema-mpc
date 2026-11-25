@@ -11,7 +11,7 @@ Select Oscillator, choose **Insert below**, and pick **Combine → Multiply**. S
 
 Audio and Schéma Session use the shared `stack_skin.py` renderer for the Detail and Overview grids, connector artwork, property ruler, category buttons and graph commands. **Zoom out** fits a wider and deeper section of the graph while keeping cards selectable.
 
-**Live feedback** toggles the per-block peak meters and the selected-block scope. **Hide scope** leaves the meters on. The scope shows a rolling 25 ms window for audio signals and 800 ms for LFO and MIDI controls. Each column shows the range of the samples captured in that slice.
+**Live feedback** toggles the per-block peak meters and the selected-block scope. **Hide scope** leaves the meters on. The scope draws an 80-segment trace. Audio shows 10 ms with a rising zero-crossing trigger and a rolling fallback, while LFO and MIDI controls show 800 ms of rolling history. Each point averages its short sample window to reduce display aliasing.
 
 Project state stores the graph and each block's settings. This prototype supports a single-output tree with up to four children per combiner. Sample playback, audio input processing, and shared branches are outside this build. The original fixed `Schema Audio` keeps its existing VST identity for previously saved projects.
 

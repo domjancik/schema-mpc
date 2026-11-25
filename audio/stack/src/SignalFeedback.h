@@ -8,72 +8,109 @@
 
 namespace schema_audio {
 
-constexpr int ScopeColumns = 40;
-constexpr int ScopeLevels = 17;
-constexpr int ScopeFrames = 1 + ScopeLevels * (ScopeLevels + 1) / 2;
+constexpr int ScopeColumns = 80;
+constexpr int ScopeLevels = 25;
+constexpr int ScopeLevelsPerBank = 5;
+constexpr int ScopeBanks = ScopeLevels / ScopeLevelsPerBank;
+constexpr int ScopeFrames = 1 + ScopeLevels * ScopeLevelsPerBank;
 
-inline int scopeFrame(float low, float high)
+struct ScopeSegment {
+    int bank = 0;
+    int frame = 0;
+};
+
+inline ScopeSegment scopeSegment(float from, float to)
 {
-    const auto level = [](float sample) {
-        return static_cast<int>(std::lround((std::clamp(sample, -1.f, 1.f) + 1.f) *
-                                           ((ScopeLevels - 1) * .5f)));
+    const auto level = [](float value) {
+        return static_cast<int>(std::lround((std::clamp(value, -1.f, 1.f) + 1.f) * ((ScopeLevels - 1) * .5f)));
     };
-    const int bottom = level(low), top = level(high);
-    return 1 + top * (top + 1) / 2 + bottom;
+    const int start = level(from);
+    return {start / ScopeLevelsPerBank, 1 + (start % ScopeLevelsPerBank) * ScopeLevels + level(to)};
 }
 
-// Audio writes each reduced min/max column once. The display thread snapshots
-// the ring using a monotonic cursor; the current write never aliases the window.
 class ScopeHistory {
 public:
-    void begin(int token, int samplesPerColumn)
+    struct Trace {
+        bool ready = false;
+        std::array<float, ScopeColumns + 1> points{};
+    };
+
+    void begin(int token, float samplesPerPoint)
     {
-        if (token == token_ && samplesPerColumn == samplesPerColumn_) return;
+        samplesPerPoint = std::max(1.f, samplesPerPoint);
+        if (token == token_ && samplesPerPoint == samplesPerPoint_) return;
         stamp_.store(0, std::memory_order_release);
         token_ = token;
-        samplesPerColumn_ = samplesPerColumn;
-        columns_ = count_ = 0;
-        low_ = 1.f;
-        high_ = -1.f;
+        samplesPerPoint_ = samplesPerPoint;
+        points_ = count_ = 0;
+        elapsed_ = sum_ = 0.f;
     }
 
     void sample(float value)
     {
-        low_ = std::min(low_, value);
-        high_ = std::max(high_, value);
-        if (++count_ < samplesPerColumn_) return;
-        if (columns_ == CounterMask) columns_ = 0;
-        frames_[columns_ % RingSize].store(scopeFrame(low_, high_), std::memory_order_relaxed);
-        ++columns_;
-        stamp_.store((static_cast<uint32_t>(token_) << CounterBits) | columns_, std::memory_order_release);
-        low_ = 1.f;
-        high_ = -1.f;
+        sum_ += value;
+        ++count_;
+        elapsed_ += 1.f;
+        if (elapsed_ < samplesPerPoint_) return;
+        // Average the input samples at each screen point and keep the fractional
+        // interval so both 44.1 kHz and 48 kHz have the same displayed timebase.
+        if (points_ == CounterMask) points_ = 0;
+        history_[points_ % RingSize].store(sum_ / count_, std::memory_order_relaxed);
+        ++points_;
+        stamp_.store((static_cast<uint32_t>(token_) << CounterBits) | points_, std::memory_order_release);
+        elapsed_ -= samplesPerPoint_;
+        sum_ = 0.f;
         count_ = 0;
     }
 
-    std::array<int, ScopeColumns> snapshot(int token) const
+    Trace snapshot(int token, bool triggered) const
     {
-        std::array<int, ScopeColumns> result{};
-        if (!token) return result;
+        if (!token) return {};
         const auto stamp = stamp_.load(std::memory_order_acquire);
-        if (stamp >> CounterBits != static_cast<uint32_t>(token)) return result;
+        if (stamp >> CounterBits != static_cast<uint32_t>(token)) return {};
         const auto end = stamp & CounterMask;
-        const auto size = std::min(end, static_cast<uint32_t>(ScopeColumns));
+        const auto size = std::min(end, static_cast<uint32_t>(2 * ScopeColumns + 1));
+        if (size <= ScopeColumns) return {};
+        std::array<float, 2 * ScopeColumns + 1> samples{};
         for (uint32_t i = 0; i < size; ++i)
-            result[ScopeColumns - size + i] = frames_[(end - size + i) % RingSize].load(std::memory_order_relaxed);
-        if (stamp >> CounterBits != stamp_.load(std::memory_order_acquire) >> CounterBits) return {};
-        return result;
+            samples[i] = history_[(end - size + i) % RingSize].load(std::memory_order_relaxed);
+        const auto after = stamp_.load(std::memory_order_acquire);
+        if (after >> CounterBits != stamp >> CounterBits ||
+            (after & CounterMask) - end > RingSize - size) return {};
+
+        Trace trace{true, {}};
+        int start = static_cast<int>(size) - ScopeColumns - 1;
+        float phase = 0.f;
+        if (triggered) {
+            // Use the newest completed upward zero crossing, with a small
+            // hysteresis check to avoid locking onto silence or numerical noise.
+            for (int i = start; i > 1; --i) {
+                const float left = samples[i - 1], right = samples[i];
+                if (left < 0.f && right >= 0.f &&
+                    (samples[i - 2] < -.015f || right > .015f)) {
+                    start = i - 1;
+                    phase = -left / (right - left);
+                    break;
+                }
+            }
+        }
+        for (int i = 0; i <= ScopeColumns; ++i) {
+            const float value = samples[start + i];
+            trace.points[i] = phase > 0.f ? value + phase * (samples[start + i + 1] - value) : value;
+        }
+        return trace;
     }
 
 private:
-    static constexpr unsigned RingSize = 2 * ScopeColumns;
+    static constexpr unsigned RingSize = 4 * ScopeColumns;
     static constexpr unsigned CounterBits = 24;
     static constexpr uint32_t CounterMask = (1u << CounterBits) - 1;
-    std::array<std::atomic<int>, RingSize> frames_{};
+    static_assert(std::atomic<float>::is_always_lock_free, "The scope must publish without a lock");
+    std::array<std::atomic<float>, RingSize> history_{};
     std::atomic<uint32_t> stamp_{0};
-    int token_ = 0, samplesPerColumn_ = 0, count_ = 0;
-    uint32_t columns_ = 0;
-    float low_ = 1.f, high_ = -1.f;
+    int token_ = 0, count_ = 0;
+    uint32_t points_ = 0;
+    float samplesPerPoint_ = 1.f, elapsed_ = 0.f, sum_ = 0.f;
 };
 
 } // namespace schema_audio
