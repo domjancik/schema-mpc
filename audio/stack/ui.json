@@ -1,0 +1,15 @@
+{
+  "kit": "cyan",
+  "qlinkGroups": "rows",
+  "pages": [
+    {
+      "name": "Stack",
+      "controls": [
+        {"param": "Block", "widget": "knob"},
+        {"param": "Property", "widget": "knob"},
+        {"param": "Value", "widget": "fader"},
+        {"param": "Rows", "widget": "knob"}
+      ]
+    }
+  ]
+}

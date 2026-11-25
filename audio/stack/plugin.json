@@ -1,0 +1,13 @@
+{
+  "name": "Schema Audio Stack",
+  "manufacturer": "Schema Lab",
+  "version": "0.1.0",
+  "format": "vst2",
+  "kind": "instrument",
+  "uid": "ScAg",
+  "numInputs": 0,
+  "numOutputs": 2,
+  "category": "Synth",
+  "file32": "VST/schema-audio-stack-arm32.so",
+  "description": "Compose and play a Schéma audio stack on MPC standalone."
+}
