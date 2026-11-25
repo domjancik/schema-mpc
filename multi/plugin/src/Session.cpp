@@ -57,6 +57,9 @@ extern "C" size_t schema_session_grid_input_marker(const GraphHandle*, size_t, s
 extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_t, float*);
 extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, bool, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
+extern "C" void schema_session_grid_macro(const GraphHandle*, size_t, size_t, size_t, float*, uint64_t*);
+extern "C" bool schema_session_grid_edit_macro(const GraphHandle*, size_t, size_t, size_t, size_t, size_t,
+                                               float, float, uint64_t);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" bool schema_session_grid_color(const GraphHandle*, size_t, size_t, size_t, uint32_t*, uint64_t*);
 extern "C" bool schema_session_grid_set_color(const GraphHandle*, size_t, size_t, size_t, uint32_t, uint64_t);
@@ -284,6 +287,17 @@ public:
             OverviewCells / OverviewColumns * (2 * OverviewColumns + 3), 0));
         addPanelParam(mpc::boolParam("midi_io", "MIDI I/O", false));
         addPanelParam(mpc::intParam("midi_io_status", "MIDI I/O status", 0, 1, 0));
+        addPanelParam(mpc::intParam("macro_mapping_state", "Mapping state", 0, 3, 0));
+        addPanelParam(mpc::boolParam("macro_mapping_mode", "Macro mapping editor", false));
+        addPanelParam(mpc::boolParam("macro_mapping_open", "Open macro mapping", false));
+        addPanelParam(mpc::intParam("macro_mapping_lane", "Mapping lane", 1, 8, 1));
+        addPanelParam(mpc::floatParam("macro_mapping_a", "Mapping start", 0, 1, 0, "", 3));
+        addPanelParam(mpc::floatParam("macro_mapping_b", "Mapping end", 0, 1, 1, "", 3));
+        addPanelParam(mpc::boolParam("macro_mapping_apply", "Apply macro mapping", false));
+        addPanelParam(mpc::boolParam("macro_mapping_clear", "Clear macro mapping", false));
+        addPanelParam(mpc::boolParam("macro_mapping_undo", "Undo macro clear", false));
+        addPanelParam(mpc::boolParam("macro_mapping_cancel", "Close macro mapping", false));
+        addPanelParam(mpc::boolParam("macro_mapping_can_undo", "Mapping can undo", false));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -353,6 +367,9 @@ public:
             entryKeys_.clear();
         }
         set(GridEntryKind, 0);
+        set(MacroMappingMode, 0);
+        for (int index : {MacroMappingOpen, MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel})
+            set(index, 0);
         for (int index = GridOpenEntry; index <= GridKeyLast; ++index)
             if (index == GridOpenEntry || index >= GridKeyFirst)
                 set(index, 0);
@@ -393,7 +410,7 @@ public:
                     set(GridValue, static_cast<float>(choice) / (count - 1));
                 }
             }
-            if (index == GridValue && getInt(GridHasField) && getInt(GridPropertyKind) != ColorEntryKind) {
+            if (index == GridValue && getInt(GridHasField) && getInt(GridPropertyKind) != ColorEntryKind && getInt(MacroMappingState) < 2) {
                 const unsigned context = gridContext();
                 const unsigned position = static_cast<unsigned>(std::lround(value * 4095));
                 gridValueEdit_.store((1u << 24) | (context << 12) | position, std::memory_order_release);
@@ -412,7 +429,8 @@ public:
         if (value >= 0.5f &&
             (index == Commit || index == Insert || index == Reorder ||
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
-             index == ApplyArtTarget || index == ResetArtTarget ||
+             index == ApplyArtTarget || index == ResetArtTarget || index == MacroMappingOpen ||
+             (index >= MacroMappingApply && index <= MacroMappingCancel) ||
              (index >= StackFirst && index <= StackNextPage) || gridCellControl(index) >= 0 ||
              (index >= OverviewHitFirst && index < OverviewWidthFirst) ||
              (index >= GridAdd && index <= GridTypeLast) ||
@@ -438,7 +456,7 @@ public:
             refreshGridView_.store(true, std::memory_order_release);
     }
 
-    bool formatValue(int index, float, std::string& out) override
+    bool formatValue(int index, [[maybe_unused]] float value, std::string& out) override
     {
 #ifdef SCHEMA_SESSION_ARM
         if (index == StudioAddress) {
@@ -466,6 +484,16 @@ public:
             std::snprintf(text, sizeof(text), "%u.%u.%u.%u",
                           ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
             out = ip ? text : "No Art-Net target";
+            return true;
+        }
+        if (index == MacroMappingLane) {
+            out = "Macro " + std::to_string(static_cast<int>(value));
+            return true;
+        }
+        if (index == MacroMappingA || index == MacroMappingB) {
+            char formatted[24]{};
+            std::snprintf(formatted, sizeof(formatted), "%.3f", double(value));
+            out = formatted;
             return true;
         }
         if (index == MidiIoStatus) {
@@ -733,7 +761,9 @@ private:
            GridColorChannelFirst = GridSubcategoryAvailable + SubcategoryRows,
            GridColorSwatch = GridColorChannelFirst + ColorChannels, GridColorDraftSwatch, GridColorDraftHex,
            GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size(),
-           UsbDmxStatus = ColorPresetEnd, GridInputMarker, MidiIo, MidiIoStatus };
+           UsbDmxStatus = ColorPresetEnd, GridInputMarker, MidiIo, MidiIoStatus,
+           MacroMappingState, MacroMappingMode, MacroMappingOpen, MacroMappingLane, MacroMappingA, MacroMappingB,
+           MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -766,7 +796,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 133;
+        info.version = 135;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -946,6 +976,11 @@ private:
             if (schema_session_grid_color(graph_, fixture, block, selected, &color, &revision))
                 publishPanel(GridColorSwatch, swatchFrame(color));
         }
+        float mapping[7]{};
+        schema_session_grid_macro(graph_, fixture, block, selected, mapping, nullptr);
+        publishPanel(MacroMappingState, mapping[0]);
+        if (getBool(MacroMappingMode) && mappingContext_ != gridContext())
+            publishPanel(MacroMappingMode, 0);
         if (getBool(GridEntryKind) && entryContext_ != gridContext())
             closeEntry();
         publishPanel(GridInputCount, static_cast<float>(inputs));
@@ -1260,7 +1295,7 @@ private:
         publishPanel(control, 0);
         if (control == GridOpenEntry) {
             const int kind = getInt(GridPropertyKind);
-            if (kind == 0 || kind == 3 || getInt(GridPicker) != 0)
+            if (kind == 0 || kind == 3 || getInt(GridPicker) != 0 || getInt(MacroMappingState) >= 2)
                 return;
             entryContext_ = gridContext();
             if (kind == ColorEntryKind) {
@@ -1391,10 +1426,57 @@ private:
         requestDisplayUpdate();
     }
 
+    void runMacroMapping(int control)
+    {
+        const int fixture = getInt(Fixture), block = getInt(Block), field = getInt(GridField);
+        publishPanel(control, 0);
+        if (control == MacroMappingOpen) {
+            float mapping[7]{};
+            schema_session_grid_macro(graph_, fixture, block, field, mapping, &mappingRevision_);
+            if (mapping[0] != 1 && mapping[0] != 2)
+                return;
+            publishPanel(MacroMappingCanUndo, mapping[6]);
+            mappingContext_ = gridContext();
+            mappingLow_ = mapping[4];
+            mappingHigh_ = mapping[5];
+            publishPanel(MacroMappingLane, mapping[1] + 1);
+            publishPanel(MacroMappingA, std::clamp(mapping[2], mappingLow_, mappingHigh_));
+            publishPanel(MacroMappingB, std::clamp(mapping[3], mappingLow_, mappingHigh_));
+            publishPanel(GridError, 0);
+            publishPanel(MacroMappingMode, 1);
+            return;
+        }
+        if (!getBool(MacroMappingMode))
+            return;
+        if (control == MacroMappingCancel) {
+            publishPanel(MacroMappingMode, 0);
+            publishPanel(GridError, 0);
+            return;
+        }
+        const int action = control == MacroMappingClear ? 1 : control == MacroMappingUndo ? 2 : 0;
+        const auto a = get(MacroMappingA), b = get(MacroMappingB);
+        const bool validRange = action != 0 || (a >= mappingLow_ && a <= mappingHigh_ &&
+                                                 b >= mappingLow_ && b <= mappingHigh_);
+        const bool applied = mappingContext_ == gridContext() && validRange &&
+            schema_session_grid_edit_macro(graph_, fixture, block, field, action, getInt(MacroMappingLane) - 1,
+                                            a, b, mappingRevision_);
+        publishPanel(GridError, applied ? 0 : 1);
+        if (applied) {
+            publishPanel(MacroMappingMode, 0);
+            refreshGridField();
+            refreshSelectedCardValues();
+        }
+        requestDisplayUpdate();
+    }
+
     void runEdit(int request)
     {
         const int control = request / 8;
         const int choice = request % 8;
+        if (control == MacroMappingOpen || (control >= MacroMappingApply && control <= MacroMappingCancel)) {
+            runMacroMapping(control);
+            return;
+        }
         if (control == ApplyDmx || control == ApplyArtTarget || control == ResetArtTarget) {
             runPatchEdit(control);
             return;
@@ -1815,6 +1897,10 @@ private:
                                      beatPosition_.load(std::memory_order_relaxed),
                                      playing_.load(std::memory_order_relaxed) && (live || frames != priorClockFrames),
                                      renderGraph ? values : nullptr);
+                if (getInt(MacroMappingState) == 2 && macros != displayedMacros_) {
+                    displayedMacros_ = macros;
+                    notifyHostParameterChanged(GridValue);
+                }
                 priorClockFrames = frames;
             } else if (requestedWeb || (locked && source == 3)) {
                 schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr);
@@ -1880,6 +1966,12 @@ private:
     std::atomic<bool> refreshPatch_{true}, refreshTarget_{true};
     std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
+#ifdef SCHEMA_SESSION_ARM
+    unsigned mappingContext_{0};
+    uint64_t mappingRevision_{0};
+    float mappingLow_{0}, mappingHigh_{1};
+    std::array<float, MacroCount> displayedMacros_{};
+#endif
     std::atomic<int> enumDrag_{-1};
     std::atomic<bool> refreshField_{true}, syncingDials_{false}, resetDials_{true}, refreshColorDraft_{false};
     StackDial stackDials_[2];

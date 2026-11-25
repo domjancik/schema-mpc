@@ -188,7 +188,6 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         .then_some(("Dim by incoming value", &OFF));
     node.properties.iter().map(|(key, value)| (key.as_str(), value))
         .chain(legacy_dim_control).filter_map(move |(key, current)| {
-        if node.drivers.contains_key(key) { return None; }
         let options = metadata.and_then(|item| item.info.get("options")).and_then(|info| info.get(key))
             .and_then(Value::as_array).filter(|options| !options.is_empty());
         let macro_lane = node.behavior == MACRO && key == "Lane";
@@ -241,6 +240,20 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
             boolean: current.is_boolean(), unit, lfo_shape, macro_lane, color,
         })
     })
+}
+
+fn parse_macro_driver(driver: &Node) -> Option<(usize, f64, f64)> {
+    let [source] = driver.children.as_slice() else { return None };
+    if driver.behavior != "Modify.Value.MapTo" || driver.bypassed || !driver.drivers.is_empty()
+        || source.behavior != MACRO || source.bypassed || !source.drivers.is_empty() || !source.children.is_empty() {
+        return None;
+    }
+    let name = source.properties.get("Lane")?.as_str()?;
+    Some((
+        MACRO_NAMES.iter().position(|lane| *lane == name)?,
+        driver.properties.get("Minimum")?.as_f64()?,
+        driver.properties.get("Maximum")?.as_f64()?,
+    ))
 }
 
 impl Session {
@@ -387,12 +400,90 @@ impl Session {
         Ok(stack_rows(self, fixture).iter().position(|row| row.node.id == source).unwrap_or(0))
     }
 
+    fn macro_driver(&self, fixture: usize, block: usize, field: usize) -> [f32; 6] {
+        let tree = stack_rows(self, fixture);
+        let Some(row) = slot(&tree, block) else { return [0.; 6] };
+        let Some(property) = properties(row.node).nth(field) else { return [0.; 6] };
+        let driven = row.node.drivers.get(property.name);
+        let start = property.min.max(0.) as f32;
+        let end = property.max.min(1.) as f32;
+        if property.step >= 1. || property.color.is_some() || property.choice_count() != 0 || start >= end {
+            return [if driven.is_some() { 3. } else { 0. }, 0., start, end, start, end];
+        }
+        match driven {
+            None => [1., 0., start, end, start, end],
+            Some(driver) => parse_macro_driver(driver).map_or([3., 0., start, end, start, end], |(lane, a, b)|
+                [2., lane as f32, a as f32, b as f32, start, end]),
+        }
+    }
+
+    fn set_macro_driver(&mut self, fixture: usize, block: usize, field: usize, lane: usize, a: f64, b: f64) -> Result<()> {
+        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
+        let tree = stack_rows(self, fixture);
+        let node = slot(&tree, block).ok_or("Choose a block")?.node;
+        let property = properties(node).nth(field).ok_or("Choose a property")?;
+        if property.step >= 1. || property.color.is_some() || property.choice_count() != 0
+            || !a.is_finite() || !b.is_finite()
+            || !(property.min.max(0.) - 1e-5..=property.max.min(1.) + 1e-5).contains(&a)
+            || !(property.min.max(0.) - 1e-5..=property.max.min(1.) + 1e-5).contains(&b) {
+            return Err("Choose a continuous property and a range within its bounds".into());
+        }
+        if node.drivers.get(property.name).is_some_and(|driver| parse_macro_driver(driver).is_none()) {
+            return Err("Edit this driver in Studio".into());
+        }
+        let name = MACRO_NAMES.get(lane).ok_or("Choose a macro")?;
+        let source = Node {
+            id: 0, behavior: MACRO.into(), bypassed: false, drivers: BTreeMap::new(), children: vec![],
+            properties: BTreeMap::from([("Lane".into(), (*name).into())]),
+        };
+        let driver = Node {
+            id: 0, behavior: "Modify.Value.MapTo".into(), bypassed: false, drivers: BTreeMap::new(),
+            children: vec![source], properties: BTreeMap::from([
+                ("Minimum".into(), a.clamp(property.min, property.max).into()),
+                ("Maximum".into(), b.clamp(property.min, property.max).into()),
+            ]),
+        };
+        self.apply_native(Command::SetDriver {
+            fixture: fixture_id, layer: 0, node: node.id, key: property.name.into(), driver: Some(driver),
+        })
+    }
+
+    fn clear_macro_driver(&mut self, fixture: usize, block: usize, field: usize) -> Result<()> {
+        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
+        let tree = stack_rows(self, fixture);
+        let node = slot(&tree, block).ok_or("Choose a block")?.node;
+        let property = properties(node).nth(field).ok_or("Choose a property")?;
+        let driver = node.drivers.get(property.name).ok_or("No macro is assigned")?;
+        let (lane, a, b) = parse_macro_driver(driver).ok_or("Edit this driver in Studio")?;
+        let value = a + (b - a) * f64::from(self.macros.map_or(0., |values| values[lane]));
+        let node = node.id;
+        let key = property.name.to_owned();
+        let previous = Value::from(property.value);
+        let restore = Command::Batch { commands: vec![
+            Command::SetProperty { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), value: previous },
+            Command::SetDriver { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), driver: Some(driver.clone()) },
+        ]};
+        self.apply_native(Command::Batch { commands: vec![
+            Command::SetDriver { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), driver: None },
+            Command::SetProperty { fixture: fixture_id, layer: 0, node, key, value: value.into() },
+        ]})?;
+        self.macro_clear_undo = Some((self.revision(), restore));
+        Ok(())
+    }
+
+    fn undo_macro_clear(&mut self) -> Result<()> {
+        let (revision, command) = self.macro_clear_undo.take().ok_or("No macro clear to undo")?;
+        if revision != self.revision() { return Err("The graph changed after clearing the macro".into()); }
+        self.apply_native(command)
+    }
+
     fn edit_grid_property(&mut self, fixture: usize, block: usize, field: usize, position: f32, absolute: bool) -> Result<()> {
         if !position.is_finite() { return Err("Invalid property position".into()); }
         let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
         let tree = stack_rows(self, fixture);
         let node = slot(&tree, block).ok_or("Choose a block")?.node;
         let property = properties(node).nth(field).ok_or("Choose a property")?;
+        if node.drivers.contains_key(property.name) { return Err("This property is driven".into()); }
         if property.color.is_some() { return Err("Use the color editor".into()); }
         let number = if absolute {
             let raw = f64::from(position);
@@ -428,6 +519,7 @@ impl Session {
         let tree = stack_rows(self, fixture);
         let node = tree.get(block).ok_or("Choose a block")?.node;
         let property = properties(node).nth(field).ok_or("Choose a property")?;
+        if node.drivers.contains_key(property.name) { return Err("This property is driven".into()); }
         let before = property.color.ok_or("Choose a color property")?;
         if before == color { return Ok(()); }
         self.apply_native(Command::SetProperty {
@@ -620,7 +712,13 @@ impl Session {
         if kind == 19 || kind == 20 {
             return properties(row.node).nth(field).map_or_else(
                 || if kind == 19 { "No editable property".into() } else { String::new() },
-                |property| if kind == 19 { property.name.into() } else { property.label() },
+                |mut property| {
+                    if kind == 19 { return property.name.into(); }
+                    if let Some((lane, a, b)) = row.node.drivers.get(property.name).and_then(parse_macro_driver) {
+                        property.value = a + (b - a) * f64::from(self.macros.map_or(0., |values| values[lane]));
+                    }
+                    property.label()
+                },
             );
         }
         if kind == 21 {
@@ -896,6 +994,33 @@ pub unsafe extern "C" fn schema_session_grid_field(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_macro(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 7], revision: *mut u64,
+) {
+    let (Some(handle), Some(result)) = (handle.as_ref(), result.as_mut()) else { return };
+    handle.shared.with_session(|session| {
+        result[..6].copy_from_slice(&session.macro_driver(fixture, block, field));
+        result[6] = f32::from(session.macro_clear_undo.as_ref()
+            .is_some_and(|(revision, _)| *revision == session.revision()));
+        if let Some(revision) = revision.as_mut() { *revision = session.revision(); }
+    });
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_edit_macro(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, action: usize, lane: usize, a: f32, b: f32,
+    revision: u64,
+) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| match action {
+        0 | 1 if session.revision() != revision => false,
+        0 => session.set_macro_driver(fixture, block, field, lane, a.into(), b.into()).is_ok(),
+        1 => session.clear_macro_driver(fixture, block, field).is_ok(),
+        2 => session.undo_macro_clear().is_ok(),
+        _ => false,
+    }))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_set_field(
     handle: *const Handle, fixture: usize, block: usize, field: usize, position: f32, absolute: bool,
 ) -> bool {
@@ -1001,6 +1126,37 @@ pub extern "C" fn schema_session_candidate(category: u32, position: f32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macro_driver_reverses_range_and_clear_holds_the_current_value() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        let fixture = project.fixtures[0].id.clone();
+        project.content.get_mut(&fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Driver\nstack:\n  Create.Value.Constant: {Value: 0.4}\n"
+        ).unwrap());
+        session.replace(0, project).unwrap();
+        session.set_macro_driver(0, 0, 0, 1, 0.8, 0.2).unwrap();
+        assert_eq!(session.macro_driver(0, 0, 0), [2., 1., 0.8, 0.2, 0., 1.]);
+        assert!(session.edit_grid_property(0, 0, 0, 0.9, true).is_err());
+        let mut macros = [0.; 8];
+        macros[1] = 0.25;
+        session.tick_inputs([0.; crate::METERS], [0.; crate::METERS], macros, 0.03, crate::ClockInput::default()).unwrap();
+        let before = session.tick_inputs([0.; crate::METERS], [0.; crate::METERS],
+            macros, 0.03, crate::ClockInput::default()).unwrap()[0];
+        assert!((i16::from(before) - 166).abs() <= 1, "Expected 166, got {before}");
+        session.clear_macro_driver(0, 0, 0).unwrap();
+        macros[1] = 1.;
+        session.tick_inputs([0.; crate::METERS], [0.; crate::METERS], macros, 0.03, crate::ClockInput::default()).unwrap();
+        let held = session.tick_inputs([0.; crate::METERS], [0.; crate::METERS],
+            macros, 0.03, crate::ClockInput::default()).unwrap()[0];
+        assert_eq!(held, before);
+        session.undo_macro_clear().unwrap();
+        session.tick_inputs([0.; crate::METERS], [0.; crate::METERS], macros, 0.03, crate::ClockInput::default()).unwrap();
+        let restored = session.tick_inputs([0.; crate::METERS], [0.; crate::METERS],
+            macros, 0.03, crate::ClockInput::default()).unwrap()[0];
+        assert_eq!(restored, 51);
+    }
 
     #[test]
     fn native_color_edit_updates_rgb_pixels_and_survives_restore() {

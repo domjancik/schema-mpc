@@ -8,7 +8,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from stack_skin import (CATEGORIES, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
+from stack_skin import (macro_tab, CATEGORIES, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
                         STACK_LEFT, StackSkin, card_grid_art, grid_art, stack_controls_art)
 
 
@@ -196,7 +196,9 @@ def stack_tab(tab):
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
     add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
     add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch")
-    pane = ((171, 1, 2),)
+    mode = handles["Macro mapping editor"]
+    mapping_state = handles["Mapping state"]
+    pane = ((171, 1, 2), (mode, 0, 2))
     for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
@@ -209,22 +211,27 @@ def stack_tab(tab):
     add("Property next", (1004, 134, 236, 46), 85, "Next property", "Toggle Switch", visible=editable)
     timeline("Property timeline", 181, 133, 199, 134, 258, editable, fine_cursor=True)
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
-    for kind in (1, 2, 4):
-        add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
-            visible=(*editable, (179, kind, 6)), activate_on_focus=True, label_source=82, size=26.0)
-    add("Other discrete property", (1004, 229, 136, 50), 82, action="Q-Link",
-        visible=(*editable, (179, 3, 6)), overlay="knob overlay", label_source=82, size=26.0)
-    for kind in (1, 2, 3, 4):
-        add(f"Value caption {kind}", (1140, 229, 100, 50), 82, "Q3",
-            visible=(*editable, (179, kind, 6)), size=24.0)
-    add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), 82,
-        action="Q-Link", visible=(*editable, (179, 1, 6)), slider="wide")
-    color_field = (*editable, (179, 5, 6))
-    add("Current color hex", (1004, 229, 236, 50), 82, visible=color_field, size=28.0)
-    add("Current color chip", (814, 279, 128, 36), handles["Current color swatch"],
-        visible=color_field, strip=("schema-color-swatch.png", handles["Current color swatch"], 512))
-    add("Edit color", (954, 273, 286, 48), 178, "Edit color", "Toggle Switch", visible=color_field)
-    timeline("Value timeline", 276, 259, 262, 260, 261, (*editable, (294, 1, 2)))
+    for state in (0, 1):
+        direct = (*editable, (mapping_state, state, 4))
+        for kind in (1, 2, 4):
+            add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
+                visible=(*direct, (179, kind, 6)), activate_on_focus=True, label_source=82, size=26.0)
+        add("Other discrete property", (1004, 229, 136, 50), 82, action="Q-Link",
+            visible=(*direct, (179, 3, 6)), overlay="knob overlay", label_source=82, size=26.0)
+        for kind in (1, 2, 3, 4):
+            add(f"Value caption {kind}", (1140, 229, 100, 50), 82, "Q3",
+                visible=(*direct, (179, kind, 6)), size=24.0)
+        add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), 82,
+            action="Q-Link", visible=(*direct, (179, 1, 6)), slider="wide")
+        color_field = (*direct, (179, 5, 6))
+        add("Current color hex", (1004, 229, 236, 50), 82, visible=color_field, size=28.0)
+        add("Current color chip", (814, 279, 128, 36), handles["Current color swatch"],
+            visible=color_field, strip=("schema-color-swatch.png", handles["Current color swatch"], 512))
+        add("Edit color", (954, 273, 286, 48), 178, "Edit color", "Toggle Switch", visible=color_field)
+        timeline("Value timeline", 276, 259, 262, 260, 261, (*direct, (294, 1, 2)))
+    for state in (2, 3):
+        driven = (*editable, (mapping_state, state, 4))
+        add("Driven value", (1004, 229, 236, 50), 82, visible=driven, size=26.0)
     add("Bypass", (796, 326, 197, 39), 60, "Bypass", visible=pane)
     add("Bypass value", (1004, 326, 236, 39), 60, action="Toggle Switch", visible=pane)
     editor.slot(84, 86, pane)
@@ -232,6 +239,12 @@ def stack_tab(tab):
                     (91, ((90, 0, 2),)), (88, ((90, 1, 2),)), (89, ((90, 1, 2),)))
     add("Move hint", (796, 557, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
     add("Edit rejected", (796, 557, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
+    for title, state in (("Assign macro", 1), ("Edit macro mapping", 2)):
+        add(title, (796, 557, 444, 42), handles["Open macro mapping"], title, "Toggle Switch",
+            visible=(*pane, (mapping_state, state, 4), (90, 0, 2), (94, 0, 2)))
+    add("Studio driver", (796, 557, 444, 42), 81, "Driver · edit in Studio",
+        visible=(*pane, (mapping_state, 3, 4), (90, 0, 2), (94, 0, 2)))
+    editor.macro_mapping(handles, 81, 94)
     confirm = ((173, 1, 2),)
     add("Confirm heading", (796, 18, 444, 65), 91, "Delete block?", visible=confirm, size=42.0)
     add("Confirm block", (796, 104, 444, 61), 62, visible=confirm, size=36.0)
@@ -303,71 +316,13 @@ def stack_tab(tab):
 
 
 
-def macro_tab(tab):
-    controls = tab["componentDefinition"]["componentsData"]
-    width, height = 280, 146
-    canvas = Image.new("RGB", (1280, 628), "#111716")
-    grid = ImageDraw.Draw(canvas)
-    for y in range(11, 628, 20):
-        for x in range(11, 1280, 20):
-            grid.ellipse((x, y, x + 1, y + 1), fill="#35463d")
-    canvas.save(folder / "schema-macros-grid.png")
-    card = Image.new("RGBA", (width, height))
-    ImageDraw.Draw(card).rounded_rectangle((1, 1, width - 2, height - 2), radius=12,
-                                            fill="#202a25", outline="#526e5d", width=2)
-    card.save(folder / "schema-macro-card.png")
-
-    def child(name, widget, bounds, data):
-        return {
-            "version": 2,
-            "componentData": {"version": 1, "name": name, "type": widget, "data": data},
-            "handle remapping": {"version": 1, "map": []},
-            "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
-                       "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds},
-        }
-
-    def label(kind, size, color, alignment, bounds):
-        return child(kind, "Label", bounds, {
-            "version": 1, "type": kind, "handleName": "Data",
-            "textStyle": {"version": 1, "font": {"version": 1, "name": "Titillium Web",
-                                                 "style": "Regular", "height": size},
-                          "colour": color, "justification": alignment, "case": "Original"},
-        })
-
-    definition = deepcopy(entries[controls[0]["componentData"]["type"]])
-    definition["key"] = "schemaMacroCard"
-    focus = definition["value"]["componentsData"][0]
-    focus["bounds"]["bounds"] = f"0 0 {width} {height}"
-    definition["value"]["componentsData"] = [
-        child("Card", "Image", f"0 0 {width} {height}",
-              {"version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macro-card.png"}),
-        focus,
-        label("Name", 29, "ffe1eae3", "left verticallyCentred", "19 18 138 48"),
-        label("Value", 29, "ff72dec2", "right verticallyCentred", "146 18 115 48"),
-        child("Value bar", "Slider", "20 84 240 36", {
-            "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
-            "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
-            "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
-        }),
-    ]
-    definitions.append(definition)
-    for index, control in enumerate(controls):
-        row, col = divmod(index, 4)
-        control["componentData"]["type"] = definition["key"]
-        control["bounds"]["bounds"] = f"{50 + col * 300} {122 + row * 186} {width} {height}"
-    tab["qlinkBoundsData"] = ["40 112 1200 166", "40 298 1200 166"]
-    controls.insert(0, child("Grid", "Image", "0 0 1280 628", {
-        "version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macros-grid.png",
-    }))
-
-
 tabs = tui["pageData"]["tabs"]
 for tab in tabs:
     if session_probe and tab["tabName"] == "Stack":
         stack_tab(tab)
         continue
     if session_probe and tab["tabName"] == "Macros":
-        macro_tab(tab)
+        macro_tab(tab, folder, definitions)
         continue
     controls = tab["componentDefinition"]["componentsData"]
     controls[:] = [component for component in controls

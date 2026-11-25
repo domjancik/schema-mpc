@@ -527,6 +527,28 @@ class StackSkin:
             self.add(name, rect, handle, label, "Toggle Switch", visible=(*pane, *conditions),
                      size=24.0 if rect[1] == 428 else 29.0)
 
+    def macro_mapping(self, handles, heading, error):
+        state = handles["Mapping state"]
+        mode = handles["Macro mapping editor"]
+        active = ((mode, 1, 2),)
+        self.add("Mapping heading", (796, 18, 444, 64), heading, "Macro mapping", visible=active, size=40.0)
+        self.add("Mapping property", (796, 86, 444, 48), heading, visible=active, size=30.0)
+        for title, index, y in (("Macro", "Mapping lane", 147), ("At 0%", "Mapping start", 223),
+                                ("At 100%", "Mapping end", 299)):
+            self.add(f"{index} caption", (796, y, 125, 32), handles[index], title, visible=active)
+            self.add(f"{index} value", (1000, y, 240, 32), handles[index], visible=active)
+            self.add(index, (914, y + 33, 326, 37), handles[index], action="Q-Link", visible=active,
+                     slider="wide")
+        for title, handle, x, y, extra in (
+            ("Clear", "Clear macro mapping", 796, 407, ((state, 2, 4),)),
+            ("Undo clear", "Undo macro clear", 796, 407, ((handles["Mapping can undo"], 1, 2),)),
+            ("Apply", "Apply macro mapping", 1021, 407, ()),
+            ("Back", "Close macro mapping", 796, 532, ()),
+        ):
+            self.add(title, (x, y, 219, 55), handles[handle], title, "Toggle Switch", visible=(*active, *extra))
+        self.add("Mapping error", (796, 475, 444, 48), error, "Could not edit mapping",
+                 visible=(*active, (error, 1, 2)), size=24.0)
+
     def timeline(self, name, y, count_handle, label_first, slider, cursor, visible, fine_cursor=False,
                  max_count=32):
         ruler = (814, y, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT)
@@ -562,3 +584,62 @@ class StackSkin:
         else:
             self.add(name, ruler, slider, action="Q-Link", visible=visible,
                 strip=("schema-field-position.png", cursor, 65), scrub=True)
+
+
+def macro_tab(tab, folder, definitions):
+    controls = tab["componentDefinition"]["componentsData"]
+    width, height = 280, 146
+    canvas = Image.new("RGB", (1280, 628), "#111716")
+    grid = ImageDraw.Draw(canvas)
+    for y in range(11, 628, 20):
+        for x in range(11, 1280, 20):
+            grid.ellipse((x, y, x + 1, y + 1), fill="#35463d")
+    canvas.save(folder / "schema-macros-grid.png")
+    card = Image.new("RGBA", (width, height))
+    ImageDraw.Draw(card).rounded_rectangle((1, 1, width - 2, height - 2), radius=12,
+                                            fill="#202a25", outline="#526e5d", width=2)
+    card.save(folder / "schema-macro-card.png")
+
+    def child(name, widget, bounds, data):
+        return {
+            "version": 2,
+            "componentData": {"version": 1, "name": name, "type": widget, "data": data},
+            "handle remapping": {"version": 1, "map": []},
+            "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
+                       "whenVisible": "Always", "boundsType": "Absolute", "bounds": bounds},
+        }
+
+    def label(kind, size, color, alignment, bounds):
+        return child(kind, "Label", bounds, {
+            "version": 1, "type": kind, "handleName": "Data",
+            "textStyle": {"version": 1, "font": {"version": 1, "name": "Titillium Web",
+                                                 "style": "Regular", "height": size},
+                          "colour": color, "justification": alignment, "case": "Original"},
+        })
+
+    type_name = controls[0]["componentData"]["type"]
+    definition = deepcopy(next(entry for entry in definitions if entry["key"] == type_name))
+    definition["key"] = "schemaMacroCard"
+    focus = definition["value"]["componentsData"][0]
+    focus["bounds"]["bounds"] = f"0 0 {width} {height}"
+    definition["value"]["componentsData"] = [
+        child("Card", "Image", f"0 0 {width} {height}",
+              {"version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macro-card.png"}),
+        focus,
+        label("Name", 29, "ffe1eae3", "left verticallyCentred", "19 18 138 48"),
+        label("Value", 29, "ff72dec2", "right verticallyCentred", "146 18 115 48"),
+        child("Value bar", "Slider", "20 84 240 36", {
+            "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
+            "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
+            "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
+        }),
+    ]
+    definitions.append(definition)
+    for index, control in enumerate(controls):
+        row, col = divmod(index, 4)
+        control["componentData"]["type"] = definition["key"]
+        control["bounds"]["bounds"] = f"{50 + col * 300} {122 + row * 186} {width} {height}"
+    tab["qlinkBoundsData"] = ["40 112 1200 166", "40 298 1200 166"]
+    controls.insert(0, child("Grid", "Image", "0 0 1280 628", {
+        "version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macros-grid.png",
+    }))
