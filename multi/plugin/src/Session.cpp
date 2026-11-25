@@ -17,6 +17,7 @@
 #include <limits>
 
 #ifdef SCHEMA_SESSION_ARM
+#include "../../alsa_midi_io.h"
 #include <arpa/inet.h>
 #include <cstdio>
 #include <fcntl.h>
@@ -281,9 +282,12 @@ public:
         addPanelParam(mpc::intParam("usb_dmx_status", "USB-DMX status", 0, 1, 0));
         addPanelParam(mpc::intParam("input_marker", "Selected input marker", 0,
             OverviewCells / OverviewColumns * (2 * OverviewColumns + 3), 0));
+        addPanelParam(mpc::boolParam("midi_io", "MIDI I/O", false));
+        addPanelParam(mpc::intParam("midi_io_status", "MIDI I/O status", 0, 1, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
+            midiWorker_ = std::thread(&Session::runMidi, this);
         } catch (...) {
             mpc::log("Schema Session worker could not start");
         }
@@ -296,6 +300,8 @@ public:
         if (worker_.joinable())
             worker_.join();
 #ifdef SCHEMA_SESSION_ARM
+        if (midiWorker_.joinable())
+            midiWorker_.join();
         schema_session_destroy(graph_);
 #endif
     }
@@ -314,6 +320,9 @@ public:
 
     void loadExtraState(const uint8_t* data, size_t count) override
     {
+#ifdef SCHEMA_SESSION_ARM
+        midiProjectEpoch_.fetch_add(1, std::memory_order_release);
+#endif
         set(Output, 0);
         set(Studio, 0);
         set(Pin, static_cast<float>(pin_));
@@ -457,6 +466,16 @@ public:
             std::snprintf(text, sizeof(text), "%u.%u.%u.%u",
                           ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
             out = ip ? text : "No Art-Net target";
+            return true;
+        }
+        if (index == MidiIoStatus) {
+            switch (midiIoStatus_.load(std::memory_order_acquire)) {
+            case AlsaMidiIo::Status::Off: out = "Off"; break;
+            case AlsaMidiIo::Status::Waiting: out = "Waiting for MPC routes"; break;
+            case AlsaMidiIo::Status::Ready: out = "Ports connected · +12 / CC 74"; break;
+            case AlsaMidiIo::Status::InUse: out = "MIDI ports owned by another Master"; break;
+            case AlsaMidiIo::Status::Unavailable: out = "ALSA MIDI unavailable"; break;
+            }
             return true;
         }
         if (index == UsbDmxStatus) {
@@ -714,7 +733,7 @@ private:
            GridColorChannelFirst = GridSubcategoryAvailable + SubcategoryRows,
            GridColorSwatch = GridColorChannelFirst + ColorChannels, GridColorDraftSwatch, GridColorDraftHex,
            GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size(),
-           UsbDmxStatus = ColorPresetEnd, GridInputMarker };
+           UsbDmxStatus = ColorPresetEnd, GridInputMarker, MidiIo, MidiIoStatus };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -747,7 +766,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 132;
+        info.version = 133;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1525,6 +1544,71 @@ private:
         return port;
     }
 
+    void runMidi()
+    {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        using Status = AlsaMidiIo::Status;
+        AlsaMidiIo midi;
+        const int lease = open("/tmp/schema-midi-owner", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        bool owner = false, online = false, previousPlaying = false, connected = false;
+        uint32_t epoch = midiProjectEpoch_.load(std::memory_order_acquire);
+        auto retryAt = Clock::time_point{};
+        auto checkAt = Clock::time_point{};
+        while (!stopped_.load(std::memory_order_relaxed)) {
+            const auto now = Clock::now();
+            const bool enabled = getInt(Role) == 0 && getBool(MidiIo);
+            auto status = Status::Off;
+            if (!enabled) {
+                midi.close();
+                if (owner) flock(lease, LOCK_UN);
+                owner = online = connected = false;
+                retryAt = checkAt = {};
+            } else if (lease < 0) {
+                status = Status::Unavailable;
+            } else {
+                if (!owner && now >= retryAt) {
+                    owner = flock(lease, LOCK_EX | LOCK_NB) == 0;
+                    if (!owner) retryAt = now + 500ms;
+                }
+                if (!owner) {
+                    status = Status::InUse;
+                } else {
+                    if (!online && now >= retryAt) {
+                        online = midi.open();
+                        if (!online) retryAt = now + 1000ms;
+                    }
+                    if (online) {
+                        if (now >= checkAt) {
+                            const bool wasConnected = connected;
+                            connected = midi.ready();
+                            if (wasConnected && !connected)
+                                midi.panic();
+                            checkAt = now + 150ms;
+                        }
+                        const auto nextEpoch = midiProjectEpoch_.load(std::memory_order_acquire);
+                        const bool playing = playing_.load(std::memory_order_relaxed);
+                        if (nextEpoch != epoch || (previousPlaying && !playing))
+                            midi.panic();
+                        epoch = nextEpoch;
+                        previousPlaying = playing;
+                        if (!midi.dispatch()) {
+                            midi.close();
+                            online = connected = false;
+                            retryAt = now + 1000ms;
+                        }
+                    }
+                    status = !online ? Status::Unavailable : connected ? Status::Ready : Status::Waiting;
+                }
+            }
+            if (midiIoStatus_.exchange(status, std::memory_order_release) != status)
+                notifyHostParameterChanged(MidiIoStatus);
+            std::this_thread::sleep_for(online ? 2ms : 100ms);
+        }
+        midi.close();
+        if (lease >= 0) close(lease);
+    }
+
     void run()
     {
         using Clock = std::chrono::steady_clock;
@@ -1770,6 +1854,9 @@ private:
         schema_session_stop_web(graph_);
     }
     GraphHandle* graph_ = nullptr;
+    std::thread midiWorker_;
+    std::atomic<AlsaMidiIo::Status> midiIoStatus_{AlsaMidiIo::Status::Off};
+    std::atomic<uint32_t> midiProjectEpoch_{0};
     std::atomic<uint32_t> studioIp_{0}, artTarget_{0};
     std::atomic<UsbDmxOutput::Status> usbStatus_{UsbDmxOutput::Status::Off};
     uint32_t fileArtTarget_ = 0;

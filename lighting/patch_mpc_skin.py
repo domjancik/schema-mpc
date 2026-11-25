@@ -420,6 +420,20 @@ for tab in tabs:
                 captioned_image(button[key], filename, choices[name][index], state == "on")
                 button[key] = filename
 if session_probe:
+    session = next(tab for tab in tabs if tab["tabName"] == "Session")
+    controls = session["componentDefinition"]["componentsData"]
+    bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
+              "whenVisible": "Always", "boundsType": "Absolute", "additionalInvalidatingHandles": []}
+    editor = StackSkin(controls, definitions, bounds)
+    params = json.loads((folder.parent.parent / "params.json").read_text(encoding="utf-8"))["params"]
+    handles = {param["name"]: param["index"] for param in params}
+    master = ((handles["Role"], 0, 9),)
+    midi = handles["MIDI I/O"]
+    status = handles["MIDI I/O status"]
+    for enabled, label in enumerate(("MIDI I/O Off", "MIDI I/O On")):
+        editor.add(label, (38, 339, 208, 54), midi, label, "Toggle Switch",
+                   visible=(*master, (midi, enabled, 2)), size=25)
+    editor.add("MIDI port status", (264, 339, 596, 54), status, visible=master, size=25)
     props = next(tab for tab in tabs if tab["tabName"] == "Props")
     macros = next(tab for tab in tabs if tab["tabName"] == "Macros")
     macro_original_key = macros["fnKeyIndex"]
