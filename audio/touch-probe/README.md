@@ -15,6 +15,12 @@ Capture the probe screen and the host logs together so a physical lift can be pa
 
 Keep the working Mark → Choose seam → Place interaction in production unless the Key 37 reports a usable contact end and cancel. A pause is never a commit signal.
 
+## Key 37 viewer retest
+
+On November 25, 2026, the Key 37 loaded Touch Probe 0.1.0 on MPC OS 3.10.1.12 in the disposable `schematouchretest1125.xpj` project. A held drag in the Remote Screen Viewer delivered X/Y updates and a single Mouse Down event. The preview went from seam 1 to seam 3 and remained visible after release. Only **Place explicitly** committed the move. Further presses at the same coordinates still produced separate Mouse Down toggles. Neither a click of the separate Hold control nor a drag from it to outside its bounds changed the Hold parameter.
+
+The trace does not expose a release or cancellation event for the XY contact through the viewer. This retest supports a draggable preview with a separate Place action. The viewer trace alone cannot establish how the physical touchscreen delivers release.
+
 ## Build
 
 From the repository root, with the SDK, Python/Pillow and Zig installed:
