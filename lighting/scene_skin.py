@@ -138,23 +138,55 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     stage.add("Scene status", (1008, 536, 235, 50), handles["Patch status"], visible=master, size=19)
 
     addresses = make_editor(patch, "Patch")
-    addresses.add("Patch universe", (267, 24, 460, 42), role, "Universe 31001   ·   Occupied channels",
-                  visible=master, size=22)
+    monitor = handles["Show DMX levels"]
+    occupancy = (*master, (monitor, 0, 2))
+    levels = (*master, (monitor, 1, 2))
+    for state, title in enumerate(("DMX levels", "Patch map")):
+        addresses.add(f"DMX view {state}", (558, 24, 196, 42), monitor, title, "Toggle Switch",
+                      visible=(*master, (monitor, state, 2)), size=21)
+    addresses.add("Patch universe", (262, 24, 281, 42), role, "Universe 31001",
+                  visible=occupancy, size=22)
     for row in range(8):
         y = 95 + row * 25
         addresses.add(f"DMX row {row}", (17, y - 2, 105, 23), role, f"{1 + row * 64:03d}",
-                      visible=master, size=17)
+                      visible=occupancy, size=17)
         for col in range(8):
             bank = handles[f"Patch bank {row * 8 + col}"]
             addresses.add(f"DMX occupancy {row}.{col}", (78 + col * 84, y, PATCH_W, PATCH_H), bank,
-                          visible=master, strip=("schema-patch-channels.png", bank, 256))
+                          visible=occupancy, strip=("schema-patch-channels.png", bank, 256))
         for col in range(2):
             draft = handles[f"Patch preview {row * 2 + col}"]
             addresses.add(f"DMX draft {row}.{col}", (78 + col * 336, y + 1, 336, 3), draft,
-                          visible=master, strip=("schema-patch-draft.png", draft, 529))
+                          visible=occupancy, strip=("schema-patch-draft.png", draft, 529))
+    addresses.add("DMX levels heading", (262, 24, 281, 42), role, "DMX output   ·   2 Hz",
+                  visible=levels, size=22)
+    page = handles["DMX level page"]
+    for has_frame, text in enumerate(("No output frame", "Output frame")):
+        addresses.add(f"DMX frame state {has_frame}", (24, 85, 254, 36), role, text,
+                      visible=(*levels, (handles["DMX frame available"], has_frame, 2)), size=19)
+    for column in range(8):
+        addresses.add(f"DMX level column {column}", (100 + 80 * column, 118, 74, 22),
+                      role, f"+{column}", visible=levels, size=16, centered=True)
+    for bank in range(8):
+        window = (*levels, (page, bank, 8))
+        start = 1 + bank * 64
+        addresses.add(f"DMX window {bank}", (458, 85, 169, 36), role, f"{start:03d}–{start + 63:03d}",
+                      visible=window, size=21, centered=True)
+        for row in range(8):
+            addresses.add(f"DMX address {bank}.{row}", (24, 143 + row * 19, 70, 18), role,
+                          f"{start + row * 8:03d}", visible=window, size=17, centered=True)
+    for direction, x in (("Previous", 394), ("Next", 634)):
+        addresses.add(f"{direction} DMX window", (x, 85, 120 if x == 634 else 63, 36),
+                      handles[f"{direction} DMX channels"], "Prev" if direction == "Previous" else "Next",
+                      "Toggle Switch", visible=levels, size=18, centered=True)
+    for cell in range(64):
+        row, column = divmod(cell, 8)
+        addresses.add(f"DMX output level {cell}", (100 + 80 * column, 143 + row * 19, 74, 18),
+                      handles[f"DMX level {cell}"], visible=levels, size=17, centered=True,
+                      background="ff25392f" if row % 2 == 0 else "ff202e27")
     addresses.add("Patch fixtures label", (24, 316, 230, 38), role, "Patched fixtures", visible=master, size=24)
     addresses.add("Patch legend", (422, 316, 340, 38), role, "Mint occupied   ·   Gold draft",
-                  visible=master, size=18)
+                  visible=occupancy, size=18)
     fixture_rows(addresses, "Patch", 359)
     delete_pending = handles["Fixture deletion pending"]
     editing = (*master, (delete_pending, 0, 2))
@@ -181,12 +213,16 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     addresses.add("Patch revert", (1022, 360, 216, 51), handles["Reset patch draft"], "Revert draft",
                   "Toggle Switch", visible=editing, size=24)
     addresses.add("Patch status text", (798, 420, 440, 35), handles["Patch status"], visible=editing, size=20)
-    addresses.add("Patch target readout", (798, 465, 440, 35), handles["Art-Net IP"], visible=editing, size=22)
+    addresses.add("Art-Net destination heading", (798, 452, 270, 30), role, "Art-Net destination",
+                  visible=editing, size=23, text_colour="ff72dec2")
+    addresses.add("Art-Net destination scope", (1062, 452, 176, 30), role, "Session-wide",
+                  visible=editing, size=19)
+    addresses.add("Patch target readout", (798, 481, 440, 30), handles["Art-Net IP"], visible=editing, size=22)
     for i in range(4):
-        addresses.add(f"Patch IP octet {i}", (798 + i * 111, 500, 105, 37), handles[f"IP {i + 1}"],
+        addresses.add(f"Patch IP octet {i}", (798 + i * 111, 514, 105, 34), handles[f"IP {i + 1}"],
                       action="Q-Link", visible=editing, overlay="knob overlay", size=20)
-    for i, (caption, parameter) in enumerate((("Apply IP", "Apply IP"), ("Use SD IP", "Use SD IP"))):
-        addresses.add(f"Patch IP button {i}", (798 + i * 225, 544, 216, 45), handles[parameter],
+    for i, (caption, parameter) in enumerate((("Apply Art-Net IP", "Apply IP"), ("Use SD default", "Use SD IP"))):
+        addresses.add(f"Patch IP button {i}", (798 + i * 225, 553, 216, 42), handles[parameter],
                       caption, "Toggle Switch", visible=editing, size=21)
     addresses.add("Patch delete fixture", (246, 502, 208, 50), handles["Delete fixture"], "Delete fixture",
                   "Toggle Switch", visible=(*editing, (handles["Can delete fixture"], 1, 2)), size=23)

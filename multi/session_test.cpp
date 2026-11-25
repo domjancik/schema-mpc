@@ -1,3 +1,4 @@
+#include "dmx_monitor.h"
 #include "meter_sources.h"
 #include "studio_address.h"
 #include "stack_navigation.h"
@@ -6,6 +7,24 @@
 
 int main()
 {
+    DmxMonitor monitor;
+    std::array<uint8_t, 512> levels{};
+    levels[63] = 25;
+    levels[64] = 173;
+    levels[511] = 255;
+    assert(!monitor.update(false, 0, 0, levels.data(), levels.size()));
+    assert(monitor.update(true, 0, 0, levels.data(), levels.size()));
+    assert(monitor.levels()[63] == 25);
+    assert(!monitor.update(true, 0, 499, levels.data(), levels.size()));
+    assert(monitor.update(true, 1, 499, levels.data(), levels.size()));
+    assert(monitor.levels()[0] == 173);
+    assert(monitor.update(true, 7, 500, levels.data(), levels.size()));
+    assert(monitor.levels()[63] == 255);
+    assert(monitor.update(true, 7, 501, levels.data(), 0));
+    assert(monitor.levels()[63] == DmxMonitor::Missing);
+    assert(monitor.update(true, 0, 502, levels.data(), 2));
+    assert(monitor.levels()[0] == 0 && monitor.levels()[2] == DmxMonitor::Missing);
+    assert(monitor.update(true, 0, 1002, levels.data(), 2));
     StackDial dial;
     assert(dial.take(0) == 0);
     dial.move(31);

@@ -1,4 +1,5 @@
 #include "mpc_plugin.h"
+#include "../../dmx_monitor.h"
 #include "../../meter_sources.h"
 #include "../../studio_address.h"
 #include "../../stack_navigation.h"
@@ -376,6 +377,12 @@ public:
         addPanelParam(mpc::boolParam("fixture_delete_cancel", "Cancel fixture deletion", false));
         addPanelParam(mpc::boolParam("fixture_delete_pending", "Fixture deletion pending", false));
         addPanelParam(mpc::boolParam("fixture_delete_available", "Can delete fixture", false));
+        addPanelParam(mpc::boolParam("patch_monitor", "Show DMX levels", false));
+        addPanelParam(mpc::intParam("patch_monitor_page", "DMX level page", 0, DmxMonitor::Pages - 1, 0));
+        addPanelParam(mpc::boolParam("patch_monitor_previous", "Previous DMX channels", false));
+        addPanelParam(mpc::boolParam("patch_monitor_next", "Next DMX channels", false));
+        addPanelParam(mpc::boolParam("patch_monitor_has_frame", "DMX frame available", false));
+        addGridParams("patch_monitor_level", "DMX level", DmxMonitor::PageSize, DmxMonitor::Missing);
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -448,6 +455,8 @@ public:
         set(GridEntryKind, 0);
         set(ScenePlace, 0);
         set(StackFixturePicker, 0);
+        for (int index : {PatchMonitor, PatchMonitorPage, PatchMonitorPrevious, PatchMonitorNext, PatchMonitorHasFrame})
+            set(index, 0);
         for (int index : {FixtureDelete, FixtureDeleteConfirm, FixtureDeleteCancel, FixtureDeletePending})
             set(index, 0);
         set(GridMoving, 0);
@@ -551,6 +560,7 @@ public:
              index == ApplyArtTarget || index == ResetArtTarget || index == MacroMappingOpen ||
              (index >= FixtureRowFirst && index <= ResetPatch) || index == SceneApply || index == SceneCancel ||
              index == BranchUndo || (index >= FixtureDelete && index <= FixtureDeleteCancel) ||
+             index == PatchMonitorPrevious || index == PatchMonitorNext ||
              (index >= SceneHitFirst && index < SceneFrameFirst) ||
              (index >= ZoomOut && index <= FoldBranch) ||
              (index >= CompactHitFirst && index < CompactWidthFirst) ||
@@ -582,6 +592,11 @@ public:
 
     bool formatValue(int index, [[maybe_unused]] float value, std::string& out) override
     {
+        if (index >= PatchMonitorLevelFirst && index < PatchMonitorLevelFirst + DmxMonitor::PageSize) {
+            const int level = static_cast<int>(value);
+            out = level == DmxMonitor::Missing ? "—" : std::to_string(level);
+            return true;
+        }
 #ifdef SCHEMA_SESSION_ARM
         if (index == Fixture || index == PatchDraft || index == SceneZoom ||
             (index >= FixtureRowFirst && index < FixtureRowFirst + FixtureLimit) ||
@@ -945,7 +960,9 @@ private:
            FixtureDial = SceneFrameFirst + SceneCells, FixtureVisibleFirst,
            PatchAddress = FixtureVisibleFirst + FixtureLimit, BranchUndo, BranchUndoReady, PatchPreviewFirst,
            StackFixturePicker = PatchPreviewFirst + PatchDraftBanks, FixtureDelete, FixtureDeleteConfirm,
-           FixtureDeleteCancel, FixtureDeletePending, FixtureDeleteAvailable };
+           FixtureDeleteCancel, FixtureDeletePending, FixtureDeleteAvailable,
+           PatchMonitor, PatchMonitorPage, PatchMonitorPrevious, PatchMonitorNext, PatchMonitorHasFrame,
+           PatchMonitorLevelFirst };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -978,7 +995,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 142;
+        info.version = 143;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -2008,6 +2025,12 @@ private:
             runMacroMapping(control);
             return;
         }
+        if (control == PatchMonitorPrevious || control == PatchMonitorNext) {
+            const int step = control == PatchMonitorNext ? 1 : -1;
+            publishPanel(PatchMonitorPage, stackStep(getInt(PatchMonitorPage), DmxMonitor::Pages - 1, step));
+            publishPanel(control, 0);
+            return;
+        }
         if (control >= FixtureDelete && control <= FixtureDeleteCancel) {
             runFixtureDelete(control);
             return;
@@ -2349,6 +2372,7 @@ private:
         int role = -1;
         uint8_t sequence = 1;
         MeterSources sources, graphExports;
+        DmxMonitor patchMonitor;
         LiveGate gate;
         uint32_t previousFrames = frames_.load(std::memory_order_acquire);
         auto previous = Clock::now();
@@ -2576,6 +2600,7 @@ private:
                 refreshStack_.store(true, std::memory_order_release);
                 refreshPatch_.store(true, std::memory_order_release);
             }
+            std::size_t outputChannels = 0;
             if (locked) {
                 if (source != 3) {
                     const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
@@ -2583,10 +2608,18 @@ private:
                 }
                 if (useUsb)
                     usbStatus = usbOutput.send(values, ms, openUsbDmx, writeDmx, releaseDmx);
+                const std::size_t packetChannels = source == 3 ? 512 : 2;
+                outputChannels = useUsb && usbStatus != UsbStatus::LegacyRelay ? sizeof(values) : packetChannels;
                 if ((!useUsb || usbStatus == UsbStatus::LegacyRelay) &&
                     sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence,
-                              values, source == 3 ? 512 : 2))
+                              values, packetChannels))
                     sequence = sequence == 255 ? 1 : sequence + 1;
+            }
+            if (patchMonitor.update(role == 0 && getBool(PatchMonitor), getInt(PatchMonitorPage), ms,
+                                    values, outputChannels)) {
+                publishPanel(PatchMonitorHasFrame, outputChannels != 0);
+                for (int cell = 0; cell < DmxMonitor::PageSize; ++cell)
+                    publishPanel(PatchMonitorLevelFirst + cell, patchMonitor.levels()[cell]);
             }
             if (usbStatus_.exchange(usbStatus, std::memory_order_relaxed) != usbStatus)
                 notifyHostParameterChanged(UsbDmxStatus);
