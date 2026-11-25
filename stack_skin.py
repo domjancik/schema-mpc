@@ -629,7 +629,9 @@ class StackSkin:
                                      for handle, step, steps in (*visible, (count_handle, count, 33))),
                                ]},
                 })
-        if fine_cursor:
+        if slider is None:
+            self.add(name, ruler, count_handle, "", visible=visible, cursor=cursor)
+        elif fine_cursor:
             self.add(name, ruler, slider, action="Q-Link", visible=visible, cursor=cursor, scrub=True)
         else:
             self.add(name, ruler, slider, action="Q-Link", visible=visible,

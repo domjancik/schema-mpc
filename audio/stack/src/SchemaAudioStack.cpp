@@ -8,6 +8,7 @@
 #include <unistd.h>
 #endif
 #include "SignalFeedback.h"
+#include "Timing.h"
 #include "dsp/voice.h"
 #include "../../../multi/stack_navigation.h"
 
@@ -57,6 +58,9 @@ enum Param {
     CompactSocketFirst = CompactStudFirst + CompactCells, CompactClipFirst = CompactSocketFirst + CompactCells,
     CompactActivityFirst = CompactClipFirst + CompactCells,
     UndoBranch = CompactActivityFirst + CompactCells, CanUndoBranch,
+    EnumCount, EnumCursor, EnumVisible, EnumLabelFirst, ExportSelectFirst = EnumLabelFirst + MacroCount,
+    ExportStateFirst = ExportSelectFirst + ExportCount + 1,
+    Diagnostics = ExportStateFirst + ExportCount + 1,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -70,10 +74,21 @@ int studFrame(int mask)
     return frame;
 }
 
+int choiceCount(Kind kind, int field)
+{
+    if (kind == Kind::Oscillator && field == 0) return 4;
+    if (kind == Kind::Lfo && field != 0) return field == 1 ? 3 : field == 2 ? 2 : 7;
+    if (kind == Kind::Midi && field == 0) return 3;
+    if (kind == Kind::Macro) return MacroCount;
+    if (kind == Kind::Filter && field == 2) return 3;
+    return 0;
+}
+
 std::string propertyText(const Node& node, int field)
 {
     const float value = node.value[field];
-    const int index = static_cast<int>(value);
+    const int count = choiceCount(node.kind, field);
+    const int index = std::clamp(static_cast<int>(value) - (node.kind == Kind::Macro ? 1 : 0), 0, std::max(0, count - 1));
     switch (node.kind) {
     case Kind::Oscillator:
         if (field == 0) return std::array{"Sine", "Triangle", "Saw", "Pulse"}[index];
@@ -86,7 +101,7 @@ std::string propertyText(const Node& node, int field)
     case Kind::Midi:
         if (field == 0) return std::array{"Velocity", "Pressure", "CC"}[index];
         break;
-    case Kind::Macro: return "Macro " + std::to_string(index);
+    case Kind::Macro: return "Macro " + std::to_string(index + 1);
     case Kind::Filter:
         if (field == 2) return std::array{"Low-pass", "Band-pass", "High-pass"}[index];
         break;
@@ -198,6 +213,13 @@ public:
         addGridParams("Compact activity", CompactCells, 37);
         addFlag("Undo branch move");
         addFlag("Can undo branch move");
+        panel(intParam("enum_count", "Enum count", 0, 32, 0));
+        panel(intParam("enum_cursor", "Enum cursor", 0, 208, 0));
+        panel(boolParam("enum_visible", "Enum visible", false));
+        addGridParams("Enum label", MacroCount, 1);
+        addGridParams("Export choice", ExportCount + 1, 1);
+        addGridParams("Export state", ExportCount + 1, 2);
+        panel(boolParam("diagnostics", "Local diagnostics", false));
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -240,6 +262,8 @@ public:
 
     void process(mpc::ProcessContext& ctx) override
     {
+        const bool diagnostics = getBool(Diagnostics);
+        const auto started = diagnostics ? Timing::Clock::now() : Timing::Clock::time_point{};
         const bool playing = ctx.transport.playing || ctx.transport.recording;
         const bool wasPlaying = padPlaying_.exchange(playing, std::memory_order_release);
         if (playing && !wasPlaying) padEpoch_.fetch_add(1, std::memory_order_relaxed);
@@ -314,8 +338,12 @@ public:
             }
             for (unsigned active = program.exports; active != 0; active &= active - 1) {
                 const unsigned slot = static_cast<unsigned>(__builtin_ctz(active));
-                if (program.macroExports[slot])
-                    exportSum[slot] = smoothMacro_[program.macroExports[slot] - 1];
+                if (program.macroExports[slot]) {
+                    const auto& selector = program.macroExportSelectors[slot];
+                    const int lane = selector.lane ? static_cast<int>(std::round(selector.map(smoothMacro_[selector.lane - 1])))
+                                                   : static_cast<int>(program.macroExports[slot]);
+                    exportSum[slot] = smoothMacro_[lane - 1];
+                }
                 else if (program.controlExports & (1u << slot))
                     exportSum[slot] /= std::max(1u, exportVoices);
                 const float amplitude = std::min(1.f, std::abs(exportSum[slot]));
@@ -350,12 +378,37 @@ public:
             int current = meterPeak_[i].load(std::memory_order_relaxed);
             while (incoming > current && !meterPeak_[i].compare_exchange_weak(current, incoming, std::memory_order_relaxed)) {}
         }
+        if (diagnostics)
+            audioTiming_.observe(Timing::elapsed(started), ctx.sampleRate > 0 ?
+                static_cast<uint32_t>(1e6 * ctx.numFrames / ctx.sampleRate) : 0);
     }
 
     void parameterChanged(int index, float value) override
     {
+        if (propertyEchoOwner_ == this && propertyEchoIndex_ == index) return;
         if (index == PadEdit) {
             padEpoch_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (index == Field || index == Value || index == NextField || index == PreviousField) {
+            changeProperty(index, value);
+            return;
+        }
+        if (index == ExportSlot || (index >= ExportSelectFirst && index < ExportStateFirst)) {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            if (!publishing_ && !getBool(MacroMappingMode) && edit_ == Edit::None && std::isfinite(value) &&
+                (index == ExportSlot || value >= .5f)) {
+                publishing_ = true;
+                const unsigned slot = index == ExportSlot ? static_cast<unsigned>(value) : index - ExportSelectFirst;
+                if (graph_.setExport(selected_, slot)) {
+                    branchUndo_.reset();
+                    mailbox_.publish(graph_.compile());
+                    show(CanUndoBranch, 0);
+                }
+                if (index != ExportSlot) show(index, 0);
+                refreshExport();
+                publishing_ = false;
+            }
             return;
         }
         if ((index >= ZoomOut && index <= FoldBranch) || (index >= CompactHitFirst && index < CompactSpanFirst) ||
@@ -385,15 +438,6 @@ public:
                     show(index, 0);
                     refreshPanel();
                     publishing_ = false;
-                }
-            }
-            if (index == ExportSlot) {
-                const std::lock_guard<std::recursive_mutex> lock(editor_);
-                if (!publishing_ && !getBool(MacroMappingMode) && edit_ == Edit::None &&
-                    std::isfinite(value) && graph_.setExport(selected_, static_cast<unsigned>(value))) {
-                    branchUndo_.reset();
-                    mailbox_.publish(graph_.compile());
-                    notifyHostParameterChanged(ExportSlot);
                 }
             }
             if (index == MacroMappingOpen || (index >= MacroMappingApply && index <= MacroMappingCancel)) {
@@ -432,7 +476,7 @@ public:
                     show(SlotDial, StackDial::Center);
                 }
             }
-        } else if (index == Block || index == Field || index == Value || index == Scroll || index == Category) {
+        } else if (index == Block || index == Scroll || index == Category) {
             adjust(index, value);
         } else if (index != Live && index != ScopeEnabled && value >= .5f) {
             action(index);
@@ -479,9 +523,29 @@ public:
             char text[32]{};
             if (graph_.contains(selected_) && field_ < definition(graph_.nodes[selected_].kind).count) {
                 const auto& property = definition(graph_.nodes[selected_].kind).properties[field_];
-                std::snprintf(text, sizeof(text), "%.3f", double(property.decode(value)));
+                if (choiceCount(graph_.nodes[selected_].kind, field_)) {
+                    auto node = graph_.nodes[selected_];
+                    node.value[field_] = property.decode(value);
+                    result = propertyText(node, field_);
+                    return true;
+                }
+                std::snprintf(text, sizeof(text), property.stepped ? "%.0f" : "%.3f", double(property.decode(value)));
             }
             result = text;
+            return true;
+        }
+        if (index >= EnumLabelFirst && index < ExportSelectFirst) {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            result.clear();
+            if (graph_.contains(selected_)) {
+                auto node = graph_.nodes[selected_];
+                const auto& type = definition(node.kind);
+                const int option = index - EnumLabelFirst;
+                if (field_ < type.count && option < choiceCount(node.kind, field_)) {
+                    node.value[field_] = type.properties[field_].minimum + option;
+                    result = propertyText(node, field_);
+                }
+            }
             return true;
         }
         const bool card = index >= CellFirst && index < SpanFirst;
@@ -545,6 +609,7 @@ public:
         folded_.fill(0);
         show(MacroMappingMode, 0);
         show(PadEdit, 0);
+        show(Diagnostics, 0);
         padEpoch_.fetch_add(1, std::memory_order_relaxed);
         clearUndo_ = {};
         edit_ = Edit::None;
@@ -611,7 +676,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 110;
+        info.version = 111;
         return info;
     }
 
@@ -729,7 +794,41 @@ private:
     {
         if (std::abs(get(index) - value) <= .00001f) return;
         set(index, value);
-        notifyHostParameterChanged(index);
+        announceProperty(index);
+    }
+
+    struct PropertyNotices {
+        const SchemaAudioStack* owner;
+        std::array<int, 32> handles{};
+        size_t count = 0;
+    };
+    static inline thread_local PropertyNotices* propertyNotices_ = nullptr;
+    static inline thread_local const SchemaAudioStack* propertyEchoOwner_ = nullptr;
+    static inline thread_local int propertyEchoIndex_ = -1;
+
+    void announceProperty(int index)
+    {
+        auto* notices = propertyNotices_;
+        if (!notices || notices->owner != this) {
+            notifyHostParameterChanged(index);
+            return;
+        }
+        const auto end = notices->handles.begin() + notices->count;
+        if (notices->count < notices->handles.size() && std::find(notices->handles.begin(), end, index) == end)
+            notices->handles[notices->count++] = index;
+    }
+
+    void sendPropertyNotices(const PropertyNotices& notices)
+    {
+        const auto* owner = propertyEchoOwner_;
+        const int oldIndex = propertyEchoIndex_;
+        propertyEchoOwner_ = this;
+        for (size_t i = 0; i < notices.count; ++i) {
+            propertyEchoIndex_ = notices.handles[i];
+            notifyHostParameterChanged(propertyEchoIndex_);
+        }
+        propertyEchoOwner_ = owner;
+        propertyEchoIndex_ = oldIndex;
     }
 
     void centerSelection()
@@ -749,7 +848,9 @@ private:
         const auto& type = definition(node.kind);
         if (type.count == 0) return;
         const auto& p = type.properties[field_];
-        show(Value, (node.value[field_] - p.minimum) / (p.maximum - p.minimum));
+        const int choices = choiceCount(node.kind, field_);
+        show(Value, choices ? (node.value[field_] - p.minimum + .5f) / choices :
+                              (node.value[field_] - p.minimum) / (p.maximum - p.minimum));
     }
 
     void select(int index, bool center)
@@ -771,7 +872,8 @@ private:
         const auto& mapping = node.macro[field];
         if (mapping.lane == 0) return propertyText(node, field);
         auto effective = node;
-        effective.value[field] = mapping.map(heardMacro_[mapping.lane - 1].load(std::memory_order_relaxed));
+        effective.value[field] = definition(node.kind).properties[field].quantize(
+            mapping.map(heardMacro_[mapping.lane - 1].load(std::memory_order_relaxed)));
         return propertyText(effective, field);
     }
 
@@ -786,7 +888,7 @@ private:
         if (!graph_.contains(selected_) || edit_ != Edit::None) return;
         auto& node = graph_.nodes[selected_];
         const auto& type = definition(node.kind);
-        if (field_ >= type.count || type.properties[field_].stepped) return;
+        if (field_ >= type.count) return;
         const auto& property = type.properties[field_];
         auto& mapping = node.macro[field_];
         const auto normalize = [&](float value) {
@@ -840,6 +942,81 @@ private:
                clearUndo_.generation == graph_.nodes[selected_].generation;
     }
 
+    void changeProperty(int index, float value)
+    {
+        if (!std::isfinite(value) || ((index == NextField || index == PreviousField) && value < .5f)) return;
+        const bool diagnostics = getBool(Diagnostics);
+        const auto started = diagnostics ? Timing::Clock::now() : Timing::Clock::time_point{};
+        PropertyNotices notices{this};
+        {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            if (publishing_ || getBool(MacroMappingMode) || edit_ != Edit::None || !graph_.contains(selected_)) return;
+            auto* earlier = propertyNotices_;
+            propertyNotices_ = &notices;
+            publishing_ = true;
+            const int previous = field_;
+            if (index == NextField || index == PreviousField) {
+                const int count = definition(graph_.nodes[selected_].kind).count;
+                field_ = std::clamp(field_ + (index == NextField ? 1 : -1), 0, std::max(0, count - 1));
+                show(Field, count ? (field_ + .5f) / count : .5f);
+                positionValue();
+                show(index, 0);
+            } else {
+                adjust(index, value);
+            }
+            refreshProperty(field_ != previous);
+            if (index == Value && view().columns == Columns && field_ < 3) {
+                const auto found = std::find(visible_.begin(), visible_.begin() + Cells, selected_);
+                if (found != visible_.begin() + Cells)
+                    announceProperty(CardValueFirst + static_cast<int>(found - visible_.begin()) * 3 + field_);
+                show(CanUndoBranch, branchUndo_.has_value() && marked_ < 0);
+            }
+            publishing_ = false;
+            propertyNotices_ = earlier;
+        }
+        // The host may query a display string on another thread during this call.
+        // Publish only after giving that reader access to the editor state.
+        sendPropertyNotices(notices);
+        if (diagnostics) uiTiming_.observe(Timing::elapsed(started), 16000);
+    }
+
+    void refreshExport()
+    {
+        const auto selectedSlot = graph_.contains(selected_) ? graph_.nodes[selected_].exportSlot : 0;
+        show(ExportSlot, selectedSlot);
+        std::array<int, ExportCount + 1> states{};
+        for (const auto& node : graph_.nodes)
+            if (node.exportSlot) states[node.exportSlot] = 2;
+        states[selectedSlot] = 1;
+        for (int slot = 0; slot <= ExportCount; ++slot) show(ExportStateFirst + slot, states[slot]);
+    }
+
+    void refreshProperty(bool selectionChanged)
+    {
+        const auto& node = graph_.nodes[std::max(0, selected_)];
+        const auto& type = definition(selected_ < 0 ? Kind::Empty : node.kind);
+        const bool hasField = field_ < type.count;
+        const auto& mapping = node.macro[field_];
+        const bool mapped = hasField && mapping.lane != 0;
+        show(MacroMappingState, mapped ? 2 : hasField ? 1 : 0);
+        show(MacroMappingCanUndo, canUndoMapping());
+        if (selectionChanged) announceProperty(MacroMappingOpen);
+        show(PropertyCursor, std::round(get(Field) * 208.f));
+        const int choices = hasField ? choiceCount(node.kind, field_) : 0;
+        show(EnumCount, choices);
+        show(EnumVisible, choices != 0);
+        if (choices) {
+            const float unit = mapped
+                ? (type.properties[field_].quantize(mapping.map(heardMacro_[mapping.lane - 1].load(std::memory_order_relaxed)))
+                    - type.properties[field_].minimum + .5f) / choices : get(Value);
+            show(EnumCursor, std::round(unit * 208.f));
+            if (selectionChanged)
+                for (int choice = 0; choice < choices; ++choice) announceProperty(EnumLabelFirst + choice);
+        }
+        if (selectionChanged) announceProperty(FieldName);
+        announceProperty(FieldValue);
+    }
+
     void adjust(int index, float value)
     {
         if (index == Scroll) offsetY_ = zone(value, std::max(1, rows_ - view().rows + 1));
@@ -858,7 +1035,9 @@ private:
         if (index == Value && type.count && node.macro[field_].lane == 0) {
             branchUndo_.reset();
             if (canUndoMapping()) clearUndo_ = {};
-            node.value[field_] = type.properties[field_].decode(value);
+            const auto& property = type.properties[field_];
+            const int choices = choiceCount(node.kind, field_);
+            node.value[field_] = choices ? property.minimum + stackZoneAt(value, choices) : property.decode(value);
             mailbox_.publish(graph_.compile());
         }
     }
@@ -1031,12 +1210,7 @@ private:
         show(InputMarker, selected_ >= 0 && type.inputs > 0 && !isFolded ? inputMarker(viewport, children) : 0);
         show(HasSelection, selected_ >= 0);
         show(HasField, type.count > 0);
-        show(ExportSlot, graph_.contains(selected_) ? graph_.nodes[selected_].exportSlot : 0);
-        const bool eligible = type.count > 0 && !type.properties[field_].stepped;
-        const bool mapped = eligible && graph_.nodes[selected_].macro[field_].lane != 0;
-        show(MacroMappingState, mapped ? 2 : eligible ? 1 : 0);
-        show(MacroMappingCanUndo, canUndoMapping());
-        notifyHostParameterChanged(MacroMappingOpen);
+        refreshExport();
         show(HasAdd, std::any_of(graph_.nodes.begin(), graph_.nodes.end(), [](const auto& node) { return node.kind == Kind::Empty; }) && (selected_ < 0 || inputs < type.inputs));
         show(HasRemove, selected_ >= 0 && inputs <= 1);
         show(CanMark, selected_ >= 0 && selected_ != graph_.root && marked_ < 0);
@@ -1049,10 +1223,10 @@ private:
         show(CatalogMode, static_cast<float>(edit_));
         show(PickerActive, edit_ == Edit::Add || edit_ == Edit::Wrap || edit_ == Edit::Exchange);
         show(PropertyCount, static_cast<float>(type.count));
-        show(PropertyCursor, std::round(get(Field) * 208.f));
+        refreshProperty(true);
         updateProbe();
         for (int field = 0; field < 4; ++field) notifyHostParameterChanged(PropertyLabelFirst + field);
-        for (int handle : {SelectedName, FieldName, FieldValue, Status, Editing, SlotPosition, SlotDial})
+        for (int handle : {SelectedName, Status, Editing, SlotPosition, SlotDial})
             notifyHostParameterChanged(handle);
     }
 
@@ -1107,6 +1281,7 @@ private:
         unsigned lastProbe = 0;
         auto feedbackAt = Clock::now() + 50ms;
         auto scopeAt = feedbackAt;
+        auto reportAt = feedbackAt + 1s;
 #if defined(__linux__) && defined(__arm__)
         static_assert(ExportCount == GraphExportCount);
         static std::atomic<uint32_t> instance{};
@@ -1139,11 +1314,26 @@ private:
             // Space out host callbacks. Leave meter and export ticks to their
             // existing work, including when a scope frame has just been captured.
             if (!updateFeedback) {
+                const bool measure = presentation.pending() && getBool(Diagnostics);
+                const auto start = measure ? Timing::Clock::now() : Timing::Clock::time_point{};
                 presentation.publish([&](int column, ScopeSegment segment) {
                     show(ScopeBankFirst + column, static_cast<float>(segment.bank));
                     show(ScopeFirst + column, static_cast<float>(segment.frame));
                 });
+                if (measure) scopeTiming_.observe(Timing::elapsed(start), 10000);
                 continue;
+            }
+            if (now >= reportAt) {
+                reportAt = now + 1s;
+                const auto audio = audioTiming_.take();
+                const auto ui = uiTiming_.take();
+                const auto scope = scopeTiming_.take();
+                if (getBool(Diagnostics)) {
+                    mpc::log("schema-audio timing instance=%u play=%d scope=%d callbacks=%u dsp_avg_us=%u dsp_max_us=%u dsp_over_buffer=%u property_events=%u property_avg_us=%u property_max_us=%u property_over_16ms=%u scope_updates=%u scope_max_us=%u",
+                             diagnosticsId_, padPlaying_.load(std::memory_order_relaxed), probe != 0, audio.count,
+                             audio.count ? audio.totalUs / audio.count : 0, audio.maxUs, audio.late,
+                             ui.count, ui.count ? ui.totalUs / ui.count : 0, ui.maxUs, ui.late, scope.count, scope.maxUs);
+                }
             }
 #if defined(__linux__) && defined(__arm__)
             const auto sequence = exportSequence_.load(std::memory_order_acquire);
@@ -1162,6 +1352,7 @@ private:
             const bool live = getBool(Live);
             std::array<int, CompactCells> visible;
             View viewport;
+            PropertyNotices notices{this};
             {
                 const std::lock_guard<std::recursive_mutex> lock(editor_);
                 if (padPlaying_.load(std::memory_order_acquire) && getBool(PadEdit))
@@ -1181,11 +1372,15 @@ private:
                         const auto value = heardMacro_[lane - 1].load(std::memory_order_relaxed);
                         if (value != lastMacroDisplay_) {
                             lastMacroDisplay_ = value;
-                            notifyHostParameterChanged(FieldValue);
+                            auto* earlier = propertyNotices_;
+                            propertyNotices_ = &notices;
+                            refreshProperty(false);
+                            propertyNotices_ = earlier;
                         }
                     }
                 }
             }
+            sendPropertyNotices(notices);
             for (int i = 0; i < Capacity; ++i) {
                 const int peak = meterPeak_[i].exchange(0, std::memory_order_relaxed);
                 held[i] = live ? std::max(peak, held[i] * 3 / 4) : 0;
@@ -1236,6 +1431,9 @@ private:
     mpc::dsp::VoiceAllocator<VoiceCount> allocator_;
     float releaseStep_ = .003f, level_ = 0;
     ScopeHistory scope_;
+    Timing audioTiming_, uiTiming_, scopeTiming_;
+    static inline std::atomic<uint32_t> diagnosticsIds_{0};
+    const uint32_t diagnosticsId_ = diagnosticsIds_.fetch_add(1, std::memory_order_relaxed) + 1;
     std::array<std::atomic<int>, Capacity> meterPeak_{};
     std::atomic<unsigned> scopeProbe_{0};
     unsigned scopeToken_ = 0;

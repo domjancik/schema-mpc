@@ -51,6 +51,9 @@ static void testGraphExports()
     assert(std::abs(exports[5] - .2f) < .00001f);
     assert(program.controlExports == (1u << 2));
     assert(program.exports == ((1u << 2) | (1u << 5)));
+    assert(!reopened.setExport(gain, 3));
+    assert(reopened.nodes[midi].exportSlot == 3 && reopened.nodes[gain].exportSlot == 6);
+    assert(reopened.setExport(midi, 0));
     assert(reopened.setExport(gain, 3));
     assert(reopened.nodes[midi].exportSlot == 0);
     assert(reopened.erase(gain));
@@ -102,7 +105,10 @@ static void testMacroMapping()
     const int midi = graph.add(-1, Kind::Midi);
     const int gain = graph.wrap(midi, Kind::Gain);
     assert(graph.setMacroMapping(gain, 0, {2, 180, 20}));
-    assert(!graph.setMacroMapping(midi, 0, {2, 0, 1}));
+    assert(graph.setMacroMapping(midi, 0, {2, 0, 2}));
+    assert(graph.clearMacroMapping(midi, 0, .3f));
+    assert(graph.nodes[midi].value[0] == 1.f);
+    graph.nodes[midi].value[0] = 0.f;
     assert(!graph.setMacroMapping(gain, 0, {2, -1, 20}));
 
     std::array<float, MacroCount> macros{};
@@ -161,6 +167,66 @@ static void testMacroEditor()
     instrument.set(MacroMappingUndo, 1);
     assert(instrument.getInt(MacroMappingState) == 2);
     assert(audition(instrument) == loud);
+}
+
+static VstIntPtr propertyDisplayHost(AEffect* effect, VstInt32 opcode, VstInt32 index, VstIntPtr, void*, float)
+{
+    if (opcode == audioMasterVersion) return 2400;
+    if (opcode == audioMasterAutomate && index == FieldValue) {
+        std::thread reader([=] {
+            char label[128]{};
+            effect->dispatcher(effect, effGetParamDisplay, index, 0, label, 0);
+            assert(label[0]);
+        });
+        reader.join();
+    }
+    return 0;
+}
+
+static void testOscillatorInteraction()
+{
+    auto* vst = VSTPluginMain(propertyDisplayHost);
+    assert(vst);
+    for (int iteration = 0; iteration < 12; ++iteration)
+        vst->setParameter(vst, Field, (iteration % 3 + .5f) / 3.f);
+    vst->dispatcher(vst, effClose, 0, 0, nullptr, 0);
+
+    SchemaAudioStack instrument;
+    instrument.prepare(44100, 512);
+    for (int iteration = 0; iteration < 1500; ++iteration) {
+        const int field = iteration % 3;
+        instrument.set(Field, (field + .5f) / 3.f);
+        assert(instrument.getInt(EnumCount) == (field == 0 ? 4 : 0));
+    }
+    instrument.set(Field, .1f);
+    std::string label;
+    assert(instrument.formatValue(EnumLabelFirst + 3, 0, label) && label == "Pulse");
+    instrument.set(Value, .26f);
+    assert(instrument.formatValue(FieldValue, 0, label) && label == "Triangle");
+    instrument.set(MacroMappingOpen, 1);
+    assert(instrument.formatValue(MacroMappingB, 1, label) && label == "Pulse");
+    instrument.set(MacroMappingApply, 1);
+    assert(instrument.getInt(MacroMappingState) == 2);
+    const auto state = instrument.internalSaveState();
+    SchemaAudioStack recalled;
+    assert(recalled.internalLoadState(state.data(), state.size()));
+    assert(recalled.getInt(MacroMappingState) == 2);
+
+    instrument.set(ExportSelectFirst + 2, 1);
+    assert(instrument.getInt(ExportStateFirst + 2) == 1);
+    instrument.set(Block, .1f);
+    assert(instrument.getInt(ExportStateFirst + 2) == 2);
+    instrument.set(ExportSelectFirst + 2, 1);
+    assert(instrument.getInt(ExportSlot) == 0);
+    instrument.set(Block, .9f);
+    assert(instrument.getInt(ExportSlot) == 2);
+
+    Timing timing;
+    timing.observe(100, 150);
+    timing.observe(200, 150);
+    const auto report = timing.take();
+    assert(report.count == 2 && report.totalUs == 300 && report.maxUs == 200 && report.late == 1);
+    assert(timing.take().count == 0);
 }
 
 static void testEditorAndState()
@@ -474,5 +540,6 @@ int main()
     testGraphExports();
     testMacroMapping();
     testMacroEditor();
+    testOscillatorInteraction();
     testEditorAndState();
 }

@@ -59,6 +59,7 @@
           "widget": "slider"
         }
       ]
-    }
+    },
+    {"name": "Diag", "controls": [{"param": "Local diagnostics", "widget": "switch"}]}
   ]
 }

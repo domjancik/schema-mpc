@@ -29,9 +29,10 @@ struct Property {
 
     float decode(float unit) const
     {
-        const float value = minimum + unit * (maximum - minimum);
-        return stepped ? std::round(value) : value;
+        return quantize(minimum + unit * (maximum - minimum));
     }
+
+    float quantize(float value) const { return stepped ? std::round(value) : value; }
 };
 
 struct Definition {
@@ -86,6 +87,7 @@ struct Program {
     int count = 0;
     unsigned exports = 0, controlExports = 0;
     std::array<unsigned, ExportCount> macroExports{};
+    std::array<MacroMapping, ExportCount> macroExportSelectors{};
 };
 
 class Graph {
@@ -199,7 +201,9 @@ public:
         const auto within = [&](float value) {
             return std::isfinite(value) && value >= property.minimum && value <= property.maximum;
         };
-        if (property.stepped || !within(mapping.start) || !within(mapping.end)) return false;
+        if (!within(mapping.start) || !within(mapping.end)) return false;
+        mapping.start = property.quantize(mapping.start);
+        mapping.end = property.quantize(mapping.end);
         node.macro[field] = mapping;
         return true;
     }
@@ -211,7 +215,7 @@ public:
         auto& node = nodes[index];
         auto& mapping = node.macro[field];
         if (mapping.lane == 0) return false;
-        node.value[field] = mapping.map(std::clamp(position, 0.f, 1.f));
+        node.value[field] = definition(node.kind).properties[field].quantize(mapping.map(std::clamp(position, 0.f, 1.f)));
         mapping = {};
         return true;
     }
@@ -220,8 +224,8 @@ public:
     {
         if (!contains(index) || slot > ExportCount) return false;
         if (slot != 0)
-            for (auto& node : nodes)
-                if (node.exportSlot == slot) node.exportSlot = 0;
+            for (int other = 0; other < Capacity; ++other)
+                if (other != index && nodes[other].exportSlot == slot) return false;
         nodes[index].exportSlot = static_cast<uint8_t>(slot);
         return true;
     }
@@ -388,8 +392,10 @@ private:
             program.exports |= bit;
             if (step.node.kind == Kind::Midi || step.node.kind == Kind::Lfo || step.node.kind == Kind::Macro)
                 program.controlExports |= bit;
-            if (step.node.kind == Kind::Macro)
+            if (step.node.kind == Kind::Macro) {
                 program.macroExports[step.node.exportSlot - 1] = static_cast<unsigned>(step.node.value[0]);
+                program.macroExportSelectors[step.node.exportSlot - 1] = step.node.macro[0];
+            }
         }
         step.count = children(index, step.inputs);
         for (int i = 0; i < step.count; ++i) step.inputs[i] = emit(step.inputs[i], program);
@@ -469,7 +475,7 @@ public:
                 for (int n = 0; n < static_cast<int>(mapped.size()); ++n) {
                     const auto& mapping = step.node.macro[n];
                     if (mapping.lane != 0)
-                        mapped[n] = mapping.map(context.macros[mapping.lane - 1]);
+                        mapped[n] = definition(step.node.kind).properties[n].quantize(mapping.map(context.macros[mapping.lane - 1]));
                 }
                 values = &mapped;
             }

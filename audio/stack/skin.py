@@ -55,7 +55,7 @@ def patch(package):
     path = folder / "TUI.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     page = data["pageData"]
-    tab, macros = page["tabs"]
+    tab, macros, diagnostics = page["tabs"]
     definitions = page["componentDefinitions"]["localComponentDefinitions"]
     controls = tab["componentDefinition"]["componentsData"]
     bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
@@ -70,6 +70,19 @@ def patch(package):
 
     def flag(name, step=1, count=2):
         return handles[name], step, count
+
+    diag_controls = diagnostics["componentDefinition"]["componentsData"]
+    diag_controls.clear()
+    diagnostics["qlinkBoundsData"] = ["0 0 0 0"] * 4
+    diag = StackSkin(diag_controls, definitions, bounds)
+    diag_controls.append(diag.artwork("Diagnostics canvas", "0 0 1280 628", "schema-grid.png"))
+    level = handles["Local diagnostics"]
+    diag.add("Diagnostics title", (38, 18, 650, 66), level, "Local diagnostics", size=39)
+    diag.add("Diagnostics description", (38, 100, 960, 52), level,
+             "One log line per second with audio, parameter and scope timings.", size=26)
+    for state, title in enumerate(("Start timing log", "Stop timing log")):
+        diag.add(title, (38, 179, 260, 58), level, title, "Toggle Switch",
+                 visible=(flag("Local diagnostics", state),), size=25)
 
     fonts = Path(os.environ["WINDIR"]) / "Fonts" / "segoeui.ttf"
     grid_art(folder)
@@ -140,7 +153,12 @@ def patch(package):
         direct = (*editable, flag("Mapping state", state, 4))
         add("Value caption", (1140, 229, 100, 50), handles["Value"], "Q3", visible=direct, size=24.)
         add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), handles["Value"],
-            action="Q-Link", visible=direct, slider="wide")
+            action="Q-Link", visible=(*direct, flag("Enum visible", 0)), slider="wide")
+    for state in (1, 2):
+        editor.timeline(f"Enum {'mapped' if state == 2 else 'manual'}", 276, handles["Enum count"],
+                        handles["Enum label 0"], handles["Value"] if state == 1 else None, handles["Enum cursor"],
+                        (*editable, flag("Enum visible"), flag("Mapping state", state, 4)),
+                        fine_cursor=True, max_count=8)
     for title, state in (("Assign macro", 1), ("Edit macro", 2)):
         add(title, (796, 325, 184, 40), handles["Open macro mapping"], None, "Toggle Switch",
             label_source=handles["Open macro mapping"],
@@ -179,11 +197,20 @@ def patch(package):
                     (handles["Mark branch"], (flag("Can mark"),)),
                     (handles["Delete"], (flag("Has remove"), flag("Can paste", 0))),
                     (handles["Paste branch"], (flag("Can paste"),)), (handles["Cancel"], (flag("Can paste"),)))
-    editor.branch_undo(handles, pane)
-    add("Status", (56, 593, 665, 31), handles["Status"], visible=pane, size=20.)
-    add("Export label", (998, 324, 242, 24), handles["Audio export"], visible=(*pane, flag("Has selection")), size=19.0)
-    add("Audio export", (998, 349, 242, 20), handles["Audio export"], action="Q-Link",
-        slider="wide", visible=(*pane, flag("Has selection")))
+    add("Undo branch", (998, 324, 242, 40), handles["Undo branch move"], "Undo move", "Toggle Switch",
+        visible=(*pane, flag("Can undo branch move")), size=22.)
+    add("Status", (277, 18, 294, 50), handles["Status"], visible=pane, size=19.)
+    exports = (*pane, flag("Has selection"))
+    add("Export label", (23, 593, 139, 34), handles["Audio export"], "Audio export", visible=exports, size=20.0)
+    for slot in range(9):
+        for state in range(3):
+            title = "Off" if slot == 0 else str(slot)
+            title += " ✓" if state == 1 else " •" if state == 2 else ""
+            add(f"Export slot {slot} state {state}", (152 + slot * 65, 593, 62, 34),
+                handles[f"Export choice {slot}"], title, None if state == 2 else "Toggle Switch",
+                visible=(*exports, flag(f"Export state {slot}", state, 3)), size=20., centered=True)
+    add("Export legend", (998, 335, 242, 30), handles["Audio export"], "✓ selected   • occupied",
+        visible=(*exports, flag("Can undo branch move", 0)), size=18.)
 
     editor.categories([handles[f"Show {name}"] for name in ("Create", "Modify", "Combine")],
                       handles["Catalog category"], (flag("Picker active"),))
@@ -212,6 +239,7 @@ def patch(package):
     readouts.update(f"Overview block {i}" for i in range(OVERVIEW.columns * OVERVIEW.rows))
     readouts.update(f"Compact block {i}" for i in range(COMPACT.columns * COMPACT.rows))
     readouts.update(f"Property label {i}" for i in range(4))
+    readouts.update(f"Enum label {i}" for i in range(8))
     readouts.update(f"Card value {i}" for i in range(DETAIL.columns * DETAIL.rows * 3))
     remove = {f"Parameter {handles[name]}" for name in readouts}
     page["replacementStrings"] = [entry for entry in page["replacementStrings"] if entry["key"] not in remove]
