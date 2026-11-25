@@ -156,32 +156,47 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     addresses.add("Patch legend", (422, 316, 340, 38), role, "Mint occupied   ·   Gold draft",
                   visible=master, size=18)
     fixture_rows(addresses, "Patch", 359)
+    delete_pending = handles["Fixture deletion pending"]
+    editing = (*master, (delete_pending, 0, 2))
+    confirming = (*master, (delete_pending, 1, 2))
     addresses.add("Patch add fixture", (24, 502, 211, 50), handles["Add fixture"], "Add fixture",
-                  "Toggle Switch", visible=master, size=23)
-    addresses.add("Patch selected fixture", (798, 34, 440, 52), handles["Fixture"], visible=master, size=34)
-    addresses.add("Patch committed", (798, 90, 440, 42), handles["Current patch"], visible=master, size=23)
+                  "Toggle Switch", visible=editing, size=23)
+    addresses.add("Patch selected fixture", (798, 34, 440, 52), handles["Fixture"], visible=editing, size=34)
+    addresses.add("Patch committed", (798, 90, 440, 42), handles["Current patch"], visible=editing, size=23)
     for i, (caption, parameter) in enumerate((("Q2   Model", "Model"), ("Q3   Pixels", "Pixels"),
                                                ("Q4   DMX start", "DMX start"))):
         y = 148 + i * 55
-        addresses.add(f"Patch caption {i}", (798, y, 191, 47), role, caption, visible=master, size=21)
+        addresses.add(f"Patch caption {i}", (798, y, 191, 47), role, caption, visible=editing, size=21)
         if i == 0:
             for model, label in enumerate(("Dimmer", "RGB", "RGBW", "Custom")):
                 addresses.add(f"Patch model {model}", (978, y, 260, 47), handles[parameter], label,
-                              action="Q-Link", visible=(*master, (handles[parameter], model, 4)),
+                              action="Q-Link", visible=(*editing, (handles[parameter], model, 4)),
                               overlay="knob overlay", size=22)
         else:
             addresses.add(f"Patch control {i}", (978, y, 260, 47), handles[parameter], action="Q-Link",
-                          visible=master, overlay="knob overlay", size=22)
-    addresses.add("Patch draft preview", (798, 310, 440, 43), handles["Patch draft"], visible=master, size=25)
+                          visible=editing, overlay="knob overlay", size=22)
+    addresses.add("Patch draft preview", (798, 310, 440, 43), handles["Patch draft"], visible=editing, size=25)
     addresses.add("Patch apply", (798, 360, 216, 51), handles["Set patch"], "Apply patch", "Toggle Switch",
-                  visible=master, size=24)
+                  visible=editing, size=24)
     addresses.add("Patch revert", (1022, 360, 216, 51), handles["Reset patch draft"], "Revert draft",
-                  "Toggle Switch", visible=master, size=24)
-    addresses.add("Patch status text", (798, 420, 440, 35), handles["Patch status"], visible=master, size=20)
-    addresses.add("Patch target readout", (798, 465, 440, 35), handles["Art-Net IP"], visible=master, size=22)
+                  "Toggle Switch", visible=editing, size=24)
+    addresses.add("Patch status text", (798, 420, 440, 35), handles["Patch status"], visible=editing, size=20)
+    addresses.add("Patch target readout", (798, 465, 440, 35), handles["Art-Net IP"], visible=editing, size=22)
     for i in range(4):
         addresses.add(f"Patch IP octet {i}", (798 + i * 111, 500, 105, 37), handles[f"IP {i + 1}"],
-                      action="Q-Link", visible=master, overlay="knob overlay", size=20)
+                      action="Q-Link", visible=editing, overlay="knob overlay", size=20)
     for i, (caption, parameter) in enumerate((("Apply IP", "Apply IP"), ("Use SD IP", "Use SD IP"))):
         addresses.add(f"Patch IP button {i}", (798 + i * 225, 544, 216, 45), handles[parameter],
-                      caption, "Toggle Switch", visible=master, size=21)
+                      caption, "Toggle Switch", visible=editing, size=21)
+    addresses.add("Patch delete fixture", (246, 502, 208, 50), handles["Delete fixture"], "Delete fixture",
+                  "Toggle Switch", visible=(*editing, (handles["Can delete fixture"], 1, 2)), size=23)
+    addresses.add("Patch delete heading", (798, 34, 440, 52), role, "Delete fixture?",
+                  visible=confirming, size=34)
+    addresses.add("Patch delete name", (798, 98, 440, 50), handles["Fixture"], visible=confirming, size=30)
+    addresses.add("Patch delete detail", (798, 156, 440, 46), role, "Removes this fixture and its stacks",
+                  visible=confirming, size=23)
+    addresses.add("Patch delete cancel", (798, 235, 216, 54), handles["Cancel fixture deletion"],
+                  "Cancel", "Toggle Switch", visible=confirming, size=24)
+    addresses.add("Patch delete confirm", (1022, 235, 216, 54), handles["Confirm fixture deletion"],
+                  "Delete fixture", "Toggle Switch", visible=confirming, size=24,
+                  background="ff533332", text_colour="ffffd7cf")

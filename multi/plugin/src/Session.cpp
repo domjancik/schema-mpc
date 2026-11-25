@@ -51,6 +51,7 @@ struct SceneFixture {
 static_assert(sizeof(SceneFixture) == 64);
 extern "C" size_t schema_session_scene_inventory(const GraphHandle*, SceneFixture*, uint64_t*);
 extern "C" int32_t schema_session_scene_add(const GraphHandle*, uint64_t);
+extern "C" int32_t schema_session_scene_remove(const GraphHandle*, size_t, uint64_t);
 extern "C" bool schema_session_scene_place(const GraphHandle*, size_t, size_t, size_t, uint64_t);
 extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, const float*,
                                      float, float, float, bool, uint8_t*, const float*, const float*);
@@ -370,6 +371,11 @@ public:
         addPanelParam(mpc::boolParam("branch_undo_ready", "Can undo branch move", false));
         addGridParams("patch_preview", "Patch preview", PatchDraftBanks, PatchDraftSize * (PatchDraftSize + 1) / 2);
         addPanelParam(mpc::boolParam("stack_fixture_picker", "Stack fixture picker", false));
+        addPanelParam(mpc::boolParam("fixture_delete", "Delete fixture", false));
+        addPanelParam(mpc::boolParam("fixture_delete_confirm", "Confirm fixture deletion", false));
+        addPanelParam(mpc::boolParam("fixture_delete_cancel", "Cancel fixture deletion", false));
+        addPanelParam(mpc::boolParam("fixture_delete_pending", "Fixture deletion pending", false));
+        addPanelParam(mpc::boolParam("fixture_delete_available", "Can delete fixture", false));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -442,6 +448,8 @@ public:
         set(GridEntryKind, 0);
         set(ScenePlace, 0);
         set(StackFixturePicker, 0);
+        for (int index : {FixtureDelete, FixtureDeleteConfirm, FixtureDeleteCancel, FixtureDeletePending})
+            set(index, 0);
         set(GridMoving, 0);
         set(MacroMappingMode, 0);
         set(PadEdit, 0);
@@ -542,7 +550,7 @@ public:
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
              index == ApplyArtTarget || index == ResetArtTarget || index == MacroMappingOpen ||
              (index >= FixtureRowFirst && index <= ResetPatch) || index == SceneApply || index == SceneCancel ||
-             index == BranchUndo ||
+             index == BranchUndo || (index >= FixtureDelete && index <= FixtureDeleteCancel) ||
              (index >= SceneHitFirst && index < SceneFrameFirst) ||
              (index >= ZoomOut && index <= FoldBranch) ||
              (index >= CompactHitFirst && index < CompactWidthFirst) ||
@@ -671,12 +679,14 @@ public:
                 case 3: out = "Using SD IP"; break;
                 case 4: out = "Fixture added"; break;
                 case 5: out = "Position saved"; break;
+                case 6: out = "Fixture deleted"; break;
                 case -2: out = "DMX channels overlap"; break;
                 case -3: out = "DMX range exceeds 512"; break;
                 case -4: out = "Use Studio for custom"; break;
                 case -5: out = "Enter valid IPv4"; break;
                 case -6: out = "Patch changed. Review the draft."; break;
                 case -7: out = "Fixture limit or universe full"; break;
+                case -8: out = "Could not delete fixture"; break;
                 case -1: out = "Patch rejected"; break;
                 default: out = "Ready"; break;
             }
@@ -934,7 +944,8 @@ private:
            SceneApply, SceneCancel, SceneSelected, SceneHitFirst, SceneFrameFirst = SceneHitFirst + SceneCells,
            FixtureDial = SceneFrameFirst + SceneCells, FixtureVisibleFirst,
            PatchAddress = FixtureVisibleFirst + FixtureLimit, BranchUndo, BranchUndoReady, PatchPreviewFirst,
-           StackFixturePicker = PatchPreviewFirst + PatchDraftBanks };
+           StackFixturePicker = PatchPreviewFirst + PatchDraftBanks, FixtureDelete, FixtureDeleteConfirm,
+           FixtureDeleteCancel, FixtureDeletePending, FixtureDeleteAvailable };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -967,7 +978,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 141;
+        info.version = 142;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1670,6 +1681,7 @@ private:
         }
         if (requested != fixture) publishPanel(Fixture, static_cast<float>(fixture));
         if (changed) {
+            publishPanel(FixtureDeletePending, 0);
             schema_session_grid_branch(graph_, fixture, 0, 0, 0);
             publishPanel(GridMoving, 0);
         }
@@ -1685,6 +1697,7 @@ private:
         patchFixtureKey_ = row.key;
         patchRevision_ = revision;
         publishPanel(FixtureCount, count);
+        publishPanel(FixtureDeleteAvailable, count > 1);
         for (int index = 0; index < FixtureLimit; ++index)
             publishPanel(FixtureVisibleFirst + index, index < count);
         notifyHostParameterChanged(Fixture);
@@ -1762,6 +1775,47 @@ private:
         }
     }
 
+    void runFixtureDelete(int control)
+    {
+        publishPanel(control, 0);
+        const int selected = getInt(Fixture);
+        int status = 0;
+        if (control == FixtureDelete) {
+            std::array<SceneFixture, FixtureLimit> rows{};
+            uint64_t revision = 0;
+            const auto count = schema_session_scene_inventory(graph_, rows.data(), &revision);
+            if (count > 1 && static_cast<size_t>(selected) < count &&
+                selected == patchFixture_ && rows[selected].key == patchFixtureKey_) {
+                deleteFixture_ = selected;
+                deleteRevision_ = revision;
+                publishPanel(FixtureDeletePending, 1);
+            } else {
+                status = -6;
+            }
+        } else if (getBool(FixtureDeletePending)) {
+            publishPanel(FixtureDeletePending, 0);
+            if (control == FixtureDeleteConfirm) {
+                const int next = selected == deleteFixture_
+                    ? schema_session_scene_remove(graph_, selected, deleteRevision_) : -6;
+                if (next >= 0) {
+                    publishPanel(Fixture, next);
+                    publishPanel(Block, 0);
+                    refreshFixturePatch(false);
+                    refreshStack_.store(true, std::memory_order_release);
+                    status = 6;
+                } else {
+                    refreshFixturePatch();
+                    status = next;
+                }
+            }
+        }
+        if (status) {
+            patchStatus_.store(status, std::memory_order_relaxed);
+            notifyHostParameterChanged(PatchStatus);
+        }
+        requestDisplayUpdate();
+    }
+
     void runSceneEdit(int control)
     {
         const int selected = getInt(Fixture);
@@ -1770,6 +1824,7 @@ private:
             if (control - FixtureRowFirst < fixtureCount_) {
                 publishPanel(Fixture, control - FixtureRowFirst);
                 publishPanel(StackFixturePicker, 0);
+                publishPanel(FixtureDeletePending, 0);
             }
         } else if (control == ResetPatch || control == SceneCancel) {
             refreshFixturePatch();
@@ -1951,6 +2006,10 @@ private:
         }
         if (control == MacroMappingOpen || (control >= MacroMappingApply && control <= MacroMappingCancel)) {
             runMacroMapping(control);
+            return;
+        }
+        if (control >= FixtureDelete && control <= FixtureDeleteCancel) {
+            runFixtureDelete(control);
             return;
         }
         if (control == ApplyDmx || control == ApplyArtTarget || control == ResetArtTarget) {
@@ -2557,6 +2616,8 @@ private:
     int patchFixture_ = -1;
     uint64_t patchFixtureKey_ = 0, patchRevision_ = 0;
     std::mutex sceneMutex_;
+    int deleteFixture_ = -1;
+    uint64_t deleteRevision_ = 0;
     std::array<SceneFixture, FixtureLimit> sceneFixtures_{};
     int fixtureCount_ = 0;
     std::array<int, SceneCells> stageFixtures_ = [] {

@@ -56,6 +56,22 @@ impl Session {
         Ok(index)
     }
 
+    fn remove_fixture(&mut self, index: usize, revision: u64) -> Result<usize> {
+        if self.revision() != revision { return Err("The graph revision has changed".into()); }
+        let project = self.document();
+        if project.fixtures.len() <= 1 { return Err("Keep at least one fixture".into()); }
+        let fixture = project.fixtures.get(index).ok_or("Choose a fixture")?.id.clone();
+        let next = index.min(project.fixtures.len() - 2);
+        let folded = self.folded_branches.iter().filter_map(|&(fixture, node)| {
+            (fixture != index).then(|| (fixture - usize::from(fixture > index), node))
+        }).collect();
+        self.apply_native(Command::RemoveFixture { fixture })?;
+        self.folded_branches = folded;
+        self.marked_branch = None;
+        self.branch_undo = None;
+        Ok(next)
+    }
+
     pub(crate) fn set_scene_position(&mut self, index: usize, x: usize, y: usize) -> Result<()> {
         if x >= COLUMNS || y >= ROWS { return Err("Outside the stage grid".into()); }
         let fixture = self.document().fixtures.get(index).ok_or("Choose a fixture")?;
@@ -116,10 +132,44 @@ pub unsafe extern "C" fn schema_session_scene_add(handle: *const Handle, revisio
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_scene_remove(handle: *const Handle, index: usize, revision: u64) -> i32 {
+    let Some(handle) = handle.as_ref() else { return -1 };
+    handle.shared.with_session(|session| {
+        if session.revision() != revision { return -6; }
+        session.remove_fixture(index, revision).map(|index| index as i32).unwrap_or(-8)
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_scene_place(
     handle: *const Handle, index: usize, x: usize, y: usize, revision: u64,
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
         session.revision() == revision && session.set_scene_position(index, x, y).is_ok()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remove_fixture_keeps_other_graphs_and_rejects_stale_or_final_delete() {
+        let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
+        let before = session.document().clone();
+        let revision = session.revision();
+        assert!(session.remove_fixture(1, revision - 1).is_err());
+        assert_eq!(session.document().fixtures.len(), 3);
+        assert_eq!(session.remove_fixture(1, revision).unwrap(), 1);
+        assert_eq!(session.document().fixtures[1].id, before.fixtures[2].id);
+        assert!(!session.document().content.contains_key(&before.fixtures[1].id));
+        for index in [0, 2] {
+            let id = &before.fixtures[index].id;
+            assert_eq!(session.document().content[id], before.content[id]);
+        }
+        assert_eq!(session.remove_fixture(1, session.revision()).unwrap(), 0);
+        assert!(session.remove_fixture(0, session.revision()).is_err());
+        assert_eq!(session.document().fixtures.len(), 1);
+    }
 }
