@@ -8,7 +8,7 @@
 
 namespace {
 enum Parameter { X, Y, PadDown, Hold, PickUp, Place, Cancel, ClearTrace,
-                 Armed, Seam, LastPlacement, XYReadout, EdgeReadout };
+                 Armed, Seam, LastPlacement, XYReadout, EdgeReadout, PlainSlider, ResetSlider };
 
 class TouchProbe final : public mpc::Plugin {
 public:
@@ -27,6 +27,8 @@ public:
         integer("last", "Last placement", 3);
         integer("xy", "XY events", 1);
         integer("edges", "Edge events", 1);
+        integer("plain_slider", "Plain slider", 100);
+        integer("reset_slider", "Reset slider", 100);
 #if defined(__linux__) && defined(__arm__)
         try { traceThread_ = std::thread([this] { drainTrace(); }); }
         catch (...) { mpc::log("schema-touch-dnd trace thread unavailable"); }
@@ -52,9 +54,13 @@ public:
 
     void parameterChanged(int index, float value) override
     {
-        if (index > ClearTrace) return;
+        if (index > ClearTrace && index != PlainSlider && index != ResetSlider) return;
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         if (publishing_) return;
+        if (index == PlainSlider || index == ResetSlider) {
+            record(index, static_cast<int>(value));
+            return;
+        }
         if (index >= PickUp && value < 0.5f) return;
         const int sample = static_cast<int>(value);
         if (index == ClearTrace) {
@@ -134,8 +140,9 @@ private:
             constexpr const char* names[] = {"x", "y", "pad-down", "hold", "pick-up", "place", "cancel", "clear"};
             for (unsigned i = 0; i < count; ++i) {
                 const auto& e = pending[i];
+                const char* name = e.index == PlainSlider ? "slider" : e.index == ResetSlider ? "reset-slider" : names[e.index];
                 mpc::log("schema-touch-dnd %u %lld %s=%d x=%d y=%d seam=%d", e.sequence,
-                         static_cast<long long>(e.ms), names[e.index], e.value, e.x, e.y, e.seam);
+                         static_cast<long long>(e.ms), name, e.value, e.x, e.y, e.seam);
             }
             if (stopped_.load(std::memory_order_relaxed)) return;
             std::this_thread::sleep_for(std::chrono::milliseconds(30));
@@ -162,7 +169,7 @@ private:
         info.name = "Schema Touch Probe";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','T','d');
-        info.version = 100;
+        info.version = 102;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;

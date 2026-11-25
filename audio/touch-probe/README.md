@@ -25,6 +25,12 @@ The trace does not expose a release or cancellation event for the XY contact thr
 
 A separate run using the physical XY area produced more than 6,900 coordinate updates and 36 Mouse Down toggles in the captured trace. A seam could remain selected after lifting, with **Nothing placed** still visible. No Hold or distinct contact-end event appeared in that capture. The separate Hold button was exercised through the viewer only. Keep placement explicit while using the drag position for the preview.
 
+## Gesture-end follow-up
+
+Touch Probe 0.1.2 adds side-by-side plain and momentary native sliders. The momentary slider uses the SDK’s `ResetOnGestureEnd` handle modifier. The same modifier wraps the XY surface’s X handle directly. An earlier version wrapped the relative alias instead and lost X updates. Reopening the disposable project loaded both updates without a reboot.
+
+Through the viewer, the plain slider retained 77 after release. The momentary slider wrote 77 then 0, and also reset when released beyond its bounds. The XY drag reached seam 3 at X=82, Y=50, then wrote X=0 with Y unchanged on lift. It also reset on release outside the right edge, after reporting X=100. Dragging to the left edge produced the same zero as a release, so the trace does not provide an unambiguous drop signal at that boundary. The probe still uses explicit placement while testing that ambiguity. Multitouch and the modifier’s physical hold timing are separate checks.
+
 ## Build
 
 From the repository root, with the SDK, Python/Pillow and Zig installed:

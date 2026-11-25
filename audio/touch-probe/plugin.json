@@ -1,7 +1,7 @@
 {
   "name": "Schema Touch Probe",
   "manufacturer": "Schema Lab",
-  "version": "0.1.0",
+  "version": "0.1.2",
   "format": "vst2",
   "kind": "effect",
   "uid": "ScTd",

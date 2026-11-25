@@ -62,8 +62,8 @@ def build(package):
     make_art(folder)
     controls.append(editor.artwork("Touch probe canvas", "0 0 1280 628", "touch-probe-background.png"))
     edge, x, y = (handles[name] for name in ("Pad Mouse Down", "Touch X", "Touch Y"))
-    pad = control("XY pad", "XYPad", {"version": 1, "xPositionHandle": "X", "yPositionHandle": "Y",
-                                     "image": "touch-probe-puck.png"}, "0 0 720 330")
+    pad = control("XY pad", "XYPad", {"version": 1, "xPositionHandle": f"ResetOnGestureEnd/Parameter {x}",
+                                     "yPositionHandle": "Y", "image": "touch-probe-puck.png"}, "0 0 720 330")
     clear = {"version": 1, "colour": "00000000", "image": ""}
     definition.append({"key": "schema_touch_pad", "value": {
         "version": 2, "actions": [{"version": 1, "onAction": "Mouse Down", "handler": "Toggle Switch",
@@ -72,7 +72,7 @@ def build(package):
         "ignoreMousePresses": False, "disableCoarseDataWheel": True, "componentsData": [pad],
     }})
     controls.append(control("XY probe surface", "schema_touch_pad", {"version": 1, "handleName": "Data"},
-                            "34 143 720 330", (("X", x), ("Y", y), ("Data", edge))))
+                            "34 143 720 330", (("Y", y), ("Data", edge))))
     hold = handles["Hold contact"]
     controls.append(control("Hold candidate", "Button", {
         "version": 2, "onImage": "touch-probe-hold-on.png", "offImage": "touch-probe-hold-off.png",
@@ -96,7 +96,18 @@ def build(package):
     add("Live edges", (792, 169, 440, 52), handles["Edge events"], size=24)
     add("Placement result", (792, 225, 440, 52), handles["Last placement"], size=25)
     add("Hold label", (808, 327, 422, 56), hold, "Hold here, then lift", size=23, centered=True)
-    add("Hold note", (792, 400, 442, 40), hold, "Observe whether Hold goes back to 0.", size=21)
+    for row, name in enumerate(("Plain slider", "Reset slider")):
+        y = 390 + row * 52
+        handle = handles[name]
+        add(f"{name} caption", (792, y, 180, 44), handle, name, size=21)
+        data_handle = f"Parameter {handle}"
+        if row:
+            data_handle = f"ResetOnGestureEnd/{data_handle}"
+        controls.append(control(name, "Slider", {
+            "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
+            "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
+            "valueColour": "ff72dec2", "isBipolar": False, "handleName": data_handle,
+        }, f"978 {y + 7} 248 30"))
     add("Clear data", (809, 504, 422, 56), handles["Clear trace"], "Clear counters and preview",
         "Toggle Switch", size=23)
     path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
