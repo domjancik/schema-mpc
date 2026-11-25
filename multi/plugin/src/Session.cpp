@@ -41,7 +41,17 @@ extern "C" bool schema_session_read_state(const GraphHandle*, const uint8_t*, si
 extern "C" uint32_t schema_session_artnet_target(const GraphHandle*);
 extern "C" bool schema_session_set_artnet_target(const GraphHandle*, uint32_t);
 extern "C" bool schema_session_fixture_patch(const GraphHandle*, size_t, uint16_t*);
-extern "C" int32_t schema_session_set_fixture_patch(const GraphHandle*, size_t, uint16_t, uint16_t, size_t);
+extern "C" int32_t schema_session_set_fixture_patch(const GraphHandle*, size_t, uint16_t, uint16_t, size_t, uint64_t);
+struct SceneFixture {
+    uint64_t key;
+    uint16_t address, width, model, pixels;
+    uint8_t x, y;
+    char name[46];
+};
+static_assert(sizeof(SceneFixture) == 64);
+extern "C" size_t schema_session_scene_inventory(const GraphHandle*, SceneFixture*, uint64_t*);
+extern "C" int32_t schema_session_scene_add(const GraphHandle*, uint64_t);
+extern "C" bool schema_session_scene_place(const GraphHandle*, size_t, size_t, size_t, uint64_t);
 extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, const float*,
                                      float, float, float, bool, uint8_t*, const float*, const float*);
 extern "C" void schema_session_midi_targets(const GraphHandle*, MidiControlTarget*);
@@ -67,7 +77,7 @@ extern "C" bool schema_session_grid_edit_macro(const GraphHandle*, size_t, size_
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" bool schema_session_grid_color(const GraphHandle*, size_t, size_t, size_t, uint32_t*, uint64_t*);
 extern "C" bool schema_session_grid_set_color(const GraphHandle*, size_t, size_t, size_t, uint32_t, uint64_t);
-extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t, uint32_t);
+extern "C" int32_t schema_session_grid_branch(const GraphHandle*, size_t, size_t, uint32_t, size_t);
 extern "C" size_t schema_session_grid_catalog(size_t, size_t, size_t);
 extern "C" size_t schema_session_grid_subcategory_count(size_t);
 extern "C" const char* schema_session_grid_subcategory_label(size_t, size_t, size_t*);
@@ -101,7 +111,7 @@ public:
         auto pin = mpc::intParam("pin", "Pair PIN", 0, 9999, static_cast<int>(pin_));
         pin.automatable = false;
         addParam(pin);
-        addParam(mpc::choiceParam("fixture", "Fixture", {"Fixture A", "Fixture B"}, 0));
+        addParam(mpc::intParam("fixture", "Fixture", 0, FixtureLimit - 1, 0));
         addParam(mpc::intParam("block", "Block", 0, 63, 0));
         addParam(mpc::intParam("field", "Property", 0, 31, 0));
         int lastType = 100;
@@ -336,6 +346,29 @@ public:
         addGridParams("compact_activity", "Compact activity", CompactCells, 37);
         addGridParams("compact_peek_width", "Compact peek span", 2 * CompactColumns, CompactColumns);
         addGridParams("compact_peek_body", "Compact peek shell", 2 * CompactColumns, 31);
+        addPanelParam(mpc::intParam("fixture_count", "Fixture count", 0, FixtureLimit, 0));
+        addGridParams("fixture_hit", "Fixture row", FixtureLimit, 1);
+        addPanelParam(mpc::boolParam("add_fixture", "Add fixture", false));
+        addPanelParam(mpc::boolParam("reset_patch", "Reset patch draft", false));
+        addPanelParam(mpc::intParam("patch_draft", "Patch draft", 0, 1, 0));
+        addGridParams("patch_bank", "Patch bank", PatchBanks, 255);
+        addPanelParam(mpc::intParam("scene_zoom", "Stage zoom", 0, 1, 0));
+        addPanelParam(mpc::intParam("scene_x", "Stage X", 0, SceneColumns - 1, 4));
+        addPanelParam(mpc::intParam("scene_y", "Stage Y", 0, SceneRows - 1, 2));
+        addPanelParam(mpc::intParam("scene_field", "Stage axis", 0, 1, 0));
+        addPanelParam(mpc::intParam("scene_value", "Stage value dial", 0, 2 * StackDial::Center, StackDial::Center));
+        addPanelParam(mpc::boolParam("scene_place", "Place on stage", false));
+        addPanelParam(mpc::boolParam("scene_apply", "Apply stage position", false));
+        addPanelParam(mpc::boolParam("scene_cancel", "Cancel stage position", false));
+        addPanelParam(mpc::intParam("scene_selected", "Stage selection", 0, SceneCells, 0));
+        addGridParams("stage_hit", "Stage tile", SceneCells, 1);
+        addGridParams("stage_frame", "Stage level", SceneCells, 32);
+        addPanelParam(mpc::intParam("fixture_dial", "Fixture dial", 0, 2 * StackDial::Center, StackDial::Center));
+        addGridParams("fixture_visible", "Fixture available", FixtureLimit, 1);
+        addPanelParam(mpc::intParam("patch_address", "DMX start", 1, 512, 1));
+        addPanelParam(mpc::boolParam("branch_undo", "Undo branch move", false));
+        addPanelParam(mpc::boolParam("branch_undo_ready", "Can undo branch move", false));
+        addGridParams("patch_preview", "Patch preview", PatchDraftBanks, PatchDraftSize * (PatchDraftSize + 1) / 2);
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -406,6 +439,8 @@ public:
             entryKeys_.clear();
         }
         set(GridEntryKind, 0);
+        set(ScenePlace, 0);
+        set(GridMoving, 0);
         set(MacroMappingMode, 0);
         set(PadEdit, 0);
         for (int index : {MacroMappingOpen, MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel})
@@ -459,11 +494,25 @@ public:
             if (index == GridValue && getInt(GridHasField) && getInt(GridPropertyKind) != ColorEntryKind && getInt(MacroMappingState) < 2) {
                 const unsigned context = gridContext();
                 const unsigned position = static_cast<unsigned>(std::lround(value * 4095));
-                gridValueEdit_.store((1u << 24) | (context << 12) | position, std::memory_order_release);
+                gridValueEdit_.store((1u << 26) | (context << 12) | position, std::memory_order_release);
             }
         }
         if (index >= GridMinimum && index <= GridBypass && !syncingGridProperties_.load(std::memory_order_relaxed))
             gridEdits_.fetch_or(1 << (index - GridMinimum), std::memory_order_release);
+        if (index == SceneValueDial && !syncingDials_.load(std::memory_order_relaxed))
+            sceneDial_.move(static_cast<int>(value));
+        if (index == FixtureDial && !syncingDials_.load(std::memory_order_relaxed))
+            fixtureDial_.move(static_cast<int>(value));
+        if (index == PatchAddress && !syncingPatchAddress_.load(std::memory_order_relaxed)) {
+            const int address = static_cast<int>(value);
+            set(Hundreds, address / 100);
+            set(Tens, (address / 10) % 10);
+            set(Ones, address % 10);
+        }
+        if (index == Hundreds || index == Tens || index == Ones || index == PatchModel || index == PatchPixels)
+            refreshPatchDraft_.store(true, std::memory_order_release);
+        if (index == SceneZoom || index == SceneX || index == SceneY || index == ScenePlace)
+            refreshScene_.store(true, std::memory_order_release);
         if (index >= GridColorChannelFirst && index < GridColorSwatch)
             refreshColorDraft_.store(true, std::memory_order_release);
         if (value >= 0.5f && (index == GridOpenEntry || (index >= GridKeyFirst && index <= GridKeyLast) ||
@@ -476,6 +525,9 @@ public:
             (index == Commit || index == Insert || index == Reorder ||
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
              index == ApplyArtTarget || index == ResetArtTarget || index == MacroMappingOpen ||
+             (index >= FixtureRowFirst && index <= ResetPatch) || index == SceneApply || index == SceneCancel ||
+             index == BranchUndo ||
+             (index >= SceneHitFirst && index < SceneFrameFirst) ||
              (index >= ZoomOut && index <= FoldBranch) ||
              (index >= CompactHitFirst && index < CompactWidthFirst) ||
              (index >= MacroMappingApply && index <= MacroMappingCancel) ||
@@ -507,6 +559,11 @@ public:
     bool formatValue(int index, [[maybe_unused]] float value, std::string& out) override
     {
 #ifdef SCHEMA_SESSION_ARM
+        if (index == Fixture || index == PatchDraft || index == SceneZoom ||
+            (index >= FixtureRowFirst && index < FixtureRowFirst + FixtureLimit) ||
+            (index >= SceneHitFirst && index < SceneFrameFirst)) {
+            return formatSceneValue(index, out);
+        }
         if (index == StudioAddress) {
             out = studioAddress(studioIp_.load(std::memory_order_relaxed), schema_session_web_port());
             return true;
@@ -592,10 +649,14 @@ public:
                 case 1: out = "Patch applied"; break;
                 case 2: out = "IP applied"; break;
                 case 3: out = "Using SD IP"; break;
+                case 4: out = "Fixture added"; break;
+                case 5: out = "Position saved"; break;
                 case -2: out = "DMX channels overlap"; break;
                 case -3: out = "DMX range exceeds 512"; break;
                 case -4: out = "Use Studio for custom"; break;
                 case -5: out = "Enter valid IPv4"; break;
+                case -6: out = "Patch changed. Review the draft."; break;
+                case -7: out = "Fixture limit or universe full"; break;
                 case -1: out = "Patch rejected"; break;
                 default: out = "Ready"; break;
             }
@@ -788,6 +849,8 @@ private:
     static int viewColumns(int level) { return DetailColumns + level; }
     static int viewCells(int level) { return level == 2 ? CompactCells : level == 1 ? OverviewCells : GridCells; }
     static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
+    static constexpr int FixtureLimit = 8, PatchBanks = 64, PatchDraftBanks = 16, PatchDraftSize = 32;
+    static constexpr int SceneColumns = 9, SceneRows = 5, SceneCells = SceneColumns * SceneRows;
     static constexpr int ColorEntryKind = 5, ColorChannels = 4;
     static constexpr const char* ColorChannelNames[]{"Red", "Green", "Blue", "Alpha"};
     static constexpr std::array<uint32_t, 8> ColorPresets{
@@ -844,7 +907,13 @@ private:
            CompactSocketFirst = CompactStudFirst + CompactCells, CompactClipFirst = CompactSocketFirst + CompactCells,
            CompactActivityFirst = CompactClipFirst + CompactCells,
            CompactPeekWidthFirst = CompactActivityFirst + CompactCells,
-           CompactPeekBodyFirst = CompactPeekWidthFirst + 2 * CompactColumns };
+           CompactPeekBodyFirst = CompactPeekWidthFirst + 2 * CompactColumns,
+           FixtureCount = CompactPeekBodyFirst + 2 * CompactColumns,
+           FixtureRowFirst, AddFixture = FixtureRowFirst + FixtureLimit, ResetPatch, PatchDraft, PatchBankFirst,
+           SceneZoom = PatchBankFirst + PatchBanks, SceneX, SceneY, SceneField, SceneValueDial, ScenePlace,
+           SceneApply, SceneCancel, SceneSelected, SceneHitFirst, SceneFrameFirst = SceneHitFirst + SceneCells,
+           FixtureDial = SceneFrameFirst + SceneCells, FixtureVisibleFirst,
+           PatchAddress = FixtureVisibleFirst + FixtureLimit, BranchUndo, BranchUndoReady, PatchPreviewFirst };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -877,7 +946,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 138;
+        info.version = 139;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1185,20 +1254,20 @@ private:
             if (result >= 0)
                 publishPanel(Block, static_cast<float>(result));
         } else {
-            const int action = control == GridMove ? 1 : control == GridPaste ? 2 : 0;
-            result = schema_session_grid_branch(graph_, fixture, block, action);
+            const int action = control == GridMove ? 1 : control == GridPaste ? 2 : control == BranchUndo ? 3 : 0;
+            result = schema_session_grid_branch(graph_, fixture, block, action, getInt(GridInput));
+            if (result == -2)
+                publishPanel(GridMoving, 0);
             if (result >= 0) {
                 publishPanel(GridMoving, action == 1 ? 1.0f : 0.0f);
-                if (action == 2) {
-                    if (schema_session_grid_fold(graph_, fixture, block, false) == 2)
-                        schema_session_grid_fold(graph_, fixture, block, true);
+                if (action == 2 || action == 3) {
                     publishPanel(Block, static_cast<float>(result));
                 }
             }
         }
         publishPanel(control, 0);
         publishPanel(GridError, result < 0 ? 1.0f : 0.0f);
-        if (control == GridPaste || control == GridDeleteYes)
+        if (control == GridPaste || control == GridDeleteYes || control == BranchUndo)
             refreshBlockLabels();
         else
             requestDisplayUpdate();
@@ -1477,19 +1546,273 @@ private:
         notifyHostParameterChanged(GridEntryText);
     }
 
-    void refreshFixturePatch()
+    bool formatSceneValue(int index, std::string& out)
+    {
+        const std::scoped_lock lock(sceneMutex_);
+        if (index == PatchDraft) { out = patchDraftLabel_; return true; }
+        if (index == SceneZoom) { out = getBool(SceneZoom) ? "2×" : "Fit"; return true; }
+        if (index >= SceneHitFirst && index < SceneFrameFirst) {
+            const int cell = index - SceneHitFirst;
+            const int fixture = stageFixtures_[cell];
+            out = fixture < 0 ? "" : std::to_string(fixture + 1);
+            if (stageOccupancy_[cell] > 1) out += " +" + std::to_string(stageOccupancy_[cell] - 1);
+            return true;
+        }
+        const int fixture = index == Fixture ? getInt(Fixture) : index - FixtureRowFirst;
+        out.clear();
+        if (fixture >= 0 && fixture < fixtureCount_) {
+            const auto& entry = sceneFixtures_[fixture];
+            if (index == Fixture) {
+                out = entry.name;
+            } else {
+                char patch[48];
+                const char* models[] = {"Dimmer", "RGB", "RGBW", "Custom"};
+                std::snprintf(patch, sizeof(patch), "   %03u–%03u   %s ×%u", unsigned(entry.address),
+                              unsigned(entry.address + entry.width - 1), models[entry.model], unsigned(entry.pixels));
+                out = std::to_string(fixture + 1) + "  " + entry.name + patch;
+            }
+        }
+        return true;
+    }
+
+    int sceneDraftStatus(int& end) const
     {
         const int fixture = getInt(Fixture);
-        uint16_t patch[3]{};
-        if (schema_session_fixture_patch(graph_, fixture, patch)) {
-            publishPanel(Hundreds, static_cast<float>(patch[0] / 100));
-            publishPanel(Tens, static_cast<float>((patch[0] / 10) % 10));
-            publishPanel(Ones, static_cast<float>(patch[0] % 10));
-            publishPanel(PatchModel, static_cast<float>(patch[1]));
-            publishPanel(PatchPixels, static_cast<float>(patch[2]));
-            patchFixture_ = fixture;
+        if (fixture >= fixtureCount_) return -1;
+        const auto& row = sceneFixtures_[fixture];
+        const int model = getInt(PatchModel);
+        if (model == 3 && row.model != 3) return -4;
+        const int channels[] = {1, 3, 4, row.width / std::max(1, int(row.pixels))};
+        const int first = dmxAddress();
+        end = first + channels[model] * getInt(PatchPixels) - 1;
+        if (first < 1 || end > 512) return -3;
+        for (int other = 0; other < fixtureCount_; ++other) {
+            const auto& entry = sceneFixtures_[other];
+            if (other != fixture && first < entry.address + entry.width && entry.address <= end)
+                return -2;
         }
+        return 0;
+    }
+
+    void refreshPatchDraft()
+    {
+        int end = 0;
+        const int status = sceneDraftStatus(end);
+        syncingPatchAddress_.store(true, std::memory_order_relaxed);
+        publishPanel(PatchAddress, std::clamp(dmxAddress(), 1, 512));
+        syncingPatchAddress_.store(false, std::memory_order_relaxed);
+        char label[80]{};
+        if (status == -4) std::snprintf(label, sizeof(label), "Select a built-in model");
+        else if (status == -3) std::snprintf(label, sizeof(label), "Outside 001–512");
+        else if (status == -2) std::snprintf(label, sizeof(label), "%03d–%03d overlaps", dmxAddress(), end);
+        else if (!status) std::snprintf(label, sizeof(label), "%03d–%03d  /  %d slots", dmxAddress(), end,
+                                        end - dmxAddress() + 1);
+        {
+            const std::scoped_lock lock(sceneMutex_);
+            patchDraftLabel_ = label;
+        }
+        notifyHostParameterChanged(PatchDraft);
+        for (int bank = 0; bank < PatchDraftBanks; ++bank) {
+            const int offset = bank * PatchDraftSize;
+            const int first = std::max(0, dmxAddress() - 1 - offset);
+            const int limit = std::min(PatchDraftSize, end - offset);
+            const int frame = (status == 0 || status == -2) && first < limit
+                ? first * (2 * PatchDraftSize - first + 1) / 2 + limit - first : 0;
+            publishPanel(PatchPreviewFirst + bank, frame);
+        }
+    }
+
+    void refreshFixturePatch(bool followSavedIdentity = true)
+    {
+        std::array<SceneFixture, FixtureLimit> rows{};
+        uint64_t revision = 0;
+        const int count = static_cast<int>(schema_session_scene_inventory(graph_, rows.data(), &revision));
+        const int requested = getInt(Fixture);
+        int fixture = std::clamp(requested, 0, std::max(0, count - 1));
+        if (count && followSavedIdentity && requested == patchFixture_) {
+            const auto found = std::find_if(rows.begin(), rows.begin() + count,
+                [&](const SceneFixture& row) { return row.key == patchFixtureKey_; });
+            if (found != rows.begin() + count) fixture = static_cast<int>(found - rows.begin());
+        }
+        const auto& row = rows[fixture];
+        const bool changed = patchFixture_ != fixture || patchFixtureKey_ != row.key;
+        {
+            const std::scoped_lock lock(sceneMutex_);
+            sceneFixtures_ = rows;
+            fixtureCount_ = count;
+        }
+        if (requested != fixture) publishPanel(Fixture, static_cast<float>(fixture));
+        if (changed) {
+            schema_session_grid_branch(graph_, fixture, 0, 0, 0);
+            publishPanel(GridMoving, 0);
+        }
+        publishPanel(ScenePlace, 0);
+        publishPanel(SceneX, row.x);
+        publishPanel(SceneY, row.y);
+        publishPanel(Hundreds, row.address / 100);
+        publishPanel(Tens, (row.address / 10) % 10);
+        publishPanel(Ones, row.address % 10);
+        publishPanel(PatchModel, row.model);
+        publishPanel(PatchPixels, std::max(1, int(row.pixels)));
+        patchFixture_ = fixture;
+        patchFixtureKey_ = row.key;
+        patchRevision_ = revision;
+        publishPanel(FixtureCount, count);
+        for (int index = 0; index < FixtureLimit; ++index)
+            publishPanel(FixtureVisibleFirst + index, index < count);
+        notifyHostParameterChanged(Fixture);
         notifyHostParameterChanged(CurrentDmx);
+        std::array<int, PatchBanks> banks{};
+        for (int index = 0; index < count; ++index) {
+            const auto& entry = rows[index];
+            for (int channel = entry.address - 1; channel >= 0 && channel < entry.address + entry.width - 1; ++channel)
+                banks[channel / 8] |= 1 << (7 - channel % 8);
+            notifyHostParameterChanged(FixtureRowFirst + index);
+        }
+        for (int bank = 0; bank < PatchBanks; ++bank)
+            publishPanel(PatchBankFirst + bank, banks[bank]);
+        refreshPatchDraft();
+        refreshScene_.store(true, std::memory_order_release);
+    }
+
+    std::array<int, 2> sceneOrigin() const
+    {
+        const auto& selected = sceneFixtures_[getInt(Fixture)];
+        return getBool(SceneZoom)
+            ? std::array<int, 2>{std::clamp(int(selected.x) - 2, 0, 4), std::clamp(int(selected.y) - 1, 0, 2)}
+            : std::array<int, 2>{0, 0};
+    }
+
+    void refreshStage(const uint8_t* frame, bool layoutChanged)
+    {
+        const int selected = getInt(Fixture);
+        if (selected >= fixtureCount_) return;
+        const int scale = getBool(SceneZoom) ? 2 : 1;
+        const auto origin = sceneOrigin();
+        const auto marker = [&](int x, int y) {
+            x = (x - origin[0]) * scale;
+            y = (y - origin[1]) * scale;
+            return x >= 0 && x < SceneColumns && y >= 0 && y < SceneRows ? y * SceneColumns + x : -1;
+        };
+        std::array<int, SceneCells> fixtures, occupancy{};
+        fixtures.fill(-1);
+        for (int i = 0; i < fixtureCount_; ++i) {
+            const auto& row = sceneFixtures_[i];
+            const int cell = marker(row.x, row.y);
+            if (cell < 0) continue;
+            ++occupancy[cell];
+            if (fixtures[cell] < 0 || i == selected) fixtures[cell] = i;
+        }
+        if (layoutChanged) {
+            {
+                const std::scoped_lock lock(sceneMutex_);
+                stageFixtures_ = fixtures;
+                stageOccupancy_ = occupancy;
+            }
+            const auto& row = sceneFixtures_[selected];
+            publishPanel(SceneSelected, marker(getBool(ScenePlace) ? getInt(SceneX) : row.x,
+                                               getBool(ScenePlace) ? getInt(SceneY) : row.y) + 1);
+            for (int cell = 0; cell < SceneCells; ++cell)
+                notifyHostParameterChanged(SceneHitFirst + cell);
+        }
+        for (int cell = 0; cell < SceneCells; ++cell) {
+            const int fixture = fixtures[cell];
+            int state = 0;
+            if (fixture >= 0) {
+                const auto& row = sceneFixtures_[fixture];
+                const auto* pixel = frame && row.address && row.width ? frame + row.address - 1 : nullptr;
+                const int width = row.width / std::max(1, int(row.pixels));
+                const bool colored = (row.model == 1 || row.model == 2) && width >= 3 && pixel;
+                const int white = pixel && row.model == 2 && width >= 4 ? pixel[3] : 0;
+                const int level = colored ? std::max({int(pixel[0]), int(pixel[1]), int(pixel[2]), white})
+                                          : pixel ? int(pixel[0]) : 0;
+                const int hue = colored && level ?
+                    ((pixel[0] + white > level / 2 ? 4 : 0) | (pixel[1] + white > level / 2 ? 2 : 0) |
+                      (pixel[2] + white > level / 2 ? 1 : 0)) : 7;
+                state = 1 + hue * 4 + (level ? 1 + (level - 1) * 3 / 255 : 0);
+            }
+            publishPanel(SceneFrameFirst + cell, state);
+        }
+    }
+
+    void runSceneEdit(int control)
+    {
+        const int selected = getInt(Fixture);
+        int status = 0;
+        if (control >= FixtureRowFirst && control < FixtureRowFirst + FixtureLimit) {
+            if (control - FixtureRowFirst < fixtureCount_) publishPanel(Fixture, control - FixtureRowFirst);
+        } else if (control == ResetPatch || control == SceneCancel) {
+            refreshFixturePatch();
+        } else if (control == AddFixture) {
+            const int added = schema_session_scene_add(graph_, patchRevision_);
+            if (added >= 0) {
+                publishPanel(Fixture, added);
+                refreshFixturePatch(false);
+                status = 4;
+            } else status = added;
+        } else if (control == SceneApply && getBool(ScenePlace)) {
+            if (schema_session_scene_place(graph_, selected, getInt(SceneX), getInt(SceneY), patchRevision_)) {
+                refreshFixturePatch();
+                status = 5;
+            } else status = -6;
+        } else if (control >= SceneHitFirst && control < SceneFrameFirst) {
+            const int cell = control - SceneHitFirst;
+            if (getBool(ScenePlace)) {
+                const int x = cell % SceneColumns, y = cell / SceneColumns;
+                const int scale = getBool(SceneZoom) ? 2 : 1;
+                const auto origin = sceneOrigin();
+                if (x % scale == 0 && y % scale == 0) {
+                    publishPanel(SceneX, x / scale + origin[0]);
+                    publishPanel(SceneY, y / scale + origin[1]);
+                }
+            } else if (stageFixtures_[cell] >= 0) {
+                const auto origin = sceneOrigin();
+                const int scale = getBool(SceneZoom) ? 2 : 1;
+                int next = stageFixtures_[cell];
+                if (next == selected && stageOccupancy_[cell] > 1) {
+                    for (int step = 1; step < fixtureCount_; ++step) {
+                        const int index = (selected + step) % fixtureCount_;
+                        const auto& row = sceneFixtures_[index];
+                        if ((row.x - origin[0]) * scale == cell % SceneColumns &&
+                            (row.y - origin[1]) * scale == cell / SceneColumns) { next = index; break; }
+                    }
+                }
+                publishPanel(Fixture, next);
+            }
+        }
+        if (getInt(Fixture) != selected)
+            publishPanel(Block, 0);
+        if (status) {
+            patchStatus_.store(status, std::memory_order_relaxed);
+            notifyHostParameterChanged(PatchStatus);
+        }
+        publishPanel(control, 0);
+        requestDisplayUpdate();
+    }
+
+    void runSceneDials(int64_t now)
+    {
+        for (const int parameter : {FixtureDial, SceneValueDial}) {
+            auto& dial = parameter == FixtureDial ? fixtureDial_ : sceneDial_;
+            const int step = dial.take(now);
+            if (!step) continue;
+            syncingDials_.store(true, std::memory_order_relaxed);
+            dial.recenter();
+            publishPanel(parameter, StackDial::Center);
+            syncingDials_.store(false, std::memory_order_relaxed);
+            if (parameter == FixtureDial && fixtureCount_ > 0) {
+                const int selected = getInt(Fixture);
+                const int next = stackStep(selected, fixtureCount_ - 1, step);
+                if (selected != next) {
+                    publishPanel(Fixture, next);
+                    publishPanel(Block, 0);
+                }
+            } else if (parameter == SceneValueDial && getBool(ScenePlace)) {
+                const bool vertical = getBool(SceneField);
+                const int axis = vertical ? SceneY : SceneX;
+                publishPanel(axis, stackStep(getInt(axis), (vertical ? SceneRows : SceneColumns) - 1, step));
+            }
+        }
     }
 
     void refreshArtTarget()
@@ -1509,7 +1832,7 @@ private:
             const int fixture = getInt(Fixture);
             if (fixture == patchFixture_) {
                 status = schema_session_set_fixture_patch(graph_, fixture, static_cast<uint16_t>(dmxAddress()),
-                    static_cast<uint16_t>(getInt(PatchModel)), getInt(PatchPixels));
+                    static_cast<uint16_t>(getInt(PatchModel)), getInt(PatchPixels), patchRevision_);
                 if (status == 1)
                     refreshFixturePatch();
             }
@@ -1599,7 +1922,12 @@ private:
             runPatchEdit(control);
             return;
         }
-        if (control >= GridNextField && control <= GridDeleteCancel) {
+        if ((control >= FixtureRowFirst && control <= ResetPatch) || control == SceneApply || control == SceneCancel ||
+            (control >= SceneHitFirst && control < SceneFrameFirst)) {
+            runSceneEdit(control);
+            return;
+        }
+        if ((control >= GridNextField && control <= GridDeleteCancel) || control == BranchUndo) {
             runGridAction(control);
             return;
         }
@@ -2021,7 +2349,7 @@ private:
             const auto valueEdit = gridValueEdit_.exchange(0, std::memory_order_acq_rel);
             if (role == 0 && valueEdit) {
                 const unsigned context = gridContext();
-                if (((valueEdit >> 12) & 4095) == context &&
+                if (((valueEdit >> 12) & 0x3fff) == context &&
                     schema_session_grid_set_field(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
                                                  static_cast<float>(valueEdit & 4095) / 4095, false))
                     refreshSelectedCardValues();
@@ -2071,8 +2399,14 @@ private:
                 publishPanel(GridFieldCursor, static_cast<float>(std::lround(FieldCursorSteps * get(GridFieldProgress))));
                 tickTimeline(enumPlayhead_, enumDrag_, enumGoal_, GridEnumScrub, GridEnumCursor, ms);
             }
-            if (role == 0 && refreshPatch_.exchange(false, std::memory_order_acq_rel))
-                refreshFixturePatch();
+            if (role == 0) {
+                runSceneDials(ms);
+                if (refreshPatch_.exchange(false, std::memory_order_acq_rel))
+                    refreshFixturePatch();
+                else if (refreshPatchDraft_.exchange(false, std::memory_order_acq_rel))
+                    refreshPatchDraft();
+                publishPanel(BranchUndoReady, schema_session_grid_branch(graph_, getInt(Fixture), 0, 4, 0));
+            }
             if (role == 0 && refreshTarget_.exchange(false, std::memory_order_acq_rel))
                 refreshArtTarget();
             const auto targetIp = artTarget_.load(std::memory_order_relaxed);
@@ -2093,6 +2427,8 @@ private:
             const bool activity = role == 0 && getBool(GridActivity);
             uint8_t values[512]{};
             const bool renderGraph = locked && source == 3 && output != 2;
+            std::array<uint8_t, 512> stageFrame{};
+            bool stageFrameReady = false;
             if (renderGraph || activity || midiRender) {
                 std::array<float, TapCount + 1> peak{}, rms{};
                 std::array<float, MacroCount> macros{};
@@ -2117,11 +2453,11 @@ private:
                 std::array<float, 4> midiInput{};
                 for (unsigned input = 0; input < midiInput.size(); ++input)
                     midiInput[input] = midiInputs_[input].load(std::memory_order_relaxed);
-                schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), macros.data(), dt,
+                stageFrameReady = schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), macros.data(), dt,
                                      tempo_.load(std::memory_order_relaxed),
                                      beatPosition_.load(std::memory_order_relaxed),
                                      playing_.load(std::memory_order_relaxed) && (live || frames != priorClockFrames),
-                                     renderGraph ? values : nullptr, exports.data(), midiInput.data());
+                                     renderGraph ? values : stageFrame.data(), exports.data(), midiInput.data());
                 if (exportMask != displayedExports_) {
                     displayedExports_ = exportMask;
                     notifyHostParameterChanged(GridValue);
@@ -2133,6 +2469,14 @@ private:
                 priorClockFrames = frames;
             } else if (requestedWeb || (locked && source == 3)) {
                 schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr, nullptr, nullptr);
+            }
+            if (role == 0) {
+                const bool layoutChanged = refreshScene_.exchange(false, std::memory_order_acq_rel);
+                if (layoutChanged || ms - lastStageFrame_ >= 100) {
+                    refreshStage(activity && stageFrameReady ? (renderGraph ? values : stageFrame.data()) : nullptr,
+                                 layoutChanged);
+                    lastStageFrame_ = ms;
+                }
             }
             if (requestedWeb && schema_session_take_web_change(graph_)) {
                 refreshStack_.store(true, std::memory_order_release);
@@ -2176,6 +2520,18 @@ private:
     std::atomic<UsbDmxOutput::Status> usbStatus_{UsbDmxOutput::Status::Off};
     uint32_t fileArtTarget_ = 0;
     int patchFixture_ = -1;
+    uint64_t patchFixtureKey_ = 0, patchRevision_ = 0;
+    std::mutex sceneMutex_;
+    std::array<SceneFixture, FixtureLimit> sceneFixtures_{};
+    int fixtureCount_ = 0;
+    std::array<int, SceneCells> stageFixtures_ = [] {
+        std::array<int, SceneCells> empty{};
+        empty.fill(-1);
+        return empty;
+    }();
+    std::array<int, SceneCells> stageOccupancy_{};
+    std::string patchDraftLabel_;
+    int64_t lastStageFrame_ = 0;
     std::atomic<size_t> gridCatalogPage_{0}, gridCatalogPages_{1}, subcategoryPage_{0};
     int pickerBlock_ = 0, pickerFixture_ = 0, pickerInput_ = 0;
     int fieldBlock_ = -1, fieldFixture_ = -1;
@@ -2193,6 +2549,8 @@ private:
     std::atomic<int> editStatus_{0}, patchStatus_{0};
     std::atomic<size_t> subcategory_{0};
     std::atomic<bool> refreshPatch_{true}, refreshTarget_{true};
+    std::atomic<bool> refreshScene_{true}, refreshPatchDraft_{true}, syncingPatchAddress_{false};
+    StackDial fixtureDial_, sceneDial_;
     std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
 #ifdef SCHEMA_SESSION_ARM

@@ -1,0 +1,187 @@
+"""Native Scene and Patch pages for the Schéma Session Master."""
+
+from PIL import Image, ImageDraw
+
+from stack_skin import StackSkin
+
+
+FIXTURES = 8
+COLS, ROWS = 9, 5
+TILE_W, TILE_H = 79, 63
+PATCH_W, PATCH_H = 78, 20
+
+
+def render_art(folder):
+    for name in ("scene", "patch"):
+        image = Image.new("RGB", (1280, 628), "#111716")
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((18, 82, 773, 479 if name == "scene" else 305), 11,
+                               fill="#151f1b", outline="#35463d", width=2)
+        draw.rounded_rectangle((788, 22, 1256, 604), 12, fill="#202a25", outline="#35463d")
+        if name == "scene":
+            for y in range(98, 467, 16):
+                for x in range(35, 762, 16):
+                    draw.point((x, y), "#415349")
+        image.save(folder / f"schema-{name}-page.png")
+
+    tiles = Image.new("RGBA", (TILE_W, TILE_H * 33))
+    draw = ImageDraw.Draw(tiles)
+    for frame in range(1, 33):
+        hue, level = divmod(frame - 1, 4)
+        y = frame * TILE_H
+        draw.rounded_rectangle((2, y + 2, TILE_W - 3, y + TILE_H - 3), 8, "#26352d", "#526e5d", width=2)
+        tint = 49 + 48 * level
+        rgb = tuple(tint if hue & bit else 28 for bit in (4, 2, 1))
+        draw.rounded_rectangle((9, y + 7, TILE_W - 10, y + 15), 3, fill=rgb)
+        if level:
+            draw.rounded_rectangle((9, y + 51, 9 + level * 20, y + 55), 2, fill="#72dec2")
+    tiles.save(folder / "schema-stage-level.png")
+
+    focus = Image.new("RGBA", (TILE_W, TILE_H))
+    ImageDraw.Draw(focus).rounded_rectangle((1, 1, TILE_W - 2, TILE_H - 2), 8, outline="#72dec2", width=3)
+    focus.save(folder / "schema-stage-focus.png")
+    touch = Image.new("RGBA", (TILE_W, TILE_H))
+    touch.save(folder / "schema-stage-touch.png")
+    strip = Image.new("RGBA", (PATCH_W, PATCH_H * 256))
+    draw = ImageDraw.Draw(strip)
+    for mask in range(256):
+        y = mask * PATCH_H
+        for i in range(8):
+            on = mask & (128 >> i)
+            draw.rectangle((i * 9 + 2, y + 5, i * 9 + 8, y + 16),
+                           fill="#72dec2" if on else "#2e4036")
+    strip.save(folder / "schema-patch-channels.png")
+
+    # Each 32-channel strip has one frame per contiguous range, plus an empty frame.
+    draft = Image.new("RGBA", (336, 3 * 529))
+    draw = ImageDraw.Draw(draft)
+    frame = 1
+    for start in range(32):
+        for end in range(start + 1, 33):
+            for channel in range(start, end):
+                x = channel // 8 * 84 + (channel % 8) * 9 + 2
+                draw.rectangle((x, frame * 3, x + 6, frame * 3 + 1), fill="#ffd583")
+            frame += 1
+    draft.save(folder / "schema-patch-draft.png")
+
+
+def fixture_pages(scene, patch, folder, definitions, handles):
+    render_art(folder)
+    bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
+              "whenVisible": "Always", "boundsType": "Absolute", "additionalInvalidatingHandles": []}
+    role = handles["Role"]
+    master = ((role, 0, 9),)
+
+    def make_editor(tab, name):
+        controls = tab["componentDefinition"]["componentsData"]
+        controls.clear()
+        editor = StackSkin(controls, definitions, bounds)
+        controls.append(editor.artwork(f"{name} canvas", "0 0 1280 628", f"schema-{name.lower()}-page.png"))
+        tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["788 22 468 582"]
+        editor.add(f"{name} title", (24, 12, 245, 62), role, name, size=41, visible=master)
+        editor.add(f"{name} tap notice", (796, 90, 440, 45), role, "Open this tab on the lighting Master",
+                   visible=((role, 1, 9),), size=22)
+        return editor
+
+    def fixture_rows(editor, name, top):
+        for index in range(FIXTURES):
+            col, row = index % 2, index // 2
+            x, y = 24 + col * 377, top + row * 31
+            editor.add(f"{name} choose fixture {index}", (x, y, 365, 30),
+                       handles[f"Fixture row {index}"], action="Toggle Switch",
+                       visible=(*master, (handles[f"Fixture available {index}"], 1, 2)), size=18)
+            editor.add(f"{name} selected fixture {index}", (x - 13, y, 45, 30), role, "›",
+                       visible=(*master, (handles[f"Fixture available {index}"], 1, 2),
+                                (handles["Fixture"], index, FIXTURES)), size=23)
+
+    stage = make_editor(scene, "Scene")
+    stage.add("Stage graph preview", (272, 24, 300, 46), role, "Graph preview · universe 31001",
+              visible=master, size=20)
+    for cell in range(COLS * ROWS):
+        col, row = cell % COLS, cell // COLS
+        rect = (30 + col * 81, 94 + row * 76, TILE_W, TILE_H)
+        level, hit = handles[f"Stage level {cell}"], handles[f"Stage tile {cell}"]
+        stage.add(f"Stage level artwork {cell}", rect, level, visible=master,
+                  strip=("schema-stage-level.png", level, 33))
+        stage.add(f"Stage hit {cell}", rect, hit, action="Toggle Switch", visible=master,
+                  image="schema-stage-touch.png")
+        stage.add(f"Stage identity {cell}", rect, hit, visible=master, centered=True, size=20)
+        stage.add(f"Stage outline {cell}", rect, hit,
+                  visible=(*master, (handles["Stage selection"], cell + 1, COLS * ROWS + 1)),
+                  image="schema-stage-focus.png")
+    fixture_rows(stage, "Scene", 482)
+    place = handles["Place on stage"]
+    idle, placing = (*master, (place, 0, 2)), (*master, (place, 1, 2))
+    stage.add("Scene fixture caption", (798, 37, 430, 43), role, "Q1   Fixture", size=24, visible=master)
+    stage.add("Scene fixture name", (798, 83, 440, 58), handles["Fixture"], size=38, visible=master)
+    stage.add("Scene patch readout", (798, 147, 440, 44), handles["Current patch"], visible=master, size=24)
+    stage.add("Stage place open", (798, 246, 440, 56), place, "Move fixture on stage", "Toggle Switch",
+              visible=idle, size=25)
+    stage.add("Stage place hint", (798, 209, 440, 42), role, "Tap a cell or turn Q3", visible=placing, size=23)
+    axis = handles["Stage axis"]
+    for index, label in enumerate(("Q2   Axis  ·  X", "Q2   Axis  ·  Y")):
+        stage.add(f"Stage axis {index}", (798, 257, 202, 46), axis, label, "Toggle Switch",
+                  visible=(*placing, (axis, index, 2)), size=22)
+    for col, label in enumerate(("Stage X", "Stage Y")):
+        stage.add(f"{label} label", (798 + col * 215, 310, 203, 28), role, label, visible=placing, size=19)
+        stage.add(f"{label} value", (798 + col * 215, 338, 203, 45), handles[label],
+                  action="Q-Link", visible=placing, overlay="knob overlay", size=22)
+    stage.add("Stage place apply", (798, 405, 213, 54), handles["Apply stage position"], "Apply position",
+              "Toggle Switch", visible=placing, size=24)
+    stage.add("Stage place cancel", (1020, 405, 218, 54), handles["Cancel stage position"], "Cancel",
+              "Toggle Switch", visible=placing, size=24)
+    stage.add("Stage zoom caption", (798, 474, 180, 47), role, "Q4   Zoom", visible=master, size=23)
+    stage.add("Stage zoom control", (1004, 474, 234, 47), handles["Stage zoom"],
+              action="Toggle Switch", visible=master, size=23)
+    stage.add("Scene add fixture", (798, 536, 210, 50), handles["Add fixture"], "Add fixture",
+              "Toggle Switch", visible=idle, size=23)
+    stage.add("Scene status", (1008, 536, 235, 50), handles["Patch status"], visible=master, size=19)
+
+    addresses = make_editor(patch, "Patch")
+    addresses.add("Patch universe", (267, 24, 460, 42), role, "Universe 31001   ·   Occupied channels",
+                  visible=master, size=22)
+    for row in range(8):
+        y = 95 + row * 25
+        addresses.add(f"DMX row {row}", (17, y - 2, 105, 23), role, f"{1 + row * 64:03d}",
+                      visible=master, size=17)
+        for col in range(8):
+            bank = handles[f"Patch bank {row * 8 + col}"]
+            addresses.add(f"DMX occupancy {row}.{col}", (78 + col * 84, y, PATCH_W, PATCH_H), bank,
+                          visible=master, strip=("schema-patch-channels.png", bank, 256))
+        for col in range(2):
+            draft = handles[f"Patch preview {row * 2 + col}"]
+            addresses.add(f"DMX draft {row}.{col}", (78 + col * 336, y + 1, 336, 3), draft,
+                          visible=master, strip=("schema-patch-draft.png", draft, 529))
+    addresses.add("Patch fixtures label", (24, 316, 230, 38), role, "Patched fixtures", visible=master, size=24)
+    addresses.add("Patch legend", (422, 316, 340, 38), role, "Mint occupied   ·   Gold draft",
+                  visible=master, size=18)
+    fixture_rows(addresses, "Patch", 359)
+    addresses.add("Patch add fixture", (24, 502, 211, 50), handles["Add fixture"], "Add fixture",
+                  "Toggle Switch", visible=master, size=23)
+    addresses.add("Patch selected fixture", (798, 34, 440, 52), handles["Fixture"], visible=master, size=34)
+    addresses.add("Patch committed", (798, 90, 440, 42), handles["Current patch"], visible=master, size=23)
+    for i, (caption, parameter) in enumerate((("Q2   Model", "Model"), ("Q3   Pixels", "Pixels"),
+                                               ("Q4   DMX start", "DMX start"))):
+        y = 148 + i * 55
+        addresses.add(f"Patch caption {i}", (798, y, 191, 47), role, caption, visible=master, size=21)
+        if i == 0:
+            for model, label in enumerate(("Dimmer", "RGB", "RGBW", "Custom")):
+                addresses.add(f"Patch model {model}", (978, y, 260, 47), handles[parameter], label,
+                              action="Q-Link", visible=(*master, (handles[parameter], model, 4)),
+                              overlay="knob overlay", size=22)
+        else:
+            addresses.add(f"Patch control {i}", (978, y, 260, 47), handles[parameter], action="Q-Link",
+                          visible=master, overlay="knob overlay", size=22)
+    addresses.add("Patch draft preview", (798, 310, 440, 43), handles["Patch draft"], visible=master, size=25)
+    addresses.add("Patch apply", (798, 360, 216, 51), handles["Set patch"], "Apply patch", "Toggle Switch",
+                  visible=master, size=24)
+    addresses.add("Patch revert", (1022, 360, 216, 51), handles["Reset patch draft"], "Revert draft",
+                  "Toggle Switch", visible=master, size=24)
+    addresses.add("Patch status text", (798, 420, 440, 35), handles["Patch status"], visible=master, size=20)
+    addresses.add("Patch target readout", (798, 465, 440, 35), handles["Art-Net IP"], visible=master, size=22)
+    for i in range(4):
+        addresses.add(f"Patch IP octet {i}", (798 + i * 111, 500, 105, 37), handles[f"IP {i + 1}"],
+                      action="Q-Link", visible=master, overlay="knob overlay", size=20)
+    for i, (caption, parameter) in enumerate((("Apply IP", "Apply IP"), ("Use SD IP", "Use SD IP"))):
+        addresses.add(f"Patch IP button {i}", (798 + i * 225, 544, 216, 45), handles[parameter],
+                      caption, "Toggle Switch", visible=master, size=21)

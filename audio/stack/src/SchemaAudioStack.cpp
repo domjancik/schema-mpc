@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 using namespace schema_audio;
@@ -55,6 +56,7 @@ enum Param {
     CompactBodyFirst = CompactSpanFirst + CompactCells, CompactStudFirst = CompactBodyFirst + CompactCells,
     CompactSocketFirst = CompactStudFirst + CompactCells, CompactClipFirst = CompactSocketFirst + CompactCells,
     CompactActivityFirst = CompactClipFirst + CompactCells,
+    UndoBranch = CompactActivityFirst + CompactCells, CanUndoBranch,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -194,6 +196,8 @@ public:
         addGridParams("Compact socket", CompactCells, 8 * CompactSocketCount - 1);
         addGridParams("Compact edge", CompactCells, 24);
         addGridParams("Compact activity", CompactCells, 37);
+        addFlag("Undo branch move");
+        addFlag("Can undo branch move");
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -354,7 +358,8 @@ public:
             padEpoch_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        if ((index >= ZoomOut && index <= FoldBranch) || (index >= CompactHitFirst && index < CompactSpanFirst)) {
+        if ((index >= ZoomOut && index <= FoldBranch) || (index >= CompactHitFirst && index < CompactSpanFirst) ||
+            index == UndoBranch) {
             const std::lock_guard<std::recursive_mutex> lock(editor_);
             if (!publishing_ && value >= .5f) {
                 publishing_ = true;
@@ -386,6 +391,7 @@ public:
                 const std::lock_guard<std::recursive_mutex> lock(editor_);
                 if (!publishing_ && !getBool(MacroMappingMode) && edit_ == Edit::None &&
                     std::isfinite(value) && graph_.setExport(selected_, static_cast<unsigned>(value))) {
+                    branchUndo_.reset();
                     mailbox_.publish(graph_.compile());
                     notifyHostParameterChanged(ExportSlot);
                 }
@@ -501,13 +507,14 @@ public:
             const auto& type = definition(selected_ < 0 ? Kind::Empty : graph_.nodes[selected_].kind);
             result = field < type.count ? type.properties[field].name : "";
         } else if (index == SlotPosition || index == SlotDial) {
-            result = slot_ == slotLimit_ ? "After inputs" : "Before input " + std::to_string(slot_ + 1);
+            result = !slotLimit_ ? "First input" : slot_ == slotLimit_ ? "After inputs" :
+                     "Before input " + std::to_string(slot_ + 1);
         } else if (index == Status) {
             switch (message_) {
             case Message::None: result.clear(); break;
             case Message::Full: result = "Stack is full (16 blocks)"; break;
             case Message::Incompatible: result = "This block cannot take that input"; break;
-            case Message::MoveReady: result = "Select a destination, then tap Paste"; break;
+            case Message::MoveReady: result = "Q1 parent  ·  Q4 input seam"; break;
             }
         } else if (index == Editing) {
             result = std::array{"", "Add input", "Insert below", "Exchange block", "Delete block?"}[static_cast<int>(edit_)];
@@ -542,6 +549,7 @@ public:
         clearUndo_ = {};
         edit_ = Edit::None;
         marked_ = -1;
+        branchUndo_.reset();
         message_ = Message::None;
         offsetX_ = offsetY_ = 0;
         slotOwner_ = -2;
@@ -603,7 +611,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 108;
+        info.version = 109;
         return info;
     }
 
@@ -684,6 +692,7 @@ private:
     void commit(bool follow = true, bool graphChanged = true)
     {
         if (graphChanged) {
+            branchUndo_.reset();
             mailbox_.publish(graph_.compile());
             refreshMacroTargets();
         }
@@ -817,6 +826,7 @@ private:
         }
         show(MacroMappingError, !changed);
         if (changed) {
+            branchUndo_.reset();
             show(MacroMappingMode, 0);
             mailbox_.publish(graph_.compile());
             positionValue();
@@ -846,6 +856,7 @@ private:
             }
         }
         if (index == Value && type.count && node.macro[field_].lane == 0) {
+            branchUndo_.reset();
             if (canUndoMapping()) clearUndo_ = {};
             node.value[field_] = type.properties[field_].decode(value);
             mailbox_.publish(graph_.compile());
@@ -875,7 +886,12 @@ private:
             } else if (selected_ >= 0) edit_ = Edit::Remove;
         } else if (edit_ == Edit::None) {
             const auto viewport = view();
-            if (index == FoldBranch && graph_.contains(selected_)) {
+            if (index == UndoBranch && branchUndo_ && marked_ < 0) {
+                graph_ = branchUndo_->graph;
+                selected_ = branchUndo_->source;
+                message_ = Message::None;
+                commit();
+            } else if (index == FoldBranch && graph_.contains(selected_)) {
                 std::array<int, 4> children{};
                 if (graph_.children(selected_, children) > 0) {
                     folded_[selected_] = folded(selected_) ? 0 : graph_.nodes[selected_].generation;
@@ -902,12 +918,18 @@ private:
                 marked_ = selected_;
                 message_ = Message::MoveReady;
             } else if (index == Paste && marked_ >= 0) {
-                if (graph_.move(marked_, selected_, slot_)) {
-                    folded_[selected_] = 0;
-                    selected_ = marked_;
+                const BranchUndo previous{graph_, marked_};
+                const bool hidden = folded(selected_);
+                const int previousParent = graph_.nodes[marked_].parent;
+                const int previousSlot = graph_.nodes[marked_].slot;
+                if (graph_.move(marked_, selected_, hidden ? slotLimit_ : slot_)) {
+                    const bool moved = graph_.nodes[marked_].parent != previousParent ||
+                                       graph_.nodes[marked_].slot != previousSlot;
+                    if (!hidden) selected_ = marked_;
                     marked_ = -1;
                     message_ = Message::None;
-                    commit();
+                    commit(true, moved);
+                    if (moved) branchUndo_ = previous;
                 } else message_ = Message::Incompatible;
             } else if (index == Left) --offsetX_;
             else if (index == Right) ++offsetX_;
@@ -1019,6 +1041,7 @@ private:
         show(HasRemove, selected_ >= 0 && inputs <= 1);
         show(CanMark, selected_ >= 0 && selected_ != graph_.root && marked_ < 0);
         show(CanPaste, marked_ >= 0);
+        show(CanUndoBranch, branchUndo_.has_value() && marked_ < 0);
         show(MoreAbove, offsetY_ > 0);
         show(MoreBelow, offsetY_ + viewport.rows < rows_);
         show(MoreLeft, offsetX_ > 0);
@@ -1177,6 +1200,8 @@ private:
     std::array<std::atomic<float>, MacroCount> heardMacro_{};
     float macroSlew_ = .0015f, lastMacroDisplay_ = -1.f;
     Graph graph_;
+    struct BranchUndo { Graph graph; int source; };
+    std::optional<BranchUndo> branchUndo_;
     ProgramMailbox mailbox_;
     std::recursive_mutex editor_;
     std::array<Tile, Capacity> tiles_{};

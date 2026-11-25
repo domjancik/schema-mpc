@@ -444,15 +444,49 @@ impl Session {
     }
 
     fn move_branch(&mut self, fixture: usize, source: u64, target: usize, revision: u64) -> Result<usize> {
+        let gap = slot(&stack_rows(self, fixture), target).ok_or("Choose a destination")?.node.children.len();
+        self.move_branch_to_gap(fixture, source, target, gap, revision)
+    }
+
+    fn move_branch_to_gap(&mut self, fixture: usize, source: u64, target: usize, gap: usize, revision: u64) -> Result<usize> {
         if self.revision() != revision {
             return Err("The stack changed. Mark the branch again.".into());
         }
         let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
         let tree = stack_rows(self, fixture);
-        let target = slot(&tree, target).ok_or("Choose a destination")?.node.id;
-        self.apply_native(Command::MoveNode {
-            fixture: fixture_id, layer: 0, node: source, target, branch: true, below: false,
-        })?;
+        let target = tree.get(target).ok_or("Choose a destination")?.node;
+        let source_row = tree.iter().find(|row| row.node.id == source).ok_or("Source branch is missing")?;
+        let parent = source_row.parent.ok_or("The root cannot move")?;
+        if source_row.node.find(target.id).is_some() || gap > target.children.len() {
+            return Err("Invalid branch destination".into());
+        }
+        let parent_id = parent.id;
+        let target_id = target.id;
+        let old = parent.children.iter().position(|node| node.id == source).ok_or("Source input is missing")?;
+        let adjusted = gap - usize::from(parent_id == target_id && old < gap);
+        if adjusted == old && parent_id == target_id {
+            return Ok(tree.iter().position(|row| row.node.id == source).unwrap_or(0));
+        }
+        let previous = self.document().content[&fixture_id][0].clone().ok_or("Stack is missing")?;
+        let mut stack = previous.clone();
+        let moving = stack.root.find_mut(parent_id).ok_or("Source parent is missing")?.children.remove(old);
+        stack.root.find_mut(target_id).ok_or("Destination is missing")?.children.insert(adjusted, moving);
+        self.apply_native(Command::ReplaceLayer { fixture: fixture_id, layer: 0, stack: Some(stack) })?;
+        self.branch_undo = Some((fixture, source, self.revision(), previous));
+        Ok(stack_rows(self, fixture).iter().position(|row| row.node.id == source).unwrap_or(0))
+    }
+
+    fn undo_branch(&mut self, fixture: usize) -> Result<usize> {
+        let Some((index, source, revision, previous)) = self.branch_undo.as_ref() else {
+            return Err("No branch move to undo".into());
+        };
+        if *index != fixture || *revision != self.revision() {
+            return Err("Stack changed since the move".into());
+        }
+        let fixture_id = self.document().fixtures[fixture].id.clone();
+        let (source, stack) = (*source, previous.clone());
+        self.apply_native(Command::ReplaceLayer { fixture: fixture_id, layer: 0, stack: Some(stack) })?;
+        self.branch_undo = None;
         Ok(stack_rows(self, fixture).iter().position(|row| row.node.id == source).unwrap_or(0))
     }
 
@@ -864,11 +898,15 @@ pub unsafe extern "C" fn schema_session_fixture_patch(
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_set_fixture_patch(
-    handle: *const Handle, index: usize, address: u16, model: u16, pixels: usize,
+    handle: *const Handle, index: usize, address: u16, model: u16, pixels: usize, revision: u64,
 ) -> i32 {
     let Some(handle) = handle.as_ref() else { return -1 };
-    match handle.shared.with_session(|session| session.set_fixture_patch(index, address, model, pixels)) {
+    match handle.shared.with_session(|session| {
+        if session.revision() != revision { return Err("Patch changed".into()); }
+        session.set_fixture_patch(index, address, model, pixels)
+    }) {
         Ok(()) => 1,
+        Err(reason) if reason == "Patch changed" => -6,
         Err(reason) if reason.starts_with("Channel collision") => -2,
         Err(reason) if reason.starts_with("Invalid channel range") => -3,
         Err(reason) if reason.starts_with("Choose a custom model") => -4,
@@ -1173,7 +1211,7 @@ pub unsafe extern "C" fn schema_session_grid_set_color(
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_branch(
-    handle: *const Handle, fixture: usize, block: usize, action: u32,
+    handle: *const Handle, fixture: usize, block: usize, action: u32, gap: usize,
 ) -> i32 {
     let Some(handle) = handle.as_ref() else { return -1 };
     handle.shared.with_session(|session| {
@@ -1188,9 +1226,24 @@ pub unsafe extern "C" fn schema_session_grid_branch(
             session.marked_branch = Some((fixture, source, session.revision()));
             return 0;
         }
+        if action == 3 {
+            return session.undo_branch(fixture).map(|selection| selection as i32).unwrap_or(-1);
+        }
+        if action == 4 {
+            return i32::from(session.branch_undo.as_ref().is_some_and(|(index, _, revision, _)|
+                *index == fixture && *revision == session.revision()));
+        }
         let Some((marked_fixture, source, revision)) = session.marked_branch else { return -1 };
         if marked_fixture != fixture { return -1; }
-        match session.move_branch(fixture, source, block, revision) {
+        if revision != session.revision() {
+            session.marked_branch = None;
+            return -2;
+        }
+        let folded = stack_rows(session, fixture).get(block)
+            .is_some_and(|row| session.folded_branches.contains(&(fixture, row.node.id)));
+        let moved = if folded { session.move_branch(fixture, source, block, revision) }
+            else { session.move_branch_to_gap(fixture, source, block, gap, revision) };
+        match moved {
             Ok(selection) => {
                 session.marked_branch = None;
                 selection as i32
@@ -1351,6 +1404,45 @@ mod tests {
         assert!(session.set_fixture_patch(0, 10, 3, 2).is_err());
         assert_eq!(session.revision(), 1);
         assert_eq!(session.document().fixtures[0].address, 10);
+    }
+
+    #[test]
+    fn fixture_scene_round_trip_renders_three_footprints() {
+        let mut session = Session::new().unwrap();
+        let third = session.add_fixture().unwrap();
+        assert_eq!(third, 2);
+        session.set_fixture_patch(1, 41, 1, 8).unwrap();
+        session.set_fixture_patch(third, 101, 2, 1).unwrap();
+        session.set_scene_position(third, 5, 1).unwrap();
+        let saved = session.document().clone();
+        assert!(session.set_fixture_patch(third, 64, 2, 1).is_err());
+        assert_eq!(session.document(), &saved);
+        session.restore(serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap()).unwrap();
+        assert_eq!(session.document().fixtures[2].position, saved.fixtures[2].position);
+        let mut peaks = [0.; crate::METERS];
+        peaks[1..4].copy_from_slice(&[0.2, 0.5, 0.8]);
+        let frame = session.tick(peaks, peaks, 0.03).unwrap();
+        assert_eq!(frame[0], 51);
+        assert!(frame[40..64].iter().all(|&channel| channel > 0));
+        assert!(frame[100..104].iter().any(|&channel| channel > 0));
+        assert_ne!(frame[40], frame[100..104].iter().copied().max().unwrap());
+        assert_eq!(frame[64], 0);
+    }
+
+    #[test]
+    fn branch_reorder_uses_the_selected_input_gap() {
+        let mut session = Session::new().unwrap();
+        let stack = scenic::parse("name: Ordered\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant: {Value: 0.1}\n      - Create.Value.Constant: {Value: 0.2}\n      - Create.Value.Constant: {Value: 0.3}\n").unwrap();
+        let fixture = session.document().fixtures[0].id.clone();
+        let ids: Vec<_> = stack.root.children.iter().map(|node| node.id).collect();
+        session.apply_native(Command::ReplaceLayer { fixture, layer: 0, stack: Some(stack) }).unwrap();
+        let revision = session.revision();
+        assert_eq!(session.move_branch_to_gap(0, ids[0], 0, 3, revision).unwrap(), 3);
+        assert_eq!(stack_rows(&session, 0)[1..].iter().map(|row| row.node.id).collect::<Vec<_>>(),
+                   vec![ids[1], ids[2], ids[0]]);
+        assert!(session.move_branch_to_gap(0, ids[0], 0, 0, revision).is_err());
+        assert_eq!(session.undo_branch(0).unwrap(), 1);
+        assert_eq!(stack_rows(&session, 0)[1..].iter().map(|row| row.node.id).collect::<Vec<_>>(), ids);
     }
 
     #[test]

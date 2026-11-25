@@ -10,11 +10,13 @@ use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddrV4}, sync::{Arc, Once
 mod bridge;
 mod editor;
 mod midi;
+mod scene;
 mod web;
 
 type Result<T> = std::result::Result<T, String>;
 const UNIVERSE: u16 = 31001;
 const CHANNELS: usize = 512;
+const FIXTURE_LIMIT: usize = 8;
 const METERS: usize = 9;
 const DEFAULT_ARTNET_TARGET: &str = "127.0.0.1:0";
 const ARTNET_PORT: u16 = 6454;
@@ -68,6 +70,7 @@ struct Session {
     engine: Engine,
     revision: u64,
     marked_branch: Option<(usize, u64, u64)>,
+    branch_undo: Option<(usize, u64, u64, schema_rs::model::Stack)>,
     folded_branches: std::collections::BTreeSet<(usize, u64)>,
     beats: f64,
     bpm: f64,
@@ -100,7 +103,9 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None, midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None })
+        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, branch_undo: None,
+            folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None,
+            midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None })
     }
 
     fn document(&self) -> &Project {
@@ -122,13 +127,15 @@ impl Session {
     }
 
     fn restore(&mut self, mut project: Project) -> Result<()> {
-        if project.fixtures.is_empty() || project.fixtures.len() > 2
+        if project.fixtures.is_empty() || project.fixtures.len() > FIXTURE_LIMIT
             || project.fixtures.iter().any(|fixture| fixture.universe != UNIVERSE)
         {
-            return Err("Use one or two fixtures in universe 31001".into());
+            return Err(format!("Use one to {FIXTURE_LIMIT} fixtures in universe {UNIVERSE}"));
         }
         project.output.enabled = false;
         self.engine = mpc_engine(project)?;
+        self.marked_branch = None;
+        self.branch_undo = None;
         self.folded_branches.clear();
         self.macros = None;
         self.macro_clear_undo = None;

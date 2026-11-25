@@ -10,6 +10,7 @@ from PIL import Image, ImageDraw, ImageFont
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stack_skin import (macro_tab, CATEGORIES, COMPACT, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
                         STACK_LEFT, StackSkin, card_grid_art, grid_art, stack_controls_art)
+from scene_skin import fixture_pages
 
 
 folder = Path(sys.argv[1]) / "Plugin Skins"
@@ -53,7 +54,6 @@ if session_probe:
         "Route": ("Art-Net", "USB-DMX"),
         "Source": ("Max", "Tap 1", "Tap 2", "Graph"),
         "Studio": ("Off", "On"),
-        "Fixture": ("Fixture A", "Fixture B"),
         "Insert": ("Idle", "Add", "Wrap"),
         "Reorder": ("Idle", "Up", "Down"),
         "Browse": ("Idle", "Prev", "Next"),
@@ -140,6 +140,8 @@ def stack_tab(tab):
     overview_only = ((overview_handle, 1, 3),)
     compact_only = ((overview_handle, 2, 3),)
     editor.zoom_controls(handles)
+    add("Stack fixture", (379, 18, 193, 50), handles["Fixture"], visible=((handles["Role"], 0, 9),),
+        size=23.0)
 
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
@@ -237,7 +239,8 @@ def stack_tab(tab):
     editor.slot(84, 86, pane)
     editor.commands(pane, (64, ()), (65, ()), (177, ()), (87, ((90, 0, 2),)),
                     (91, ((90, 0, 2),)), (88, ((90, 1, 2),)), (89, ((90, 1, 2),)))
-    add("Move hint", (796, 557, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
+    add("Move hint", (796, 557, 444, 42), 89, "Q1 parent  ·  Q4 input seam", visible=(*moving, (94, 0, 2)))
+    editor.branch_undo(handles, (*pane, (90, 0, 2)))
     add("Edit rejected", (796, 557, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
     for title, state in (("Assign macro", 1), ("Edit macro", 2)):
         add(title, (796, 325, 175, 40), handles["Open macro mapping"], None, "Toggle Switch",
@@ -398,6 +401,12 @@ if session_probe:
     props["fnKeySubIndex"] = 1
     tabs.remove(macros)
     tabs.insert(tabs.index(props), macros)
+    patch = next(tab for tab in tabs if tab["tabName"] == "Patch")
+    scene = deepcopy(patch)
+    scene["tabName"] = "Scene"
+    scene["fnKeyIndex"] = macro_original_key
+    tabs.insert(tabs.index(patch) + 1, scene)
+    fixture_pages(scene, patch, folder, definitions, handles)
 skin_json = json.dumps(tui, ensure_ascii=False, indent=4)
 if editor_probe:
     numeric_key = '"type": "NumericOverlay",'
@@ -416,6 +425,19 @@ if session_probe:
             entry["SubTab"] = 2
         elif entry["Tab"] == macro_original_key + 1:
             entry["Tab"] = macros["fnKeyIndex"] + 1
+    patch_index = patch["fnKeyIndex"] + 1
+    stage_index = scene["fnKeyIndex"] + 1
+    layer = assignments["Screen Mode Q-Links"]["map"]
+    patch_assignment = next(entry for entry in layer if entry["Tab"] == patch_index)
+    scene_assignment = deepcopy(patch_assignment)
+    scene_assignment["Tab"] = stage_index
+    for entry, names in (
+        (patch_assignment, ("Fixture dial", "Model", "Pixels", "DMX start")),
+        (scene_assignment, ("Fixture dial", "Stage axis", "Stage value dial", "Stage zoom")),
+    ):
+        entry["Q-Links"] = {f"Q-Link {number}": -1 for number in range(1, 17)}
+        entry["Q-Links"].update({f"Q-Link {i + 13}": handles[name] for i, name in enumerate(names)})
+    layer.append(scene_assignment)
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

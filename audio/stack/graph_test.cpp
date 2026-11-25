@@ -250,6 +250,16 @@ static void testInputSlots()
     instrument.set(Paste, 1);
     cardLabel(instrument, 0, "Oscillator");
     cardLabel(instrument, 1, "LFO");
+    assert(instrument.getBool(CanUndoBranch));
+    instrument.set(UndoBranch, 1);
+    cardLabel(instrument, 0, "LFO");
+    cardLabel(instrument, 1, "Oscillator");
+    assert(!instrument.getBool(CanUndoBranch));
+    instrument.set(Mark, 1);
+    instrument.set(CellFirst + Columns, 1);
+    instrument.set(Paste, 1);
+    cardLabel(instrument, 0, "Oscillator");
+    cardLabel(instrument, 1, "LFO");
     instrument.set(CellFirst + Columns, 1);
     instrument.set(SlotDial, StackDial::Center - 1);
     slotLabel("Before input 2");

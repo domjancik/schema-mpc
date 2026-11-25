@@ -560,7 +560,7 @@ class StackSkin:
             ("Exchange", "Exchange", (1097, 428, 143, 54), *exchange),
             ("Mark branch", "Move branch", (796, 494, 215, 54), *mark),
             ("Delete block", "Delete block", (1021, 494, 219, 54), *remove),
-            ("Paste branch", "Paste as input", (796, 494, 215, 54), *paste),
+            ("Paste branch", "Place at seam", (796, 494, 215, 54), *paste),
             ("Cancel move", "Cancel move", (1021, 494, 219, 54), *cancel),
         ):
             self.add(name, rect, handle, label, "Toggle Switch", visible=(*pane, *conditions),
@@ -594,6 +594,10 @@ class StackSkin:
             self.add(title, (x, y, 219, 55), handles[handle], title, "Toggle Switch", visible=(*active, *extra))
         self.add("Mapping error", (796, 475, 444, 48), error, "Could not edit mapping",
                  visible=(*active, (error, 1, 2)), size=24.0)
+
+    def branch_undo(self, handles, visible):
+        self.add("Undo branch", (530, 555, 198, 43), handles["Undo branch move"], "Undo move",
+                 "Toggle Switch", visible=(*visible, (handles["Can undo branch move"], 1, 2)), size=22.0)
 
     def timeline(self, name, y, count_handle, label_first, slider, cursor, visible, fine_cursor=False,
                  max_count=32):

@@ -179,6 +179,7 @@ def patch(package):
                     (handles["Mark branch"], (flag("Can mark"),)),
                     (handles["Delete"], (flag("Has remove"), flag("Can paste", 0))),
                     (handles["Paste branch"], (flag("Can paste"),)), (handles["Cancel"], (flag("Can paste"),)))
+    editor.branch_undo(handles, pane)
     add("Status", (56, 593, 665, 31), handles["Status"], visible=pane, size=20.)
     add("Export label", (998, 324, 242, 24), handles["Audio export"], visible=(*pane, flag("Has selection")), size=19.0)
     add("Audio export", (998, 349, 242, 20), handles["Audio export"], action="Q-Link",
