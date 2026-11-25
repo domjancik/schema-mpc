@@ -1,9 +1,17 @@
 import sys
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from lighting.scene_skin import fixture_pages
 from stack_skin import COMPACT, StackSkin
+
+
+class Handles(dict):
+    def __missing__(self, key):
+        self[key] = len(self)
+        return self[key]
 
 
 class NativeSkinTest(unittest.TestCase):
@@ -22,6 +30,29 @@ class NativeSkinTest(unittest.TestCase):
                 self.assertLessEqual(x + w, width)
                 self.assertLessEqual(y + h, height)
                 self.assertLessEqual(ly + lh, height)
+
+    def test_selected_fixture_highlights_the_entire_row(self):
+        handles = Handles()
+        definitions = []
+        scene, patch = ({"componentDefinition": {"componentsData": []}} for _ in range(2))
+        with TemporaryDirectory() as folder:
+            fixture_pages(scene, patch, Path(folder), definitions, handles)
+
+        styles = {entry["key"]: entry["value"] for entry in definitions}
+        for name, tab in (("Scene", scene), ("Patch", patch)):
+            rows = {component["componentData"]["name"]: component
+                    for component in tab["componentDefinition"]["componentsData"]}
+            for index in range(8):
+                with self.subTest(tab=name, fixture=index):
+                    ordinary = rows[f"{name} choose fixture {index}"]
+                    selected = rows[f"{name} selected fixture {index}"]
+                    self.assertEqual(ordinary["bounds"]["bounds"], selected["bounds"]["bounds"])
+                    self.assertIn(f"IndexedEnabling/{index}/8/Parameter {handles['Fixture']}",
+                                  selected["bounds"]["additionalInvalidatingHandles"])
+                    style = styles[selected["componentData"]["type"]]
+                    self.assertEqual(style["backgroundData"]["unfocussed"]["colour"], "ff23463a")
+                    self.assertTrue(style["ignoreMousePresses"])
+                    self.assertEqual(ordinary["handle remapping"], selected["handle remapping"])
 
     def test_compact_card_reserves_a_title_band_above_feedback(self):
         definitions = []

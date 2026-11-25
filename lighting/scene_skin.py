@@ -94,12 +94,14 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         for index in range(FIXTURES):
             col, row = index % 2, index // 2
             x, y = 24 + col * 377, top + row * 31
-            editor.add(f"{name} choose fixture {index}", (x, y, 365, 30),
-                       handles[f"Fixture row {index}"], action="Toggle Switch",
-                       visible=(*visible, (handles[f"Fixture available {index}"], 1, 2)), size=18)
-            editor.add(f"{name} selected fixture {index}", (x - 13, y, 45, 30), role, "›",
-                       visible=(*visible, (handles[f"Fixture available {index}"], 1, 2),
-                                (handles["Fixture"], index, FIXTURES)), size=23)
+            bounds = (x, y, 365, 30)
+            fixture = handles[f"Fixture row {index}"]
+            available = (*visible, (handles[f"Fixture available {index}"], 1, 2))
+            editor.add(f"{name} choose fixture {index}", bounds, fixture, action="Toggle Switch",
+                       visible=available, size=18)
+            editor.add(f"{name} selected fixture {index}", bounds, fixture,
+                       visible=(*available, (handles["Fixture"], index, FIXTURES)), size=18,
+                       background="ff23463a", text_colour="ff72dec2")
 
     stage = make_editor(scene, "Scene")
     place = handles["Place on stage"]
