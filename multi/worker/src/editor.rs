@@ -430,8 +430,9 @@ impl Session {
         if model < 3 {
             fixture.model = [FixtureModel::Dimmer, FixtureModel::Rgb, FixtureModel::Rgbw][model as usize];
             fixture.dmx_model = None;
-        } else if model != 3 || fixture.dmx_model.is_none() {
-            return Err("Choose a custom model in Studio".into());
+        } else {
+            fixture.dmx_model = Some(self.document().dmx_models.keys().nth(usize::from(model) - 3)
+                .ok_or("Choose an available model")?.clone());
         }
         if !(1..=512).contains(&pixels) { return Err("Invalid pixel count".into()); }
         fixture.address = address;
@@ -882,21 +883,6 @@ pub unsafe extern "C" fn schema_session_editor_label(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn schema_session_fixture_patch(
-    handle: *const Handle, index: usize, patch: *mut [u16; 3],
-) -> bool {
-    let (Some(handle), Some(patch)) = (handle.as_ref(), patch.as_mut()) else { return false };
-    handle.shared.with_session(|session| {
-        let Some(fixture) = session.document().fixtures.get(index) else { return false };
-        let model = if fixture.dmx_model.is_some() { 3 } else {
-            match fixture.model { FixtureModel::Dimmer => 0, FixtureModel::Rgb => 1, FixtureModel::Rgbw => 2 }
-        };
-        *patch = [fixture.address, model, fixture.pixel_positions.len() as u16];
-        true
-    })
-}
-
-#[no_mangle]
 pub unsafe extern "C" fn schema_session_set_fixture_patch(
     handle: *const Handle, index: usize, address: u16, model: u16, pixels: usize, revision: u64,
 ) -> i32 {
@@ -909,7 +895,7 @@ pub unsafe extern "C" fn schema_session_set_fixture_patch(
         Err(reason) if reason == "Patch changed" => -6,
         Err(reason) if reason.starts_with("Channel collision") => -2,
         Err(reason) if reason.starts_with("Invalid channel range") => -3,
-        Err(reason) if reason.starts_with("Choose a custom model") => -4,
+        Err(reason) if reason.starts_with("Choose an available model") => -4,
         Err(_) => -1,
     }
 }
@@ -1401,9 +1387,14 @@ mod tests {
 
         let failure = session.set_fixture_patch(0, 508, 1, 2).unwrap_err();
         assert!(failure.starts_with("Invalid channel range"));
-        assert!(session.set_fixture_patch(0, 10, 3, 2).is_err());
         assert_eq!(session.revision(), 1);
         assert_eq!(session.document().fixtures[0].address, 10);
+        session.set_fixture_patch(0, 10, 3, 2).unwrap();
+        let fixture = &session.document().fixtures[0];
+        assert_eq!(fixture.dmx_model.as_deref(), Some("uv-cob"));
+        assert_eq!(session.document().footprint(fixture).unwrap(), 4);
+        assert!(session.set_fixture_patch(0, 10, 4, 1).is_err());
+        assert_eq!(session.revision(), 2);
     }
 
     #[test]

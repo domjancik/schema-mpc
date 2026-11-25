@@ -26,6 +26,15 @@ int main()
     drag.position(0, 6, 330);
     drag.position(0, 0, 331);
     assert(drag.takeEnd() == SceneDragInput::Cancelled);
+    SceneDragInput beforeCoordinates;
+    beforeCoordinates.begin();
+    beforeCoordinates.position(14, 0, 10);
+    assert(beforeCoordinates.takeStart() == -1);
+    beforeCoordinates.position(14, 70, 11);
+    assert(beforeCoordinates.takeStart() == 10);
+    beforeCoordinates.position(0, 70, 100);
+    beforeCoordinates.position(0, 0, 101);
+    assert(beforeCoordinates.takeEnd() == 10);
     DmxMonitor monitor;
     std::array<uint8_t, 512> levels{};
     levels[63] = 25;

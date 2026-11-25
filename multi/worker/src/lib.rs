@@ -11,6 +11,7 @@ mod bridge;
 mod editor;
 mod midi;
 mod scene;
+mod scene_models;
 mod web;
 
 type Result<T> = std::result::Result<T, String>;
@@ -79,6 +80,7 @@ struct Session {
     midi_targets: midi::Targets,
     midi_input: Option<[f32; MIDI_INPUT_NAMES.len()]>,
     macro_clear_undo: Option<(u64, Command)>,
+    model_draft: Option<scene_models::ModelDraft>,
 }
 
 impl Session {
@@ -105,7 +107,7 @@ impl Session {
         }
         Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, branch_undo: None,
             folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None,
-            midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None })
+            midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None, model_draft: None })
     }
 
     fn document(&self) -> &Project {
@@ -139,6 +141,7 @@ impl Session {
         self.folded_branches.clear();
         self.macros = None;
         self.macro_clear_undo = None;
+        self.model_draft = None;
         self.audio_exports = None;
         self.midi_targets = midi::Targets::default();
         self.midi_input = None;

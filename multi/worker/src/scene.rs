@@ -1,11 +1,17 @@
 use crate::{bridge::Handle, Result, Session, CHANNELS, FIXTURE_LIMIT, UNIVERSE};
-use schema_rs::{engine::Command, model::{Fixture, FixtureModel}, scenic};
+use schema_rs::{engine::Command, model::{Fixture, FixtureModel, Project}, scenic};
 
 pub(crate) const COLUMNS: usize = 9;
 pub(crate) const ROWS: usize = 5;
 
-fn model_index(fixture: &Fixture) -> u16 {
-    if fixture.dmx_model.is_some() { return 3; }
+pub(crate) const MODEL_LIMIT: usize = 3 + 128;
+
+pub(crate) fn model_index(project: &Project, fixture: &Fixture) -> u16 {
+    if let Some(id) = fixture.dmx_model.as_ref() {
+        if let Some(index) = project.dmx_models.keys().position(|key| key == id) {
+            return 3 + index as u16;
+        }
+    }
     match fixture.model { FixtureModel::Dimmer => 0, FixtureModel::Rgb => 1, FixtureModel::Rgbw => 2 }
 }
 
@@ -82,6 +88,20 @@ impl Session {
     }
 }
 
+#[repr(C)]
+pub struct SceneModel {
+    width: u16,
+    name: [u8; 62],
+}
+
+fn copy_label<const N: usize>(text: &str) -> [u8; N] {
+    let mut label = [0; N];
+    let mut length = text.len().min(N - 1);
+    while !text.is_char_boundary(length) { length -= 1; }
+    label[..length].copy_from_slice(&text.as_bytes()[..length]);
+    label
+}
+
 // These fields are copied as one inventory so Patch and Scene agree on a fixture's identity.
 #[repr(C)]
 pub struct SceneFixture {
@@ -98,24 +118,30 @@ pub struct SceneFixture {
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_scene_inventory(
     handle: *const Handle, rows: *mut [SceneFixture; FIXTURE_LIMIT], revision: *mut u64,
+    models: *mut [SceneModel; MODEL_LIMIT], model_count: *mut usize,
 ) -> usize {
     let (Some(handle), Some(rows), Some(revision)) = (handle.as_ref(), rows.as_mut(), revision.as_mut())
         else { return 0 };
     handle.shared.with_session(|session| {
         let project = session.document();
         *revision = session.revision();
+        if let (Some(models), Some(model_count)) = (models.as_mut(), model_count.as_mut()) {
+            for (index, (name, width)) in [("Dimmer", 1), ("RGB", 3), ("RGBW", 4)].into_iter().enumerate() {
+                models[index] = SceneModel { width, name: copy_label(name) };
+            }
+            for (entry, model) in models[3..].iter_mut().zip(project.dmx_models.values()) {
+                *entry = SceneModel { width: model.slots.len() as u16, name: copy_label(&model.name) };
+            }
+            *model_count = 3 + project.dmx_models.len();
+        }
         for (fixture, row) in project.fixtures.iter().zip(rows.iter_mut()) {
             let (x, y) = scene_cell(fixture.position);
             let key = fixture.id.bytes().fold(0xcbf29ce484222325u64,
                 |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
-            let mut name = [0; 46];
-            let length = fixture.name.char_indices().map(|(i, ch)| i + ch.len_utf8())
-                .take_while(|&end| end < name.len()).last().unwrap_or(0);
-            name[..length].copy_from_slice(&fixture.name.as_bytes()[..length]);
             *row = SceneFixture {
                 key, address: fixture.address, width: project.footprint(fixture).unwrap_or(0) as u16,
-                model: model_index(fixture), pixels: fixture.pixel_positions.len() as u16,
-                x: x as u8, y: y as u8, name,
+                model: model_index(project, fixture), pixels: fixture.pixel_positions.len() as u16,
+                x: x as u8, y: y as u8, name: copy_label(&fixture.name),
             };
         }
         project.fixtures.len()
@@ -152,6 +178,22 @@ pub unsafe extern "C" fn schema_session_scene_place(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn model_edit_preserves_patched_graph_and_rejects_invalid_growth() {
+        let mut session = Session::new().unwrap();
+        let (_, mut model) = crate::scene_models::copy_model(session.document(), 1).unwrap();
+        assert_eq!(model.slots.len(), 3);
+        session.apply_native(Command::UpsertDmxModel { id: "test-model".into(), model: model.clone() }).unwrap();
+        let mut fixture = session.document().fixtures[0].clone();
+        fixture.address = 510;
+        fixture.dmx_model = Some("test-model".into());
+        session.apply_native(Command::SetFixture { fixture }).unwrap();
+        let saved = session.document().clone();
+        model.slots.push(model.slots[0].clone());
+        assert!(session.apply_native(Command::UpsertDmxModel { id: "test-model".into(), model }).is_err());
+        assert_eq!(session.document(), &saved);
+    }
 
     #[test]
     fn remove_fixture_keeps_other_graphs_and_rejects_stale_or_final_delete() {

@@ -76,26 +76,26 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     role = handles["Role"]
     master = ((role, 0, 9),)
 
-    def make_editor(tab, name):
+    def make_editor(tab, name, visible=master):
         controls = tab["componentDefinition"]["componentsData"]
         controls.clear()
         editor = StackSkin(controls, definitions, bounds)
         controls.append(editor.artwork(f"{name} canvas", "0 0 1280 628", f"schema-{name.lower()}-page.png"))
         tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["788 22 468 582"]
-        editor.add(f"{name} title", (24, 12, 245, 62), role, name, size=41, visible=master)
+        editor.add(f"{name} title", (24, 12, 245, 62), role, name, size=41, visible=visible)
         editor.add(f"{name} tap notice", (796, 90, 440, 45), role, "Open this tab on the lighting Master",
                    visible=((role, 1, 9),), size=22)
         return editor
 
-    def fixture_rows(editor, name, top):
+    def fixture_rows(editor, name, top, visible=master):
         for index in range(FIXTURES):
             col, row = index % 2, index // 2
             x, y = 24 + col * 377, top + row * 31
             editor.add(f"{name} choose fixture {index}", (x, y, 365, 30),
                        handles[f"Fixture row {index}"], action="Toggle Switch",
-                       visible=(*master, (handles[f"Fixture available {index}"], 1, 2)), size=18)
+                       visible=(*visible, (handles[f"Fixture available {index}"], 1, 2)), size=18)
             editor.add(f"{name} selected fixture {index}", (x - 13, y, 45, 30), role, "›",
-                       visible=(*master, (handles[f"Fixture available {index}"], 1, 2),
+                       visible=(*visible, (handles[f"Fixture available {index}"], 1, 2),
                                 (handles["Fixture"], index, FIXTURES)), size=23)
 
     stage = make_editor(scene, "Scene")
@@ -109,8 +109,6 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         level, hit = handles[f"Stage level {cell}"], handles[f"Stage tile {cell}"]
         stage.add(f"Stage level artwork {cell}", rect, level, visible=master,
                   strip=("schema-stage-level.png", level, 33))
-        stage.add(f"Stage hit {cell}", rect, hit, action="Toggle Switch", visible=placing,
-                  image="schema-stage-touch.png")
         stage.add(f"Stage identity {cell}", rect, hit, visible=master, centered=True, size=20)
         stage.add(f"Stage outline {cell}", rect, hit,
                   visible=(*master, (handles["Stage selection"], cell + 1, COLS * ROWS + 1)),
@@ -119,7 +117,7 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     press = handles["Scene drag press"]
     x, y = handles["Scene drag X"], handles["Scene drag Y"]
     clear = {"version": 1, "colour": "00000000", "image": ""}
-    definition = "schemaSceneGesture"
+    definition = "schema_scene_gesture"
     definitions.append({"key": definition, "value": {
         "version": 2,
         "actions": [{"version": 1, "onAction": "Mouse Down", "handler": "Toggle Switch",
@@ -132,7 +130,10 @@ def fixture_pages(scene, patch, folder, definitions, handles):
                 "version": 1, "xPositionHandle": f"ResetOnGestureEnd/Parameter {x}",
                 "yPositionHandle": f"ResetOnGestureEnd/Parameter {y}", "image": "schema-stage-touch.png",
             }},
-            "bounds": {**bounds, "bounds": f"0 0 {stage_width} {stage_height}"},
+            "handle remapping": {"version": 1, "map": []},
+            "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
+                       "whenVisible": "Always", "boundsType": "Absolute",
+                       "bounds": f"0 0 {stage_width} {stage_height}"},
         }],
     }})
     stage.controls.append({
@@ -142,7 +143,7 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         "handle remapping": {"version": 1, "map": [{"key": "Data", "value": f"Parameter {press}"}]},
         "bounds": {**bounds, "bounds": f"30 94 {stage_width} {stage_height}",
                    "additionalInvalidatingHandles": [
-                       f"IndexedEnabling/{step}/{count}/Parameter {handle}" for handle, step, count in idle
+                       f"IndexedEnabling/{step}/{count}/Parameter {handle}" for handle, step, count in master
                    ]},
     })
     preview = handles["Scene drag preview"]
@@ -161,7 +162,7 @@ def fixture_pages(scene, patch, folder, definitions, handles):
               visible=idle, size=23)
     stage.add("Stage place open", (798, 246, 440, 56), place, "Move fixture on stage", "Toggle Switch",
               visible=idle, size=25)
-    stage.add("Stage place hint", (798, 209, 440, 42), role, "Tap a cell or turn Q3", visible=placing, size=23)
+    stage.add("Stage place hint", (798, 209, 440, 42), role, "Tap a cell to place · Q3 nudges", visible=placing, size=23)
     axis = handles["Stage axis"]
     for index, label in enumerate(("Q2   Axis  ·  X", "Q2   Axis  ·  Y")):
         stage.add(f"Stage axis {index}", (798, 257, 202, 46), axis, label, "Toggle Switch",
@@ -181,13 +182,17 @@ def fixture_pages(scene, patch, folder, definitions, handles):
               "Toggle Switch", visible=idle, size=23)
     stage.add("Scene status", (1008, 536, 235, 50), handles["Patch status"], visible=master, size=19)
 
-    addresses = make_editor(patch, "Patch")
     monitor = handles["Show DMX levels"]
-    occupancy = (*master, (monitor, 0, 2))
-    levels = (*master, (monitor, 1, 2))
+    mode = handles["Fixture model mode"]
+    normal = (*master, (mode, 0, 3))
+    model_picker = (*master, (mode, 1, 3))
+    model_edit = (*master, (mode, 2, 3))
+    addresses = make_editor(patch, "Patch", normal)
+    occupancy = (*normal, (monitor, 0, 2))
+    levels = (*normal, (monitor, 1, 2))
     for state, title in enumerate(("DMX levels", "Patch map")):
         addresses.add(f"DMX view {state}", (558, 24, 196, 42), monitor, title, "Toggle Switch",
-                      visible=(*master, (monitor, state, 2)), size=21)
+                      visible=(*normal, (monitor, state, 2)), size=21)
     addresses.add("Patch universe", (262, 24, 281, 42), role, "Universe 31001",
                   visible=occupancy, size=22)
     for row in range(8):
@@ -205,9 +210,9 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     addresses.add("DMX levels heading", (262, 24, 281, 42), role, "DMX output   ·   2 Hz",
                   visible=levels, size=22)
     page = handles["DMX level page"]
-    for has_frame, text in enumerate(("No output frame", "Output frame")):
-        addresses.add(f"DMX frame state {has_frame}", (24, 85, 254, 36), role, text,
-                      visible=(*levels, (handles["DMX frame available"], has_frame, 2)), size=19)
+    for has_frame, text in enumerate(("No frame", "Output frame", "Graph preview · output inactive")):
+        addresses.add(f"DMX frame state {has_frame}", (24, 85, 350, 36), role, text,
+                      visible=(*levels, (handles["DMX frame available"], has_frame, 3)), size=19)
     for column in range(8):
         addresses.add(f"DMX level column {column}", (100 + 80 * column, 118, 74, 22),
                       role, f"+{column}", visible=levels, size=16, centered=True)
@@ -228,13 +233,13 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         addresses.add(f"DMX output level {cell}", (100 + 80 * column, 143 + row * 19, 74, 18),
                       handles[f"DMX level {cell}"], visible=levels, size=17, centered=True,
                       background="ff25392f" if row % 2 == 0 else "ff202e27")
-    addresses.add("Patch fixtures label", (24, 316, 230, 38), role, "Patched fixtures", visible=master, size=24)
+    addresses.add("Patch fixtures label", (24, 316, 230, 38), role, "Patched fixtures", visible=normal, size=24)
     addresses.add("Patch legend", (422, 316, 340, 38), role, "Mint occupied   ·   Gold draft",
                   visible=occupancy, size=18)
-    fixture_rows(addresses, "Patch", 359)
+    fixture_rows(addresses, "Patch", 359, normal)
     delete_pending = handles["Fixture deletion pending"]
-    editing = (*master, (delete_pending, 0, 2))
-    confirming = (*master, (delete_pending, 1, 2))
+    editing = (*normal, (delete_pending, 0, 2))
+    confirming = (*normal, (delete_pending, 1, 2))
     addresses.add("Patch add fixture", (24, 502, 211, 50), handles["Add fixture"], "Add fixture",
                   "Toggle Switch", visible=editing, size=23)
     addresses.add("Patch selected fixture", (798, 34, 440, 52), handles["Fixture"], visible=editing, size=34)
@@ -244,10 +249,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         y = 148 + i * 55
         addresses.add(f"Patch caption {i}", (798, y, 191, 47), role, caption, visible=editing, size=21)
         if i == 0:
-            for model, label in enumerate(("Dimmer", "RGB", "RGBW", "Custom")):
-                addresses.add(f"Patch model {model}", (978, y, 260, 47), handles[parameter], label,
-                              action="Q-Link", visible=(*editing, (handles[parameter], model, 4)),
-                              overlay="knob overlay", size=22)
+            addresses.add("Patch model picker", (978, y, 260, 47), handles["Choose model"],
+                          action="Toggle Switch", visible=editing, size=22, label_source=handles[parameter])
         else:
             addresses.add(f"Patch control {i}", (978, y, 260, 47), handles[parameter], action="Q-Link",
                           visible=editing, overlay="knob overlay", size=22)
@@ -268,6 +271,10 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     for i, (caption, parameter) in enumerate((("Apply Art-Net IP", "Apply IP"), ("Use SD default", "Use SD IP"))):
         addresses.add(f"Patch IP button {i}", (798 + i * 225, 553, 216, 42), handles[parameter],
                       caption, "Toggle Switch", visible=editing, size=21)
+    addresses.add("Patch new model", (24, 559, 211, 45), handles["New fixture model"], "New model",
+                  "Toggle Switch", visible=editing, size=22)
+    addresses.add("Patch edit model", (246, 559, 208, 45), handles["Edit fixture model"], "Edit model",
+                  "Toggle Switch", visible=editing, size=22)
     addresses.add("Patch delete fixture", (246, 502, 208, 50), handles["Delete fixture"], "Delete fixture",
                   "Toggle Switch", visible=(*editing, (handles["Can delete fixture"], 1, 2)), size=23)
     addresses.add("Patch delete heading", (798, 34, 440, 52), role, "Delete fixture?",
@@ -280,3 +287,63 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     addresses.add("Patch delete confirm", (1022, 235, 216, 54), handles["Confirm fixture deletion"],
                   "Delete fixture", "Toggle Switch", visible=confirming, size=24,
                   background="ff533332", text_colour="ffffd7cf")
+
+    model_panel(addresses, handles, role, model_picker, model_edit)
+
+
+def model_panel(editor, handles, role, picker, editing):
+    editor.add("Models heading", (25, 14, 530, 58), handles["Model editor title"], visible=picker, size=34)
+    editor.add("Channel editor heading", (25, 14, 530, 58), role, "Fixture model · DMX channels",
+               visible=editing, size=34)
+    for mode in (picker, editing):
+        editor.add(f"Page label {len(mode)} {mode[-1][1]}", (498, 496, 97, 48), handles["Model list page"],
+                   visible=mode, size=21, centered=True)
+        for direction, x in (("Previous", 402), ("Next", 602)):
+            editor.add(f"{direction} {mode[-1][1]} page", (x, 496, 90, 48), handles[f"{direction} model page"],
+                       "‹" if direction == "Previous" else "›", "Toggle Switch", visible=mode, size=26, centered=True)
+        for row in range(7):
+            y = 89 + row * 55
+            present = (*mode, (handles[f"Model row available {row}"], 1, 2))
+            editor.add(f"Select model row {mode[-1][1]} {row}", (26, y, 704, 47), handles[f"Model row {row}"],
+                       action="Toggle Switch", visible=present, size=24, background="ff26382e")
+            editor.add(f"Selected model row {mode[-1][1]} {row}", (728, y, 36, 47), role, "‹", size=26,
+                       visible=(*present, (handles["Model selected row"], row + 1, 8)), text_colour="ff72dec2")
+    for mode, label in ((picker, "Back to Patch"), (editing, "Cancel")):
+        editor.add(f"Close {label}", (1024, 539, 214, 53), handles["Close model view"], label,
+                   "Toggle Switch", visible=mode, size=24)
+    editor.add("Picker help", (810, 101, 418, 48), role, "Choose a built-in or project model", visible=picker, size=23)
+    editor.add("Model name caption", (810, 38, 418, 38), role, "Model name", visible=editing, size=21)
+    editor.add("Model name display", (810, 75, 418, 49), handles["Model editor title"],
+               visible=editing, size=25, background="ff26382e")
+    editor.add("Channel source caption", (810, 145, 418, 32), role, "Channel function", visible=editing, size=21)
+    for label, name, x in (("‹", "Previous", 810), ("›", "Next", 1173)):
+        editor.add(f"{name} DMX function", (x, 178, 55, 47), handles[f"{name} channel function"],
+                   label, "Toggle Switch", visible=editing, size=26, centered=True)
+    editor.add("Channel source selection", (873, 178, 292, 47), handles["DMX channel function"],
+               visible=editing, size=24, centered=True, background="ff26382e")
+    sources = handles["DMX channel function"]
+    for option in range(12):
+        show = (*editing, (sources, option, 12))
+        if option == 10:
+            fields = (("Constant", "DMX channel constant", 810, 418),)
+        else:
+            fields = (("Minimum", "DMX channel minimum", 810, 202),
+                      ("Maximum", "DMX channel maximum", 1027, 202))
+        for caption, parameter, x, width in fields:
+            editor.add(f"Model {option} {caption}", (x, 245, width, 30), role, caption, visible=show, size=20)
+            editor.add(f"Edit model {option} {caption}", (x, 275, width, 45), handles[parameter],
+                       action="Q-Link", overlay="knob overlay", visible=show, size=22, slider=True)
+    for index, label in enumerate(("Coarse byte", "Fine byte")):
+        fine = handles["DMX fine channel"]
+        editor.add(f"Model fine byte {index}", (810, 333, 418, 47), fine, label,
+                   "Toggle Switch", visible=(*editing, (fine, index, 2)), size=23)
+    for label, param, x, y, width in (
+        ("+ Add channel", "Add model channel", 26, 496, 337),
+        ("Move up", "Move model channel up", 810, 391, 199),
+        ("Move down", "Move model channel down", 1027, 391, 202),
+        ("Remove channel", "Remove model channel", 810, 448, 418),
+        ("Save model", "Save fixture model", 798, 539, 214),
+    ):
+        editor.add(label, (x, y, width, 48), handles[param], label, "Toggle Switch", visible=editing, size=23,
+                   background="ff23463a" if param == "Save fixture model" else "ff26382e")
+    editor.add("Model status text", (26, 551, 668, 48), handles["Patch status"], visible=editing, size=22)

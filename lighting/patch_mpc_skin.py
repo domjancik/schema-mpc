@@ -61,7 +61,6 @@ if session_probe:
         "Range": ("1", "10", "100", "1000"),
         "Set property": ("Idle", "Set"),
         "Set patch": ("Idle", "Set"),
-        "Model": ("Dimmer", "RGB", "RGBW", "Custom"),
         "Apply IP": ("Idle", "Apply"),
         "Use SD IP": ("Idle", "Reset"),
     }
@@ -433,7 +432,8 @@ if session_probe:
     scene["fnKeyIndex"] = macro_original_key
     tabs.insert(tabs.index(patch) + 1, scene)
     fixture_pages(scene, patch, folder, definitions, handles)
-skin_json = json.dumps(tui, ensure_ascii=False, indent=4)
+skin_json = (json.dumps(tui, ensure_ascii=False, separators=(",", ":")) if session_probe
+             else json.dumps(tui, ensure_ascii=False, indent=4))
 if editor_probe:
     numeric_key = '"type": "NumericOverlay",'
     start = skin_json.index('"version": 1,', skin_json.index(numeric_key))
@@ -458,7 +458,7 @@ if session_probe:
     scene_assignment = deepcopy(patch_assignment)
     scene_assignment["Tab"] = stage_index
     for entry, names in (
-        (patch_assignment, ("Fixture dial", "Model", "Pixels", "DMX start")),
+        (patch_assignment, ("Fixture dial", "Patch model dial", "Pixels", "DMX start")),
         (scene_assignment, ("Fixture dial", "Stage axis", "Stage value dial", "Stage zoom")),
     ):
         entry["Q-Links"] = {f"Q-Link {number}": -1 for number in range(1, 17)}

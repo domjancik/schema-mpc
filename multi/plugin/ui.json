@@ -60,7 +60,7 @@
       "controls": [
         {"param": "Fixture", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Current patch", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Model", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Model", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Pixels", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Hundreds", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Tens", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
