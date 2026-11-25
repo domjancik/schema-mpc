@@ -128,10 +128,26 @@ The Key 37 on MPC 3.10.1.12 discards VST MIDI output. Use the Linux ALSA sequenc
 Two temporary probes ran over SSH while the current project stayed open:
 
 - A native ARM process sent channel 16 CC 102 with values 17, 72, and 0 via each USB MIDI gadget port. A Windows WinMM listener received the exact sequence on each corresponding input. ALSA f_midi port 0 reached Windows MPC Key 37 MIDI, and port 1 reached MIDIIN2 (MPC Key 37 MIDI). This tested the USB path with fixed values.
-- A read-only ALSA source called Schema USB test / CC probe advertised for 12 seconds without sending any events. The running MPC 3 process opened a subscription to that source. The source disappeared when the probe exited. This tested discovery. Binding a parameter through MIDI Learn, saving the mapping, and reopening the project still need a test copy.
+- A read-only ALSA source called Schema USB test / CC probe advertised for 12 seconds without sending any events. The running MPC 3 process opened a subscription to that source. The source disappeared when the probe exited. This tested discovery. The MIDI round trip below verifies MIDI Learn and project recall.
 
 The Key 37 also exposed its physical DIN MIDI Port A and the attached MiniLab 3 over ALSA. A Schéma worker can select these endpoints by name at runtime. An external DIN receiver is still needed for an end-to-end cable test. [ALSA sequencer reference](https://www.alsa-project.org/alsa-doc/alsa-lib/seq.html) · [Akai MIDI port reference](https://support.akaipro.com/en/support/solutions/articles/69000873948-akai-pro-mpc-series-understanding-the-midi-ports-on-your-mpc)
 
 Start with Audio 001 or any Schéma tap feeding Peak or RMS, a Gain or Clamp block, then one MIDI CC output lane. Expose destination, channel, CC number, smoothing and range. Send only changed values at a bounded cadence, starting at 30 Hz. Route that lane to a named Schéma MIDI input on the MPC and use Control in MIDI/Sync to learn a target instrument or insert parameter. Test the same lane on USB and then DIN. Run the initial probe in a helper and put the sender in the Master worker if the routing and reconnect behavior hold, so regular use can start from the plug-in. Keep each lane outbound by default to avoid controller feedback loops. [Akai MIDI Learn guide](https://support.akaipro.com/en/support/solutions/articles/69000858700-mpc-series-mapping-plugin-parameters-in-mpc-standalone-and-mpc-2-0-mpc-beats)
 
 For notes, first test onset or a threshold with hysteresis, mapping level to velocity and scheduling explicit note-offs. Deriving note pitch from audio requires separate pitch detection. Test record and replay of the mapped control independently of live modulation.
+
+### MIDI track round trip on Key 37
+
+On firmware 3.10.1.12, the Schéma ALSA probe exposed two MIDI ports. The MPC connected to both without installing a VST.
+
+- **MIDI 001** played the test arrangement to **Schema MIDI Spike From MPC**, channel 1, with input monitoring Off.
+- The probe transposed notes up 12 semitones, sent them on channel 2, and sent CC 74 with the note-on velocity. The trace recorded 48 → 60, 52 → 64, and 55 → 67.
+- **Plugin 001-1 / Hype** monitored **Schema MIDI Spike To MPC**, channel 2, with input monitoring In. Enable **Control** on this port in MIDI/Sync to learn CC 74 to Hype Cutoff. Track is also enabled, with Global off.
+- The MPC saved and reopened `schemamidiverified.xpj` in the SD Projects folder. Replay generated CC 74 values 38, 102, and 74. Hype displayed 58% cutoff for the final value 74. This test kept the same live ALSA ports across reload.
+- The chord was scheduled to hold for 6.30 seconds. Physical STOP released notes 60 and 67 together after 2.180 seconds. An independent SSH run with MMC Stop released both after 1.355 seconds. Both traces ended with zero held notes. The MPC sent ordinary note-offs to the probe when it stopped.
+
+The Linux MIDI devices expose the keyboard's hardware endpoints, attached controllers, the USB gadget, and virtual ports. The live ALSA client and port inventory showed no endpoints named for project tracks. The SDK provides MIDI for an instrument's own host-routed track. Physical MIDI sources can be subscribed to directly. To export sequenced notes from an MPC track, the tested path is a native MIDI track routed to a named Schéma port. The test establishes what is accessible through the public host interface and the OS MIDI endpoints, with custom application internals outside its coverage.
+
+The [probe source](../multi/midi_roundtrip_probe.c) builds as a standalone ARM32 Linux binary with Zig. Start the binary without arguments to publish the two ALSA ports, or pass `--self-test` to validate the mapping. The probe is temporary and uses no network listener. It must be running when opening the saved test project. Restarting the probe can change ALSA client IDs, and rebinding across a cold boot has not been tested.
+
+For remote transport, enable **Receive MMC** in MIDI/Sync if needed. Find the current port named **Schema MIDI Spike To MPC** under client **MPC 3** in `/proc/asound/seq/clients`. Run the same binary over SSH with `--mmc CLIENT PORT play-start` or `--mmc CLIENT PORT stop`. The tested address was `129:18`. [Akai transport reference](https://support.akaipro.com/en/support/solutions/articles/69000868287/)
