@@ -474,6 +474,20 @@ public:
 #endif
         if ((index == StackBlockDial || index == StackInputDial) && !syncingDials_.load(std::memory_order_relaxed))
             stackDials_[index == StackInputDial].move(static_cast<int>(value));
+#ifdef SCHEMA_SESSION_ARM
+        if (!syncingGridProperties_.load(std::memory_order_relaxed) && getBool(MacroMappingMode)) {
+            if (std::isfinite(value)) {
+                if (index == GridFieldProgress) publishPanel(MacroMappingLane, 1 + stackZoneAt(value, MacroCount));
+                if (index == GridValue) {
+                    const float low = mappingLow_.load(std::memory_order_relaxed);
+                    const float high = mappingHigh_.load(std::memory_order_relaxed);
+                    publishPanel(MacroMappingA, low + value * (high - low));
+                }
+            }
+            if (index == GridFieldProgress || index == GridValue || index == GridEnumScrub)
+                return;
+        }
+#endif
         if (!syncingGridProperties_.load(std::memory_order_relaxed)) {
             if (index == GridField || index == GridInput)
                 refreshField_.store(true, std::memory_order_release);
@@ -602,11 +616,15 @@ public:
             out = lane == 0 ? "Assign macro" : "Edit Macro " + std::to_string(lane);
             return true;
         }
-        if (index == MacroMappingLane || (index == StackInputDial && getBool(MacroMappingMode))) {
-            out = "Macro " + std::to_string(index == StackInputDial ? getInt(MacroMappingLane) : static_cast<int>(value));
+        const bool mapping = getBool(MacroMappingMode);
+        if (index == MacroMappingLane || (index == GridFieldProgress && mapping)) {
+            out = "Macro " + std::to_string(index == GridFieldProgress ? getInt(MacroMappingLane) : static_cast<int>(value));
             return true;
         }
-        if (index == MacroMappingA || index == MacroMappingB) {
+        if (index == MacroMappingA || index == MacroMappingB ||
+            (mapping && (index == GridValue || index == StackInputDial))) {
+            if (index == GridValue) value = get(MacroMappingA);
+            if (index == StackInputDial) value = get(MacroMappingB);
             char formatted[24]{};
             std::snprintf(formatted, sizeof(formatted), "%.3f", double(value));
             out = formatted;
@@ -844,8 +862,8 @@ public:
 private:
     static constexpr int DetailColumns = 3, GridCells = DetailColumns * 3, GridSpanSlots = 18;
     static constexpr int OverviewColumns = 4, OverviewCells = OverviewColumns * 5, OverviewStudMasks = 34;
-    static constexpr int CompactColumns = 5, CompactRows = 6, CompactCells = CompactColumns * CompactRows;
-    static constexpr int CompactStudMasks = 89, MaxViewCells = CompactColumns * (CompactRows + 2);
+    static constexpr int CompactColumns = 6, CompactRows = 7, CompactCells = CompactColumns * CompactRows;
+    static constexpr int CompactStudMasks = 233, MaxViewCells = CompactColumns * (CompactRows + 2);
     static int viewColumns(int level) { return DetailColumns + level; }
     static int viewCells(int level) { return level == 2 ? CompactCells : level == 1 ? OverviewCells : GridCells; }
     static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
@@ -1007,9 +1025,9 @@ private:
             : block(packed < 0 ? -1 : packed & 63),
               width(packed < 0 ? 0 : (packed >> 6) & 7),
               body(packed < 0 ? 0 : (packed >> 9) & 7),
-              studs(packed < 0 ? 0 : (packed >> 12) & 127),
-              socket(packed < 0 ? 0 : (packed >> 19) & 15),
-              clip(packed < 0 ? 0 : (packed >> 23) & 3)
+              studs(packed < 0 ? 0 : (packed >> 12) & 255),
+              socket(packed < 0 ? 0 : (packed >> 20) & 15),
+              clip(packed < 0 ? 0 : (packed >> 24) & 3)
         {}
 
         int edgeFrame() const { return clip == 0 ? 0 : 1 + (clip - 1) * 8 + body; }
@@ -1108,7 +1126,7 @@ private:
         notifyHostParameterChanged(parameter);
     }
 
-    void refreshGridField(int stepField = 0, int stepInput = 0)
+    void refreshGridField(int stepField = 0, int stepInput = 0, bool resetPosition = false)
     {
         float model[6]{};
         const int fixture = getInt(Fixture), block = getInt(Block);
@@ -1130,7 +1148,6 @@ private:
             schema_session_grid_field(graph_, fixture, block, selected, model);
         syncingGridProperties_.store(true, std::memory_order_relaxed);
         publishPanel(GridField, static_cast<float>(selected));
-        publishPanel(GridValue, model[1]);
         const int kind = static_cast<int>(model[4]);
         publishPanel(GridPropertyKind, kind == 6 ? ColorEntryKind : kind == 5 ? 1 : kind);
         if (kind == 6) {
@@ -1144,8 +1161,12 @@ private:
         publishPanel(MacroMappingState, mapping[0]);
         assignedMacro_.store(mapping[0] == 2 ? static_cast<int>(mapping[1]) + 1 : 0, std::memory_order_relaxed);
         notifyHostParameterChanged(MacroMappingOpen);
-        if (getBool(MacroMappingMode) && mappingContext_ != gridContext())
+        if (getBool(MacroMappingMode) && mappingContext_ != gridContext()) {
             publishPanel(MacroMappingMode, 0);
+            resetPosition = true;
+        }
+        if (!getBool(MacroMappingMode))
+            publishPanel(GridValue, model[1]);
         if (getBool(GridEntryKind) && entryContext_ != gridContext())
             closeEntry();
         publishPanel(GridInputCount, static_cast<float>(inputs));
@@ -1153,7 +1174,7 @@ private:
         publishPanel(GridFieldCount, static_cast<float>(count));
         // Establish a new position when navigating by buttons or opening a
         // different ruler. Knob and touch movement keep their fractional value.
-        if (changedSelection || changedCount || stepField)
+        if (!getBool(MacroMappingMode) && (changedSelection || changedCount || stepField || resetPosition))
             publishPanel(GridFieldProgress, count ? (selected + 0.5f) / count : 0.5f);
         notifyHostParameterChanged(GridFieldCount);
         if (changedSelection || timelineCount_ != count) {
@@ -1200,7 +1221,8 @@ private:
         const bool reset = resetDials_.exchange(false, std::memory_order_acq_rel);
         for (const int parameter : {StackBlockDial, StackInputDial}) {
             auto& dial = stackDials_[parameter == StackInputDial];
-            const int step = dial.take(now);
+            const bool mappingEnd = parameter == StackInputDial && getBool(MacroMappingMode);
+            const int step = mappingEnd ? dial.take(now, 38) : dial.take(now);
             if (!step && !reset)
                 continue;
             syncingDials_.store(true, std::memory_order_relaxed);
@@ -1216,7 +1238,9 @@ private:
                 const auto target = schema_session_grid_step(graph_, getInt(Fixture), getInt(Block), step);
                 publishPanel(Block, static_cast<float>(target));
             } else if (getBool(MacroMappingMode)) {
-                publishPanel(MacroMappingLane, std::clamp(getInt(MacroMappingLane) + step, 1, 8));
+                const float low = mappingLow_.load(std::memory_order_relaxed);
+                const float high = mappingHigh_.load(std::memory_order_relaxed);
+                publishPanel(MacroMappingB, std::clamp(get(MacroMappingB) + step * (high - low) / 50.f, low, high));
             } else {
                 publishPanel(GridInput, static_cast<float>(stackStep(getInt(GridInput), getInt(GridInputCount), step)));
             }
@@ -1868,16 +1892,21 @@ private:
             mappingLow_ = mapping[4];
             mappingHigh_ = mapping[5];
             publishPanel(MacroMappingLane, mapping[1] + 1);
-            publishPanel(MacroMappingA, std::clamp(mapping[2], mappingLow_, mappingHigh_));
-            publishPanel(MacroMappingB, std::clamp(mapping[3], mappingLow_, mappingHigh_));
+            publishPanel(MacroMappingA, std::clamp(mapping[2], mapping[4], mapping[5]));
+            publishPanel(MacroMappingB, std::clamp(mapping[3], mapping[4], mapping[5]));
             publishPanel(GridError, 0);
+            syncingGridProperties_.store(true, std::memory_order_relaxed);
             publishPanel(MacroMappingMode, 1);
+            publishPanel(GridFieldProgress, (getInt(MacroMappingLane) - .5f) / MacroCount);
+            publishPanel(GridValue, (get(MacroMappingA) - mapping[4]) / (mapping[5] - mapping[4]));
+            syncingGridProperties_.store(false, std::memory_order_relaxed);
             return;
         }
         if (!getBool(MacroMappingMode))
             return;
         if (control == MacroMappingCancel) {
             publishPanel(MacroMappingMode, 0);
+            refreshGridField(0, 0, true);
             publishPanel(GridError, 0);
             return;
         }
@@ -1891,7 +1920,7 @@ private:
         publishPanel(GridError, applied ? 0 : 1);
         if (applied) {
             publishPanel(MacroMappingMode, 0);
-            refreshGridField();
+            refreshGridField(0, 0, true);
             refreshSelectedCardValues();
             refreshMacroTargets();
         }
@@ -2560,7 +2589,7 @@ private:
     std::atomic<int> assignedMacro_{0};
     unsigned mappingContext_{0};
     uint64_t mappingRevision_{0};
-    float mappingLow_{0}, mappingHigh_{1};
+    std::atomic<float> mappingLow_{0}, mappingHigh_{1};
     std::array<float, MacroCount> displayedMacros_{};
     unsigned displayedExports_ = 0;
     std::array<std::atomic<float>, 4> midiInputs_{};

@@ -15,7 +15,7 @@ Audio and Schéma Session use the shared `stack_skin.py` renderer for the Detail
 
 The scope samples its display at up to 10 frames per second and sends at most 12 segments to the host at a time. Block meters and lighting exports keep their separate 50 ms updates. For a playback comparison, run the same passage with **Hide scope**, then with **Live feedback** off to isolate the two visual workloads.
 
-Wave, Shape, Sync, Division, MIDI Source, Filter Mode and Macro Lane use the labeled enum ruler. Macros can drive continuous, integer, or enum properties. Discrete destinations round to a valid value, and their mapping endpoints display the corresponding option names. The Export strip reserves each slot for one block. A check marks the selected block's export and a dot marks a slot owned elsewhere. **Off** clears only the selected block's export.
+Wave, Shape, Sync, Division, MIDI Source, Filter Mode and Macro Lane use the labeled enum ruler. Macros can drive continuous, integer, or enum properties. Discrete destinations round to a valid value, and their mapping endpoints display the corresponding option names. In the mapping editor, Q2 selects a macro on the eight-zone ruler, Q3 sets the value at 0%, and Q4 sets the value at 100%. Compact zoom fits six columns and seven rows. The Export strip reserves each slot for one block. A mint check marks the selected block's export, a dot marks a slot owned elsewhere, and an Out badge shows the assigned slot directly on each routed block. **Off** clears only the selected block's export.
 
 ## Local playback and editor diagnostics
 

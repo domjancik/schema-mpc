@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from stack_skin import (COMPACT, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH, STACK_LEFT,
@@ -90,6 +90,14 @@ def patch(package):
     card_grid_art(folder, fonts, OVERVIEW)
     card_grid_art(folder, fonts, COMPACT)
     stack_controls_art(folder, fonts)
+    badge = Image.new("RGBA", (46, 20 * 9))
+    draw = ImageDraw.Draw(badge)
+    font = ImageFont.truetype(str(fonts), 13)
+    for slot in range(1, 9):
+        y = 20 * slot
+        draw.rounded_rectangle((0, y + 1, 45, y + 18), radius=5, fill="#72dec2")
+        draw.text((23, y + 10), f"Out {slot}", anchor="mm", font=font, fill="#111716")
+    badge.save(folder / "schema-export-badge.png")
     controls.append(editor.artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
     editor.zoom_controls(handles)
     for shown, caption in enumerate(("Live feedback off", "Live feedback on")):
@@ -110,7 +118,8 @@ def patch(package):
         for span in range(1, DETAIL.columns - column + 1):
             conditions = (*detail, flag(f"span {cell}", span, DETAIL.columns + 1))
             editor.card(DETAIL, cell, span, hit, art, conditions, values=values,
-                        clipped=handles[f"clip {cell}"], activity=handles[f"Detail activity {cell}"])
+                        clipped=handles[f"clip {cell}"], activity=handles[f"Detail activity {cell}"],
+                        export_badge=handles[f"Card export {cell}"])
             for position in range(2 * span - 1):
                 x = STACK_LEFT + column * DETAIL.column_pitch + DETAIL.connector_x(position) - 32
                 y = DETAIL.first_y + row * DETAIL.row_pitch + DETAIL.bottom_y
@@ -120,8 +129,8 @@ def patch(package):
         add(name, (x, y, 64, 50), handles["Wrap"], action="Toggle Switch",
             visible=conditions, image="schema-insert-seam.png")
 
-    editor.overview_cards(OVERVIEW, "Overview", handles, overview)
-    editor.overview_cards(COMPACT, "Compact", handles, compact)
+    editor.overview_cards(OVERVIEW, "Overview", handles, overview, exports=True)
+    editor.overview_cards(COMPACT, "Compact", handles, compact, exports=True)
 
     for grid, view in ((DETAIL, detail), (OVERVIEW, overview), (COMPACT, compact)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
@@ -163,7 +172,8 @@ def patch(package):
         add(title, (796, 325, 184, 40), handles["Open macro mapping"], None, "Toggle Switch",
             label_source=handles["Open macro mapping"],
             visible=(*pane, flag("Mapping state", state, 4)), size=24.0)
-    editor.macro_mapping(handles, handles["Field name"], handles["Mapping error"])
+    editor.macro_mapping(handles, handles["Field name"], handles["Mapping error"],
+                         handles["Property"], handles["Value"])
 
     editor.slot(handles["Slot position"], handles["Next slot"], (*pane, flag("Has slots")))
     for shown, caption in enumerate(("Show scope", "Hide scope")):
@@ -208,7 +218,9 @@ def patch(package):
             title += " ✓" if state == 1 else " •" if state == 2 else ""
             add(f"Export slot {slot} state {state}", (152 + slot * 65, 593, 62, 34),
                 handles[f"Export choice {slot}"], title, None if state == 2 else "Toggle Switch",
-                visible=(*exports, flag(f"Export state {slot}", state, 3)), size=20., centered=True)
+                visible=(*exports, flag(f"Export state {slot}", state, 3)), size=20., centered=True,
+                background=("ff21302a", "ff72dec2", "ff161e1b")[state],
+                text_colour=("ffb9cabe", "ff111716", "ff84978a")[state])
     add("Export legend", (998, 335, 242, 30), handles["Audio export"], "✓ selected   • occupied",
         visible=(*exports, flag("Can undo branch move", 0)), size=18.)
 

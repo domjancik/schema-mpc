@@ -54,7 +54,7 @@ class CardGrid:
 
 DETAIL = CardGrid("detail", 3, 3, 214, 224, 142, 130, 77, 28, 116, 9, 38)
 OVERVIEW = CardGrid("overview", 4, 5, 158, 168, 92, 84, 84, 15, 76, 13, 24)
-COMPACT = CardGrid("compact", 5, 6, 127, 137, 76, 69, 90, 13, 62, 11, 20)
+COMPACT = CardGrid("compact", 6, 7, 106, 116, 65, 59, 84, 12, 53, 10, 18)
 STACK_LEFT = 58
 EDGE_TILE_WIDTH = 16
 
@@ -127,6 +127,21 @@ def stack_controls_art(folder, fonts):
         draw.line((cuts[-1] - 1, y + 10, cuts[-1] - 1, y + 40),
                   fill=border_colors[(count - 1) % 2], width=2)
     ticks.save(folder / "schema-field-ticks.png")
+    lanes = Image.new("RGBA", (ruler_width, ruler_height * 8))
+    base = ticks.crop((0, 8 * ruler_height, ruler_width, 9 * ruler_height))
+    font = ImageFont.truetype(str(fonts), 19)
+    cuts = property_cuts(8)
+    for selected in range(8):
+        frame = base.copy()
+        draw_lane = ImageDraw.Draw(frame)
+        for lane, (left, right) in enumerate(zip(cuts, cuts[1:])):
+            active = lane == selected
+            if active:
+                draw_lane.rectangle((left + 1, 12, right - 2, 33), fill="#72dec2")
+            draw_lane.text(((left + right) // 2, 22), str(lane + 1), font=font, anchor="mm",
+                           fill="#111716" if active else "#e1eae3")
+        lanes.paste(frame, (0, selected * ruler_height))
+    lanes.save(folder / "schema-macro-lanes.png")
     cursor = Image.new("RGBA", (ruler_width, ruler_height * 65))
     draw = ImageDraw.Draw(cursor)
     for position in range(65):
@@ -325,8 +340,9 @@ class StackSkin:
     def add(self, name, bounds, parameter, fixed=None, action=None, art=None, visible=(), slider=False,
             image=None, size=29.0, activity=None, strip=None, detail=None, scrub=False,
             overlay=None, label_source=None, activate_on_focus=False, centered=False, card_values=None,
-            cursor=None, card_grid=None, span=1, clipped=None, slider_color="ff72dec2"):
-        colour = "fff1f3f4" if fixed is None else "ff92a8b1"
+            cursor=None, card_grid=None, span=1, clipped=None, slider_color="ff72dec2",
+            export_badge=None, background=None, text_colour=None):
+        colour = text_colour or ("fff1f3f4" if fixed is None else "ff92a8b1")
         text = {"version": 1, "textStyle": {
             "version": 1,
             "font": {"version": 1, "name": "Titillium Web", "style": "Regular", "height": size},
@@ -338,15 +354,16 @@ class StackSkin:
             text["handleName"] = "PropertyLabel"
         if fixed is not None:
             text["text"] = fixed
+        inset = 4 if centered and bounds[2] < 90 else 18
         label = {
             "version": 2, "componentData": {"version": 1, "name": "label", "type": "Label", "data": text},
             "handle remapping": {"version": 1, "map": []},
             "bounds": {"version": 1, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Show",
                        "whenVisible": "Always", "boundsType": "Absolute",
-                       "bounds": f"18 0 {bounds[2] - 36} {bounds[3]}"},
+                       "bounds": f"{inset} 0 {bounds[2] - 2 * inset} {bounds[3]}"},
         }
         key = "schemaStack" + name.replace(" ", "")
-        background = "ff26332c" if action and not art and not image and not scrub else "00000000"
+        background = background or ("ff26332c" if action and not art and not image and not scrub else "00000000")
         fill = {"version": 1, "colour": background, "image": image or ""}
         actions = [{"version": 1, "onAction": "Mouse Down", "handler": action,
                     "handleName": "Data", "additionalData": ""}] if action and not activate_on_focus else []
@@ -387,8 +404,12 @@ class StackSkin:
                 for side, x in (("left", 0), ("right", width - EDGE_TILE_WIDTH)):
                     children.insert(-1, self.artwork(f"Clipped {side}", f"{x} 0 {EDGE_TILE_WIDTH} {grid.height}",
                                                f"schema-{grid.name}-edge-{side}.png", "Clip", 25))
+        if export_badge is not None:
+            badge_y = {DETAIL: 100, OVERVIEW: 59, COMPACT: 41}[card_grid]
+            children.append(self.artwork("Export badge", f"{bounds[2] - 53} {badge_y} 46 20",
+                                         "schema-export-badge.png", "Export", 9))
         if activity is not None:
-            activity_bounds = {DETAIL: "16 105 128 21", OVERVIEW: "14 62 100 16", COMPACT: "12 49 80 13"}[card_grid]
+            activity_bounds = {DETAIL: "16 105 128 21", OVERVIEW: "14 62 84 16", COMPACT: "10 43 39 13"}[card_grid]
             children.append(self.artwork("Live output", activity_bounds, "schema-activity.png", "Activity", 38))
         if card_values is not None:
             label["bounds"]["bounds"] = f"18 54 {bounds[2] - 36} 30"
@@ -453,6 +474,8 @@ class StackSkin:
         if art:
             mapping.extend({"key": region, "value": f"Parameter {handle}"}
                            for region, handle in zip(("Body", "Studs", "Socket"), art))
+        if export_badge is not None:
+            mapping.append({"key": "Export", "value": f"Parameter {export_badge}"})
         if clipped is not None:
             mapping.append({"key": "Clip", "value": f"Parameter {clipped}"})
         if activity is not None:
@@ -482,7 +505,7 @@ class StackSkin:
             "handle remapping": {"version": 1, "map": mapping}, "bounds": geometry,
         })
 
-    def card(self, grid, cell, span, hit, art, visible, *, clipped=None, activity=None, values=None):
+    def card(self, grid, cell, span, hit, art, visible, *, clipped=None, activity=None, values=None, export_badge=None):
         row, column = divmod(cell, grid.columns)
         x = STACK_LEFT + column * grid.column_pitch
         y = grid.first_y + row * grid.row_pitch
@@ -490,7 +513,7 @@ class StackSkin:
         self.add(f"{name} {cell} {span}", (x, y, grid.width(span), grid.height),
                  hit, action="Toggle Switch", art=art, size=18.0 if grid == COMPACT else 22.0 if grid == OVERVIEW else 32.0,
                  centered=grid != DETAIL, visible=visible, activity=activity, card_grid=grid, span=span,
-                 card_values=values, clipped=clipped)
+                 card_values=values, clipped=clipped, export_badge=export_badge)
 
     def categories(self, actions, category_handle, visible):
         for category, action in enumerate(actions):
@@ -515,14 +538,15 @@ class StackSkin:
             self.add(title, (419, 18, 149, 50), handles["Fold selected branch"], title, "Toggle Switch",
                      visible=(*visible, (handles["Branch fold state"], state, 3)), size=20.0, centered=True)
 
-    def overview_cards(self, grid, prefix, handles, visible):
+    def overview_cards(self, grid, prefix, handles, visible, exports=False):
         for cell in range(grid.columns * grid.rows):
             hit = handles[f"{prefix} block {cell}"]
             art = tuple(handles[f"{prefix} {part} {cell}"] for part in ("body", "studs", "socket"))
             for span in range(1, grid.columns - cell % grid.columns + 1):
                 self.card(grid, cell, span, hit, art,
                     (*visible, (handles[f"{prefix} span {cell}"], span, grid.columns + 1)),
-                    activity=handles[f"{prefix} activity {cell}"], clipped=handles[f"{prefix} edge {cell}"])
+                    activity=handles[f"{prefix} activity {cell}"], clipped=handles[f"{prefix} edge {cell}"],
+                    export_badge=handles[f"Card export {cell}"] if exports else None)
 
     def input_marker(self, grid, handle, visible):
         # A row has its boundaries and centres, followed by two offscreen directions.
@@ -566,25 +590,26 @@ class StackSkin:
             self.add(name, rect, handle, label, "Toggle Switch", visible=(*pane, *conditions),
                      size=24.0 if rect[1] == 428 else 29.0)
 
-    def macro_mapping(self, handles, heading, error):
+    def macro_mapping(self, handles, heading, error, lane_input, start_input):
         state = handles["Mapping state"]
         mode = handles["Macro mapping editor"]
         active = ((mode, 1, 2),)
         self.add("Mapping heading", (796, 18, 444, 64), heading, "Macro mapping", visible=active, size=40.0)
         self.add("Mapping property", (796, 86, 444, 48), heading, visible=active, size=30.0)
         lane = handles["Mapping lane"]
-        self.add("Macro lane heading", (796, 139, 154, 34), lane, "Q4   Macro", visible=active)
+        self.add("Macro lane heading", (796, 139, 200, 34), lane, "Q2   Macro", visible=active)
         self.add("Macro lane value", (1000, 139, 240, 34), lane, visible=active)
-        self.add("Macro lane slider", (914, 172, 326, 29), lane, action="Q-Link",
-                 visible=active, slider="wide")
-        for index in range(8):
-            self.add(f"Macro lane tick {index + 1}", (904 + round(324 * index / 7), 201, 20, 24),
-                     lane, str(index + 1), visible=active, centered=True, size=18.0)
-        for title, index, y in (("At 0%", "Mapping start", 230), ("At 100%", "Mapping end", 307)):
-            self.add(f"{index} caption", (796, y, 125, 32), handles[index], title, visible=active)
+        self.add("Macro lane ruler", (814, 175, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT),
+                 lane_input, action="Q-Link", visible=active, scrub=True,
+                 strip=("schema-macro-lanes.png", lane, 8))
+        for title, index, control, y in (
+            ("Q3   At 0%", "Mapping start", start_input, 230),
+            ("Q4   At 100%", "Mapping end", handles["Mapping end"], 307),
+        ):
+            self.add(f"{index} caption", (796, y, 204, 32), handles[index], title, visible=active)
             self.add(f"{index} value", (1000, y, 240, 32), handles[index], visible=active)
-            self.add(index, (914, y + 33, 326, 37), handles[index], action="Q-Link", visible=active,
-                     slider="wide")
+            self.add(index, (814, y + 33, PROPERTY_RULER_WIDTH, 37), control, action="Q-Link",
+                     visible=active, slider="wide")
         for title, handle, x, y, extra in (
             ("Clear", "Clear macro mapping", 796, 407, ((state, 2, 4),)),
             ("Undo clear", "Undo macro clear", 796, 407, ((handles["Mapping can undo"], 1, 2),)),

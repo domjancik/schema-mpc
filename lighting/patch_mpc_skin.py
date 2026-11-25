@@ -248,7 +248,7 @@ def stack_tab(tab):
             visible=(*pane, (mapping_state, state, 4), (90, 0, 2), (94, 0, 2)))
     add("Studio driver", (796, 325, 175, 40), 81, "Driver in Studio",
         visible=(*pane, (mapping_state, 3, 4), (90, 0, 2), (94, 0, 2)))
-    editor.macro_mapping(handles, 81, 94)
+    editor.macro_mapping(handles, 81, 94, handles["Property position"], 82)
     confirm = ((173, 1, 2),)
     add("Confirm heading", (796, 18, 444, 65), 91, "Delete block?", visible=confirm, size=42.0)
     add("Confirm block", (796, 104, 444, 61), 62, visible=confirm, size=36.0)

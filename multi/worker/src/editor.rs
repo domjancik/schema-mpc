@@ -7,7 +7,7 @@ const STACK_PAGE_ROWS: usize = 5;
 const GRID_COLUMNS: usize = 3;
 const GRID_ROWS: usize = 3;
 const GRID_CELLS: usize = GRID_COLUMNS * GRID_ROWS;
-const MAX_VIEW_CELLS: usize = 5 * (6 + 2);
+const MAX_VIEW_CELLS: usize = 6 * (7 + 2);
 
 #[derive(Clone, Copy)]
 enum GridView {
@@ -21,7 +21,7 @@ impl GridView {
         match self {
             Self::Detail => (GRID_COLUMNS, GRID_ROWS),
             Self::Overview => (4, 5),
-            Self::Compact => (5, 6),
+            Self::Compact => (6, 7),
         }
     }
 
@@ -1107,8 +1107,8 @@ pub unsafe extern "C" fn schema_session_grid_view(
             // Non-overlapping child spans never put two studs on adjacent half-columns.
             let studs = (0..card.studs).filter(|mask| mask & (mask >> 1) == 0).count();
             let socket = card.socket.map_or(0, |offset| offset + 1);
-            (card.block | (card.width << 6) | (body << 9) | (studs << 12) | (socket << 19) |
-                (usize::from(card.clip) << 23)) as i32
+            (card.block | (card.width << 6) | (body << 9) | (studs << 12) | (socket << 20) |
+                (usize::from(card.clip) << 24)) as i32
         })
     });
 }
@@ -1317,7 +1317,7 @@ mod tests {
         session.folded_branches.clear();
         let unfolded = session.grid_layout(0, 1, GridView::Compact).unwrap();
         assert_eq!(unfolded.cards.len(), 4);
-        assert_eq!(GridView::Compact.size(), (5, 6));
+        assert_eq!(GridView::Compact.size(), (6, 7));
     }
 
     #[test]

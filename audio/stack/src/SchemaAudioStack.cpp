@@ -25,8 +25,8 @@ constexpr int Columns = 3, Rows = 3, Cells = 12, VoiceCount = 8;
 constexpr int StudMaskCount = 13, SocketCount = 6;
 constexpr int OverviewColumns = 4, OverviewRows = 5, OverviewCells = OverviewColumns * OverviewRows;
 constexpr int OverviewStudMaskCount = 34, OverviewSocketCount = 8;
-constexpr int CompactColumns = 5, CompactRows = 6, CompactCells = CompactColumns * CompactRows;
-constexpr int CompactStudMaskCount = 89, CompactSocketCount = 10;
+constexpr int CompactColumns = 6, CompactRows = 7, CompactCells = CompactColumns * CompactRows;
+constexpr int CompactStudMaskCount = 233, CompactSocketCount = 12;
 enum Param {
     Level, Block, Field, Value, Scroll, Previous, Next, PreviousField, NextField,
     AddInput, Wrap, Exchange, Remove, Mark, Paste, Cancel, Category,
@@ -60,7 +60,7 @@ enum Param {
     UndoBranch = CompactActivityFirst + CompactCells, CanUndoBranch,
     EnumCount, EnumCursor, EnumVisible, EnumLabelFirst, ExportSelectFirst = EnumLabelFirst + MacroCount,
     ExportStateFirst = ExportSelectFirst + ExportCount + 1,
-    Diagnostics = ExportStateFirst + ExportCount + 1,
+    Diagnostics = ExportStateFirst + ExportCount + 1, CardExportFirst,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -220,6 +220,7 @@ public:
         addGridParams("Export choice", ExportCount + 1, 1);
         addGridParams("Export state", ExportCount + 1, 2);
         panel(boolParam("diagnostics", "Local diagnostics", false));
+        addGridParams("Card export", CompactCells, ExportCount);
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -390,7 +391,8 @@ public:
             padEpoch_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
-        if (index == Field || index == Value || index == NextField || index == PreviousField) {
+        if (index == Field || index == Value || index == NextField || index == PreviousField ||
+            (index == SlotDial && getBool(MacroMappingMode))) {
             changeProperty(index, value);
             return;
         }
@@ -458,20 +460,18 @@ public:
             (index >= ScopeKind && !overviewHit && index != SlotDial && index != NextSlot))
             return;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
-        if (publishing_ || !std::isfinite(value) || (getBool(MacroMappingMode) && index != SlotDial)) return;
+        if (publishing_ || !std::isfinite(value) || getBool(MacroMappingMode)) return;
         publishing_ = true;
         if (index == Zoom) {
             followSelection();
         } else if (index == SlotDial) {
-            const bool mapping = getBool(MacroMappingMode);
-            if (mapping || (edit_ == Edit::None && slotLimit_ > 0)) {
+            if (edit_ == Edit::None && slotLimit_ > 0) {
                 slotDial_.move(static_cast<int>(value));
                 const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 const int step = slotDial_.take(now);
                 if (step) {
-                    if (mapping) show(MacroMappingLane, std::clamp(getInt(MacroMappingLane) + step, 1, MacroCount));
-                    else slot_ = stackStep(slot_, slotLimit_, step);
+                    slot_ = stackStep(slot_, slotLimit_, step);
                     slotDial_.recenter();
                     show(SlotDial, StackDial::Center);
                 }
@@ -514,11 +514,14 @@ public:
             result = lane == 0 ? "Assign macro" : "Edit Macro " + std::to_string(lane);
             return true;
         }
-        if (index == MacroMappingLane || (index == SlotDial && getBool(MacroMappingMode))) {
-            result = "Macro " + std::to_string(index == SlotDial ? getInt(MacroMappingLane) : static_cast<int>(value));
+        const bool mapping = getBool(MacroMappingMode);
+        if (index == MacroMappingLane || (index == Field && mapping)) {
+            result = "Macro " + std::to_string(index == Field ? getInt(MacroMappingLane) : static_cast<int>(value));
             return true;
         }
-        if (index == MacroMappingA || index == MacroMappingB) {
+        if (index == MacroMappingA || index == MacroMappingB ||
+            (mapping && (index == Value || index == SlotDial))) {
+            if (index == SlotDial) value = get(MacroMappingB);
             const std::lock_guard<std::recursive_mutex> lock(editor_);
             char text[32]{};
             if (graph_.contains(selected_) && field_ < definition(graph_.nodes[selected_].kind).count) {
@@ -901,11 +904,15 @@ private:
             show(MacroMappingB, mapping.lane == 0 ? 1 : normalize(mapping.end));
             show(MacroMappingError, 0);
             show(MacroMappingMode, 1);
+            show(Field, (getInt(MacroMappingLane) - .5f) / MacroCount);
+            show(Value, get(MacroMappingA));
+            slotDial_.clear();
+            show(SlotDial, StackDial::Center);
             return;
         }
         if (!getBool(MacroMappingMode)) return;
         if (control == MacroMappingCancel) {
-            show(MacroMappingMode, 0);
+            closeMacroMapping();
             return;
         }
 
@@ -929,11 +936,20 @@ private:
         show(MacroMappingError, !changed);
         if (changed) {
             branchUndo_.reset();
-            show(MacroMappingMode, 0);
+            closeMacroMapping();
             mailbox_.publish(graph_.compile());
-            positionValue();
             refreshMacroTargets();
         }
+    }
+
+    void closeMacroMapping()
+    {
+        show(MacroMappingMode, 0);
+        const int count = definition(graph_.nodes[selected_].kind).count;
+        show(Field, (field_ + .5f) / count);
+        positionValue();
+        slotDial_.clear();
+        show(SlotDial, StackDial::Center);
     }
 
     bool canUndoMapping() const
@@ -950,22 +966,39 @@ private:
         PropertyNotices notices{this};
         {
             const std::lock_guard<std::recursive_mutex> lock(editor_);
-            if (publishing_ || getBool(MacroMappingMode) || edit_ != Edit::None || !graph_.contains(selected_)) return;
+            if (publishing_ || edit_ != Edit::None || !graph_.contains(selected_)) return;
             auto* earlier = propertyNotices_;
             propertyNotices_ = &notices;
             publishing_ = true;
             const int previous = field_;
-            if (index == NextField || index == PreviousField) {
+            const bool mapping = getBool(MacroMappingMode);
+            if (mapping) {
+                if (index == Field) show(MacroMappingLane, 1 + stackZoneAt(value, MacroCount));
+                if (index == Value) show(MacroMappingA, value);
+                if (index == SlotDial) {
+                    slotDial_.move(static_cast<int>(value));
+                    const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+                    const int step = slotDial_.take(now, 38);
+                    if (step) {
+                        const int choices = choiceCount(graph_.nodes[selected_].kind, field_);
+                        const float increments = choices > 1 ? choices - 1.f : 50.f;
+                        show(MacroMappingB, std::clamp(get(MacroMappingB) + step / increments, 0.f, 1.f));
+                        slotDial_.recenter();
+                        show(SlotDial, StackDial::Center);
+                    }
+                }
+            } else if (index == NextField || index == PreviousField) {
                 const int count = definition(graph_.nodes[selected_].kind).count;
                 field_ = std::clamp(field_ + (index == NextField ? 1 : -1), 0, std::max(0, count - 1));
                 show(Field, count ? (field_ + .5f) / count : .5f);
                 positionValue();
                 show(index, 0);
-            } else {
+            } else if (index == Field || index == Value) {
                 adjust(index, value);
             }
-            refreshProperty(field_ != previous);
-            if (index == Value && view().columns == Columns && field_ < 3) {
+            if (!mapping) refreshProperty(field_ != previous);
+            if (!mapping && index == Value && view().columns == Columns && field_ < 3) {
                 const auto found = std::find(visible_.begin(), visible_.begin() + Cells, selected_);
                 if (found != visible_.begin() + Cells)
                     announceProperty(CardValueFirst + static_cast<int>(found - visible_.begin()) * 3 + field_);
@@ -989,6 +1022,10 @@ private:
             if (node.exportSlot) states[node.exportSlot] = 2;
         states[selectedSlot] = 1;
         for (int slot = 0; slot <= ExportCount; ++slot) show(ExportStateFirst + slot, states[slot]);
+        for (int cell = 0; cell < view().cells; ++cell) {
+            const int node = visible_[cell];
+            show(CardExportFirst + cell, graph_.contains(node) ? graph_.nodes[node].exportSlot : 0);
+        }
     }
 
     void refreshProperty(bool selectionChanged)

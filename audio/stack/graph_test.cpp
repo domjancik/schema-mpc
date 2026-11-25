@@ -71,6 +71,7 @@ static void testFoldZoomAndMacroDial()
     assert(instrument.getInt(Zoom) == 2);
     instrument.set(ZoomOut, 1);
     assert(instrument.getInt(Zoom) == 2);
+    assert(CompactColumns == 6 && CompactRows == 7);
     instrument.set(Next, 1);
     instrument.set(Previous, 1);
     // The root Envelope is the first graph row in navigation order.
@@ -84,8 +85,15 @@ static void testFoldZoomAndMacroDial()
     assert(instrument.getInt(FoldState) == 1);
     instrument.set(MacroMappingOpen, 1);
     assert(instrument.getBool(MacroMappingMode));
-    instrument.set(SlotDial, StackDial::Center + 10);
-    assert(instrument.getInt(MacroMappingLane) > 1);
+    instrument.set(Field, .4375f);  // Q2
+    assert(instrument.getInt(MacroMappingLane) == 4);
+    instrument.set(Value, .25f);  // Q3
+    assert(instrument.get(MacroMappingA) == .25f);
+    instrument.set(SlotDial, StackDial::Center - 10);  // Q4
+    assert(instrument.get(MacroMappingB) < 1.f);
+    instrument.set(MacroMappingCancel, 1);
+    assert(!instrument.getBool(MacroMappingMode));
+    assert(instrument.getInt(MacroMappingState) == 1);
 }
 
 static void testPadQueue()
@@ -137,8 +145,8 @@ static void testMacroEditor()
     instrument.set(ChoiceFirst + static_cast<int>(Kind::Gain) - 1, 1);
     assert(instrument.getInt(MacroMappingState) == 1);
     instrument.set(MacroMappingOpen, 1);
-    instrument.set(MacroMappingLane, 4);
-    instrument.set(MacroMappingA, .5);
+    instrument.set(Field, (4 - .5f) / MacroCount);
+    instrument.set(Value, .5f);
     instrument.set(MacroMappingB, 0);
     instrument.set(MacroMappingApply, 1);
     assert(instrument.getInt(MacroMappingState) == 2);
@@ -220,6 +228,17 @@ static void testOscillatorInteraction()
     assert(instrument.getInt(ExportSlot) == 0);
     instrument.set(Block, .9f);
     assert(instrument.getInt(ExportSlot) == 2);
+    for (int level = 0; level < 3; ++level) {
+        const int cells = level == 2 ? CompactCells : level == 1 ? OverviewCells : Cells;
+        int badges = 0;
+        for (int cell = 0; cell < cells; ++cell)
+            badges += instrument.getInt(CardExportFirst + cell) == 2;
+        assert(badges == 1);
+        instrument.set(ZoomOut, 1);
+    }
+    instrument.set(ExportSelectFirst, 1);
+    for (int cell = 0; cell < CompactCells; ++cell)
+        assert(instrument.getInt(CardExportFirst + cell) == 0);
 
     Timing timing;
     timing.observe(100, 150);
