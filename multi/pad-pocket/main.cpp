@@ -250,7 +250,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const auto flags = options(argc, argv);
-        Mapping map(flags.compact, flags.channel, flags.notes, flags.mode, flags.pages);
+        Mapping map(flags.compact, flags.channel, flags.notes, flags.mode, flags.pages, flags.miniClient >= 0);
         if (flags.list || flags.client >= 0) {
 #ifdef __linux__
             Alsa alsa(flags.alsa.data());
@@ -281,7 +281,8 @@ int main(int argc, char** argv) {
                         const auto slot = static_cast<unsigned char>(event.slot < 0 ? 0 : event.slot);
                         switch (event.action) {
                         case Action::Mode:
-                            packet = Selection{event.mode == Mode::Parameters ? Kind::Parameters : Kind::Leave, 0};
+                            packet = Selection{event.mode == Mode::Parameters ? Kind::Parameters : Kind::Leave,
+                                               static_cast<unsigned char>(map.compact() ? 0 : 1)};
                             break;
                         case Action::Reset: packet = Selection{Kind::Leave, 0}; break;
                         case Action::Bind: packet = Selection{Kind::Bind, slot}; break;
@@ -294,7 +295,7 @@ int main(int argc, char** argv) {
                     }
                     if (packet && !editor->send(*packet) &&
                         event.action != Action::Absolute && event.action != Action::Relative)
-                        std::cerr << "Editor unavailable. Check the plug-in and Pads toggle.\\n";
+                        std::cerr << "Editor unavailable. Check the plug-in and Pocket control or Pads switch.\n";
                 }
                 if (remote) remote->accept(event.action);
             };

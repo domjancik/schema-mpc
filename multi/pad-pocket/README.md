@@ -65,7 +65,7 @@ Run the listener with `--editor session` or `--editor audio` and one explicit AL
 
 ## Quick parameter mapping in Session
 
-Use a Session Master with transport stopped and Stack → Pads on. Start the bridge with the Pocket and MiniLab main ALSA MIDI sources, for example:
+Open Stack in the Session Master. Start the bridge with the Pocket and MiniLab main ALSA MIDI sources, for example:
 
 ~~~sh
 schema-pad-pocket --source 130:0 --minilab 20:0 --layout 3x3 --editor session
@@ -73,10 +73,10 @@ schema-pad-pocket --source 130:0 --minilab 20:0 --layout 3x3 --editor session
 
 To discover both controllers by name after reconnect on this Key 37, set SCHEMA_POCKET_MINILAB=1 when running run-pocket.sh with --editor session.
 
-1. Hold the Pocket bottom-left Shift pad and tap the third-row rightmost pad to enter Parameters.
-2. Select a block and property on the MPC. Hold Shift and tap one of the nine selection pads to map it. Repeat on the same pad to replace the assignment.
-3. Hold that pad by itself and move the MiniLab modulation strip (CC 1 by default) or an expression control on CC 11 to set the mapped property. Move the pitch strip to nudge the property. Its centered return is ignored. Releasing the pad stops edits.
-4. Use the top-row rightmost pad to return to Stack mode. Turn Pads off to disarm the controller.
+1. On the MPC, tap **Pocket control**. With the MiniLab profile, press the controller's printed **PAD 8** for Parameters mode. Shift + PAD 8 selects Recorder mode.
+2. Select a block and property on the MPC. Tap **Map next pad**, then tap a Pocket pad. The top-left pad is printed **PAD 13**. The footer uses the printed labels. Repeat to replace an assignment, or hold Shift while tapping a pad to map in one gesture.
+3. Release the pad after mapping. Hold it by itself and move the MiniLab modulation strip (CC 1 by default) or an expression control on CC 11 to set the mapped property. Move the pitch strip to nudge it. Its centered return is ignored. Releasing the pad stops edits.
+4. Use **PAD 16** to return to Stack navigation or **PAD 12** for Fixtures. Enable **Pads** and stop transport for navigation. **Pocket control** independently arms parameter edits and can be turned off underneath the stack.
 
 The MPC footer shows empty slots in gray, mapped slots in violet, and the held slot in teal. Holding a mapped pad also opens its target block and property. Numeric, switch, and enum properties are supported. Color fields and properties with another active driver retain their existing editors. Mappings belong to the open Session and are reset on project reload. Changed property values use the normal project save path.
 

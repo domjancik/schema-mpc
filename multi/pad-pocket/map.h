@@ -21,8 +21,8 @@ struct Event {
 class Mapping {
 public:
     Mapping(bool compact = false, int channel = 10, Notes notes = defaultNotes,
-            Mode initial = Mode::Stack, unsigned pages = 4)
-        : compact_(compact), channel_(channel), notes_(notes), mode_(initial), pages_(pages) {}
+            Mode initial = Mode::Stack, unsigned pages = 4, bool miniLab = false)
+        : compact_(compact), channel_(channel), notes_(notes), mode_(initial), pages_(pages), miniLab_(miniLab) {}
 
     std::optional<Event> note(int channel, int number, bool pressed) {
         if (channel < 1 || channel > 16 || (channel_ && channel != channel_)) return {};
@@ -47,7 +47,7 @@ public:
         const int width = compact_ ? 3 : 4;
         if (pad % 4 == width) {
             heldPad_ = -1;
-            mode_ = pad == 11 && shifted() ? Mode::Parameters : static_cast<Mode>(pad / 4);
+            mode_ = pad == 11 && shifted() != miniLab_ ? Mode::Parameters : static_cast<Mode>(pad / 4);
             page_ = 0;
             selected_ = -1;
             return event(Action::Mode, pad);
@@ -102,6 +102,7 @@ private:
     Notes notes_;
     Mode mode_;
     unsigned pages_;
+    bool miniLab_;
     std::array<std::array<bool, 16>, 16> held_{};
     unsigned page_ = 0;
     int selected_ = -1;

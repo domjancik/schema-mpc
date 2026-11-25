@@ -36,6 +36,12 @@ int main() {
     assert(!custom.note(2, 61, true));
     custom.note(2, 61, false);
     assert(custom.note(2, 61, true));
+    Mapping miniLabProfile(true, 10, defaultNotes, Mode::Stack, 4, true);
+    assert(miniLabProfile.note(10, 43, true)->mode == Mode::Parameters);
+    miniLabProfile.note(10, 43, false);
+    miniLabProfile.note(10, 36, true);
+    assert(miniLabProfile.note(10, 43, true)->mode == Mode::Recorder);
+
     Mapping assignments(true);
     assignments.note(10, 36, true);
     const auto mode = assignments.note(10, 43, true);

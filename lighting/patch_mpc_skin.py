@@ -197,22 +197,32 @@ def stack_tab(tab):
         add(name, (x, y, 44, 48), 122 + edge, action="Toggle Switch",
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
     pocket = handles["Pocket parameter mode"]
-    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch", visible=((pocket, 0, 2),))
-    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch", visible=((pocket, 0, 2),))
-    for pad in range(12):
-        state = handles[f"Pocket pad {pad + 1}"]
-        x = (58 if pad < 6 else 436) + 46 * (pad % 6)
-        for frame, (fill, text) in enumerate((("ff202a25", "ffa0b2a6"),
-                                             ("ff4b3a62", "ffe1d4f3"),
-                                             ("ff23463a", "ff72dec2"))):
-            add(f"Pocket slot {pad + 1} {frame}", (x, 535, 42, 57), state, str(pad + 1),
-                visible=((pocket, 1, 2), (state, frame, 3)), size=21, centered=True,
-                background=fill, text_colour=text)
+    pocket_arm = handles["Pocket control"]
+    pocket_learn = handles["Map next Pocket pad"]
+    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch", visible=((pocket, 0, 3),))
+    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch", visible=((pocket, 0, 3),))
+    for layout, width in ((1, 3), (2, 4)):
+        for pad in range(3 * width):
+            state = handles[f"Pocket pad {pad + 1}"]
+            printed = 13 - 4 * (pad // width) + pad % width
+            x = 58 + 55 * pad
+            for frame, (fill, text) in enumerate((("ff202a25", "ffa0b2a6"),
+                                                 ("ff4b3a62", "ffe1d4f3"),
+                                                 ("ff23463a", "ff72dec2"))):
+                add(f"Pocket slot {layout} {pad + 1} {frame}", (x, 535, 50, 57), state, str(printed),
+                    visible=((pocket, layout, 3), (state, frame, 3)), size=21, centered=True,
+                    background=fill, text_colour=text)
     for enabled, label in enumerate(("Pads", "Pads on")):
         add(label, (345, 535, 86, 57), handles["Pad editing"], label, "Toggle Switch",
-            visible=((handles["Pad editing"], enabled, 2),), size=21.0, centered=True)
-    add("Pocket mapping help", (58, 594, 660, 31), pocket,
-        "Shift + pad to map · Hold pad + MiniLab strip to edit", visible=((pocket, 1, 2),), size=20)
+            visible=((pocket, 0, 3), (handles["Pad editing"], enabled, 2)), size=21.0, centered=True)
+    for enabled, label in enumerate(("Pocket control", "Pocket control on")):
+        add(label, (58, 594, 173, 32), pocket_arm, label, "Toggle Switch",
+            visible=((pocket_arm, enabled, 2),), size=20, centered=True)
+    for enabled, label in enumerate(("Map next pad", "Press a Pocket pad")):
+        add(label, (238, 594, 173, 32), pocket_learn, label, "Toggle Switch",
+            visible=((pocket_arm, 1, 2), (pocket_learn, enabled, 2)), size=20, centered=True)
+    add("Pocket mapping help", (421, 594, 345, 32), pocket_arm,
+        "Hold pad + MiniLab strip to edit", visible=((pocket_arm, 1, 2),), size=20)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))
