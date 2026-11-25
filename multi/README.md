@@ -41,6 +41,21 @@ Turn on Studio in the Master, then open the URL shown under **Studio address** f
 
 Save the MPC project to retain the patch and Art-Net IP. The native pages cover the first stack layer for one or two fixtures on universe 31001. Use Studio for additional layers, driver graphs, and property types such as colors and curves.
 
+## Desktop OSC spike
+
+Session 0.1.53 can send Tap 1 peak and Macro 1 to an opt-in LAN destination. Put a single line `<desktop IPv4> 19101` in the Session package’s `Content/osc-spike.txt`, then restart the app. Remove the file and restart to switch the sender off. Local lighting output can stay Off. On the Session Master’s Macros tab, Q1 changes Macro 1.
+
+Use a disposable desktop project. The bridge maps the first OSC signal to that project’s one dimmer and maps Q1 to the **Maximum** of **Map output range**. Its Minimum is zero, so Maximum scales the dimmer linearly. Each gain edit calls the desktop’s live, revision-checked command endpoint. The bridge only accepts the configured sender and these two OSC addresses.
+
+```powershell
+schema-rs init --project ./osc-spike
+python multi/remote_osc_spike.py --configure ./osc-spike --peer <MPC-IPv4>
+schema-rs serve --project ./osc-spike --bind 127.0.0.1:19104 --osc 127.0.0.1:19100 --artnet 127.0.0.1:19102
+python multi/remote_osc_spike.py --listen <desktop-IPv4> --peer <MPC-IPv4>
+```
+
+Run the server and bridge in separate terminals. Open `http://127.0.0.1:19104/app` from the desktop. The Art-Net destination is loopback for capture. A brief brownout test can drop the incoming OSC using the bridge’s `--pause-file` option. With the bridge running, Tap 1 expires after 250 ms without packets. The sender repeats the current gain twice a second, which lets the latest knob value reach the desktop after reconnect.
+
 ## Script project saves and loads
 
 On Windows, use the connected MPC Remote Screen Viewer with Control on, scaling off, and the full 1280×800 frame visible. Start the Key 37 in Main Mode, keep the viewer in the foreground, and leave its Browser shortcut in the fourth position on the menu. Bookmark `[MPC-KEYS-37]/Projects` in slot 3. The script uses Python with Pillow, NumPy, OpenCV, and pywin32, and the Windows English OCR language pack.

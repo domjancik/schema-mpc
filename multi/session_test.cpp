@@ -1,3 +1,4 @@
+#include "remote_osc.h"
 #include "scene_drag.h"
 #include "dmx_monitor.h"
 #include "meter_sources.h"
@@ -8,6 +9,11 @@
 
 int main()
 {
+    const auto osc = remoteOscFloat("/mpc/key37/tap/1/level", 0.5f);
+    assert(osc.size == 32);
+    assert(std::memcmp(osc.bytes.data(), "/mpc/key37/tap/1/level", 21) == 0);
+    assert(std::memcmp(osc.bytes.data() + 24, ",f\0\0\x3f\x00\x00\x00", 8) == 0);
+
     SceneDragInput drag;
     drag.position(50, 50, 0);
     drag.begin();

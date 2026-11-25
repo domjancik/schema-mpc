@@ -1,6 +1,7 @@
 #include "mpc_plugin.h"
 #include "../../dmx_monitor.h"
 #include "../../meter_sources.h"
+#include "../../remote_osc.h"
 #include "../../scene_drag.h"
 #include "../../studio_address.h"
 #include "../../stack_navigation.h"
@@ -1102,7 +1103,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 152;
+        info.version = 153;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -2834,6 +2835,20 @@ private:
         }
         const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         const int lock = open(OutputLockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        sockaddr_in oscTarget{};
+        oscTarget.sin_family = AF_INET;
+        const auto oscPath = mpc::contentPath("osc-spike.txt");
+        if (auto* config = std::fopen(oscPath.c_str(), "r")) {
+            char ip[32]{};
+            unsigned port = 0;
+            if (std::fscanf(config, "%31s %u", ip, &port) == 2 && port > 0 && port <= 65535 &&
+                inet_pton(AF_INET, ip, &oscTarget.sin_addr) == 1)
+                oscTarget.sin_port = htons(static_cast<uint16_t>(port));
+            std::fclose(config);
+        }
+        const bool oscEnabled = udp >= 0 && oscTarget.sin_port != 0;
+        float sentGain = -1;
+        auto gainRefreshAt = Clock::time_point{};
         int meter = -1;
         bool artLocked = false;
         auto previousUsbStatus = UsbDmxOutput::Status::Off;
@@ -2888,7 +2903,7 @@ private:
                 meterLease = now + 250ms;
             const bool midiRender = role == 0 && getBool(MidiIo) && live &&
                                     playing_.load(std::memory_order_relaxed);
-            const bool eligible = role != 0 || studio || midiRender ||
+            const bool eligible = role != 0 || studio || midiRender || oscEnabled ||
                                   (output != 0 && (now < meterLease || usbOwner_.load(std::memory_order_acquire)));
             if (!eligible && meter >= 0) {
                 close(meter);
@@ -2924,6 +2939,22 @@ private:
                 const MeterPacket packet{static_cast<uint32_t>(role), sender, measured.peak, measured.rms};
                 sendto(meter, &packet, sizeof(packet), MSG_DONTWAIT,
                        reinterpret_cast<const sockaddr*>(&bus), busSize);
+            }
+            if (oscEnabled && role == 0 && meter >= 0) {
+                const auto sendOsc = [&](const char* address, float value) {
+                    const auto packet = remoteOscFloat(address, value);
+                    sendto(udp, packet.bytes.data(), packet.size, MSG_DONTWAIT,
+                           reinterpret_cast<const sockaddr*>(&oscTarget), sizeof(oscTarget));
+                };
+                sendOsc("/mpc/key37/tap/1/level", sources.read(1, ms).peak);
+                const float gain = get(MacroFirst);
+                if (gain != sentGain || now >= gainRefreshAt) {
+                    sendOsc("/mpc/key37/control/gain", gain);
+                    sentGain = gain;
+                    gainRefreshAt = now + 500ms;
+                }
+            } else {
+                sentGain = -1;
             }
             const bool useUsb = getInt(Route) == 1;
             const bool web = role == 0 && meter >= 0 && studio;
