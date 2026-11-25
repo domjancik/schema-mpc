@@ -306,6 +306,10 @@ public:
         commit();
     }
 
+#ifdef SCHEMA_AUDIO_BENCH
+    void publishBenchmarkProgram(const Program& program) { mailbox_.publish(program); }
+#endif
+
 private:
     struct Channel {
         float bend = 0, pressure = 0;
