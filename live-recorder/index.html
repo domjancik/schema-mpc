@@ -5,7 +5,7 @@
 <title>Schéma Live Recorder</title>
 <style>
 :root{color-scheme:dark;--bg:#111716;--card:#1a231f;--line:#35463d;--text:#e4ece7;--muted:#a3b6ac;--mint:#72dec2;--red:#ff927f}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
 main{max-width:1040px;padding:54px 24px 35px;margin:auto}
 header{display:flex;justify-content:space-between;align-items:flex-end;gap:18px;margin-bottom:24px}
 h1{font-size:clamp(29px,6vw,48px);font-weight:650;letter-spacing:-.035em;line-height:1.08;margin:0 0 12px}
@@ -35,7 +35,7 @@ footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
 <main>
 <header><div><h1>Live recorder</h1><div class="status" id="activity"><span class="dot"></span><span id="session-state">Connecting…</span></div></div><output id="clock">00:00:00</output></header>
 <section class="panel" aria-label="Take controls">
-<div><strong id="take">E:\Schéma Live Sessions</strong><div class="muted" id="space">&nbsp;</div></div>
+<div><strong id="take">E:\Schéma Live Sessions</strong><div class="muted" id="space">&nbsp;</div><small id="next-audio"></small></div>
 <div class="actions"><button class="primary" id="start" disabled>Start recording</button><button id="mark" disabled>Add marker</button><button class="stop" id="stop" disabled>Stop &amp; save</button></div>
 </section>
 <section class="grid" id="sources" aria-label="Recording sources">
@@ -75,16 +75,39 @@ async function refresh() {
     element('start').disabled=s.recording||s.saving;
     element('mark').disabled=!s.recording||s.saving;
     element('stop').disabled=!s.recording||s.saving;
+    element('next-audio').textContent = 'Next take audio · ' + s.next_audio;
     element('midi').textContent=s.midi;
     element('osc').textContent=s.osc;
+    const sourceIds = new Set(s.sources.map(source => source.id));
+    for(const existing of element('sources').children) existing.hidden = !sourceIds.has(existing.id);
     for(const src of s.sources) {
-      const card=element(src.id), state=card.querySelector('.source-state'), details=card.querySelector('.source-details');
+      let card=element(src.id);
+      if(!card) {
+        card=document.createElement('article');
+        card.className='card';
+        card.id=src.id;
+        const heading=document.createElement('h2');
+        heading.textContent=src.label;
+        const state=document.createElement('div'), details=document.createElement('div');
+        state.className='source-state';
+        details.className='source-details muted';
+        card.append(heading,state,details);
+        element('sources').append(card);
+      }
+      const state=card.querySelector('.source-state'), details=card.querySelector('.source-details');
       state.textContent=src.state;
       state.dataset.state=src.state;
       const p=src.progress;
       const size=src.bytes?(src.bytes/1048576).toFixed(1)+' MiB':'';
-      let format=src.id==='c922'?'1920 × 1080':src.id==='mpc'?'1280 × 800':'Master L/R · 48 kHz · 32-bit float';
+      let format='';
+      if(src.id==='c922')format='1920 × 1080';
+      if(src.id==='mpc')format='1280 × 800';
+      if(src.id==='midi')format=(p.events||0)+' events · '+(p.tracks||0)+' channel tracks';
+      if(src.id==='usb-dmx')format=(p.slot_count||512)+' slots · '+(p.frames||0)+' frames';
+      if(src.id==='dmx')format=(p.frames||0)+' frames · '+(p.universes||[]).length+' universes';
       if(src.id==='zoom') {
+        const layout = p.channel_names?.length > 2 ? p.channel_names.length+' inputs' : 'Master L/R';
+        format=layout+' · 48 kHz · 32-bit float';
         const db=Math.max(-60,Math.min(6,20*Math.log10(p.peak||0.001)));
         card.querySelector('.fill').style.width=((db+60)/66*100)+'%';
         card.querySelector('.track').setAttribute('aria-valuenow',db.toFixed(1));
@@ -92,6 +115,7 @@ async function refresh() {
         if(p.dropped)format+=' · '+p.dropped+' dropped buffers';
       }
       if(p.frame)format+=' · '+p.frame+' frames';
+      if(src.id==='midi' && p.dropped)format+=' · '+p.dropped+' dropped events';
       details.textContent=src.error||[format,size].filter(Boolean).join(' · ');
       details.classList.toggle('error',Boolean(src.error||p.dropped));
     }

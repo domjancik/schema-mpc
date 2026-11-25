@@ -13,7 +13,14 @@ if (!$status -and $Action -in 'Page','Start') {
     $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
     $arguments = @(('"' + (Join-Path $PSScriptRoot 'recorder.py') + '"'),
                    '--midi', '"MPC Key 37 MIDI"', '--osc-bind', '0.0.0.0',
-                   '--osc-peer', '192.168.1.245')
+                   '--osc-peer', '192.168.1.245', '--archive-midi', '--multitrack',
+                   '--dmx-listen', '0.0.0.0:19110', '--dmx-peer', '192.168.1.245')
+    $remoteToken = Join-Path $PSScriptRoot 'recorder-remote-token.txt'
+    if (Test-Path -LiteralPath $remoteToken -PathType Leaf) {
+        $arguments += @('--remote-token-file', ('"' + $remoteToken + '"'),
+                        '--remote-bind', '0.0.0.0', '--remote-peer', '192.168.1.245',
+                        '--preview-fps', '1')
+    }
     $live = Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name -Descending |
         Where-Object {
             !(Test-Path (Join-Path $_.FullName 'stop-take')) -and

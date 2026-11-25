@@ -5,6 +5,7 @@ from ctypes import wintypes
 from pathlib import Path
 import shutil
 import subprocess
+import threading
 import time
 
 
@@ -26,6 +27,24 @@ def viewer_handle():
     return handles[0]
 
 
+
+def preview_output(fps):
+    return ["-map", "0:v:0", "-vf", f"fps={fps},scale=12:8:flags=area,format=gray",
+            "-c:v", "rawvideo", "-threads:v", "1", "-f", "rawvideo", "pipe:1"]
+
+
+def write_previews(stream, path):
+    pending = path.with_suffix(".tmp")
+    with stream:
+        while len(frame := stream.read(96)) == 96:
+            try:
+                pending.write_bytes(bytes(level // 64 for level in frame))
+                pending.replace(path)
+            except OSError:
+                # Preview failures should never interrupt the main encoder.
+                continue
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", choices=["c922", "mpc"])
@@ -33,6 +52,7 @@ def main():
     parser.add_argument("--grabber", type=Path, default=Path(__file__).with_name("mpc-capture.exe"))
     parser.add_argument("--filename")
     parser.add_argument("--progress-name")
+    parser.add_argument("--preview-fps", type=int, choices=(0, 1, 2, 4), default=0)
     args = parser.parse_args()
     name, folder = args.source, args.folder
     ffmpeg = shutil.which("ffmpeg")
@@ -56,12 +76,20 @@ def main():
                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "21" if name == "c922" else "18",
                "-pix_fmt", "yuv420p", "-flush_packets", "1", "-cluster_time_limit", "1000",
                "-progress", str(folder/(args.progress_name or f"{name}-live-progress.txt")), str(folder/(args.filename or filename))]
+    if args.preview_fps:
+        command.extend(preview_output(args.preview_fps))
     try:
         with (folder/f"{name}-live.stderr.log").open("ab") as errors:
             proc = subprocess.Popen(command, stdin=capture.stdout if capture else subprocess.PIPE, stderr=errors,
+                                    stdout=subprocess.PIPE if args.preview_fps else None,
                                     creationflags=subprocess.CREATE_NO_WINDOW)
             if capture:
                 capture.stdout.close()
+            preview = None
+            if proc.stdout:
+                preview = threading.Thread(target=write_previews, args=(proc.stdout, folder/f"{name}-preview.bin"),
+                                           daemon=True)
+                preview.start()
             try:
                 while proc.poll() is None and not (folder/"stop-take").exists():
                     time.sleep(0.25)
@@ -81,6 +109,8 @@ def main():
             finally:
                 if proc.poll() is None:
                     proc.terminate()
+                if preview:
+                    preview.join(2)
     finally:
         if capture and capture.poll() is None:
             capture.terminate()

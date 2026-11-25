@@ -1,0 +1,8 @@
+{
+  "kit": "cyan",
+  "qlinkGroups": "rows",
+  "pages": [
+    {"name": "Record", "controls": [{"param": "Reserved", "widget": "switch"}]},
+    {"name": "Preview", "controls": [{"param": "Preview rate", "widget": "switch"}, {"param": "Preview source", "widget": "switch"}]}
+  ]
+}

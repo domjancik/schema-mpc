@@ -14,11 +14,18 @@ import sys
 import threading
 import time
 
+from midi_archive import MidiArchive
+from remote_control import RecorderRemote
+
 HERE = Path(__file__).resolve().parent
 SOURCES = {
     "c922": ("Logitech C922", "c922.mkv"),
     "zoom": ("Zoom L6max · Master L/R", "zoom-l6-float32.wav"),
     "mpc": ("MPC · Remote Screen", "mpc-screen-live.mkv"),
+}
+AUXILIARY_SOURCES = {
+    "usb-dmx": ("USB-DMX · passive capture", "dmx-usb.jsonl"),
+    "dmx": ("Art-Net · archive listener", "dmx-artnet.jsonl"),
 }
 CC = {110: "start", 111: "stop", 112: "mark"}
 ACTIONS = {"start", "stop", "mark"}
@@ -52,11 +59,13 @@ def recent_progress(folder, name):
         "c922": ("c922-live-progress.txt", "c922-progress.txt"),
         "mpc": ("mpc-timed-progress.txt", "mpc-live-progress.txt"),
         "zoom": ("zoom-progress.json",),
+        "dmx": ("dmx-progress.json",),
+        "usb-dmx": ("usb-dmx-progress.json",),
     }
     for filename in paths[name]:
         p = folder/filename
         try:
-            if name == "zoom":
+            if p.suffix == ".json":
                 values = json.loads(p.read_text())
             else:
                 tail = p.read_text(errors="replace")[-1200:]
@@ -68,17 +77,89 @@ def recent_progress(folder, name):
 
 
 class Recorder:
-    def __init__(self, root, folder, grabber):
+    def __init__(self, root, folder, grabber, *, multitrack=False, archive_midi=False,
+                 dmx_listen=None, dmx_peer=None, preview_fps=0):
         self.root, self.folder, self.grabber = root, folder, grabber
+        self.multitrack, self.archive_midi_enabled = multitrack, archive_midi
+        self.dmx_listen, self.dmx_peer = dmx_listen, dmx_peer
+        self.preview_fps = preview_fps
+        self.adopted = folder is not None
         self.lock = threading.RLock()
         self.started = folder.stat().st_ctime if folder else None
+        self.take_start_ns = None
         self.stopped = None
         self.stopping = False
         self.marks = 0
         self.processes = {}
         self.errors = {}
+        self.midi_archive = None
         self.midi = "No MIDI input selected"
         self.osc = "Starting OSC"
+        if self.adopted:
+            self.set_take_clock()
+            markers = folder/"markers.jsonl"
+            if markers.is_file():
+                for line in markers.read_text(encoding="utf-8").splitlines():
+                    try:
+                        self.marks += json.loads(line).get("event") == "marker"
+                    except ValueError:
+                        continue
+            self.start_midi_archive()
+            if self.dmx_listen and not (folder/"dmx-artnet.jsonl").exists():
+                self.launch_source("dmx")
+
+    def set_take_clock(self):
+        path = self.folder/"take-clock.json"
+        if path.is_file():
+            clock = json.loads(path.read_text(encoding="utf-8"))
+            self.take_start_ns = clock["perf_start_ns"]
+            self.started = clock["wall_start"]
+            return
+        self.take_start_ns = time.perf_counter_ns() - round(max(0, time.time()-self.started)*1e9)
+        path.write_text(json.dumps({"wall_start": self.started, "perf_start_ns": self.take_start_ns,
+                                    "estimated": self.adopted}), encoding="utf-8")
+
+    def start_midi_archive(self):
+        if self.archive_midi_enabled:
+            try:
+                resume = self.adopted and (self.folder/"midi-events.jsonl").exists()
+                if resume:
+                    self.midi_archive = MidiArchive(self.folder, self.take_start_ns, resume=True)
+                else:
+                    self.midi_archive = MidiArchive(self.folder, self.take_start_ns)
+            except (ValueError, OSError) as error:
+                self.errors["midi"] = str(error)
+
+    def archive_midi_message(self, port, data):
+        archive = self.midi_archive
+        if archive is not None:
+            archive.capture(port, data)
+
+    def source_command(self, name):
+        command = [sys.executable]
+        if name == "zoom":
+            command += [str(HERE/"zoom_asio.py"), "--folder", str(self.folder),
+                        "--take-start-ns", str(self.take_start_ns)]
+            if self.multitrack:
+                command.append("--multitrack")
+        elif name == "dmx":
+            command += [str(HERE/"dmx.py"), "--folder", str(self.folder), "--listen", self.dmx_listen]
+            if self.dmx_peer:
+                command += ["--peer", self.dmx_peer]
+        else:
+            command += [str(HERE/"video.py"), name, str(self.folder), "--grabber", str(self.grabber),
+                        "--preview-fps", str(self.preview_fps)]
+        return command
+
+    def launch_source(self, name):
+        try:
+            with (self.folder/f"{name}-supervisor.log").open("ab") as log:
+                process = subprocess.Popen(self.source_command(name), stdout=log, stderr=log,
+                                           creationflags=subprocess.CREATE_NO_WINDOW)
+                self.processes[name] = process
+                (self.folder/f"{name}-live.pid").write_text(str(process.pid), encoding="ascii")
+        except OSError as error:
+            self.errors[name] = str(error)
 
     def start(self):
         with self.lock:
@@ -91,21 +172,15 @@ class Recorder:
             self.folder = self.root/datetime_now.strftime("%Y-%m-%d_%H-%M-%S-%f")
             self.folder.mkdir()
             self.started, self.stopped, self.marks = time.time(), None, 0
+            self.adopted = False
             self.errors, self.processes = {}, {}
+            self.midi_archive = None
+            self.set_take_clock()
+            self.start_midi_archive()
             for name in SOURCES:
-                command = [sys.executable]
-                if name == "zoom":
-                    command += [str(HERE/"zoom_asio.py"), "--folder", str(self.folder)]
-                else:
-                    command += [str(HERE/"video.py"), name, str(self.folder), "--grabber", str(self.grabber)]
-                try:
-                    with (self.folder/f"{name}-supervisor.log").open("ab") as log:
-                        process = subprocess.Popen(command, stdout=log, stderr=log,
-                                                   creationflags=subprocess.CREATE_NO_WINDOW)
-                        self.processes[name] = process
-                        (self.folder/f"{name}-live.pid").write_text(str(process.pid), encoding="ascii")
-                except OSError as error:
-                    self.errors[name] = str(error)
+                self.launch_source(name)
+            if self.dmx_listen:
+                self.launch_source("dmx")
             self.event("start")
 
     def event(self, name):
@@ -127,16 +202,23 @@ class Recorder:
             self.event("stop")
             (self.folder/"stop-take").touch()
         try:
+            if self.midi_archive is not None:
+                try:
+                    self.midi_archive.close()
+                except (OSError, ValueError) as error:
+                    self.errors["midi"] = str(error)
             for process in list(self.processes.values()):
                 try:
                     process.wait(12)
                 except subprocess.TimeoutExpired:
                     process.terminate()
-            if not self.processes:
+            if self.adopted:
                 if not (self.folder/"c922-live.pid").exists():
                     self.stop_adopted_camera()
                 ready_by = time.monotonic() + 8
-                for name in SOURCES:
+                for name in (*SOURCES, *AUXILIARY_SOURCES):
+                    if name in self.processes:
+                        continue
                     pid = pid_from(self.folder, name)
                     while alive(pid) and time.monotonic() < ready_by:
                         time.sleep(0.2)
@@ -159,20 +241,32 @@ class Recorder:
     def status(self):
         with self.lock:
             rows = []
-            for name, (label, filename) in SOURCES.items():
+            sources = dict(SOURCES)
+            if self.folder and (self.folder/"usb-dmx-live.pid").exists():
+                sources["usb-dmx"] = AUXILIARY_SOURCES["usb-dmx"]
+            if self.dmx_listen or (self.folder and (self.folder/"dmx-artnet.jsonl").exists()):
+                sources["dmx"] = AUXILIARY_SOURCES["dmx"]
+            for name, (label, filename) in sources.items():
                 if self.folder:
                     progress, age = recent_progress(self.folder, name)
                     process = self.processes.get(name)
                     running = process.poll() is None if process else alive(pid_from(self.folder, name))
                     if name == "mpc" and (self.folder/"mpc-timed-progress.txt").exists():
                         filename = "mpc-screen-timed.mkv"
+                    if name == "zoom" and progress.get("file") == "zoom-l6-multitrack-float32.wav":
+                        filename = progress["file"]
+                        label = "Zoom L6max · multitrack"
                     path = self.folder/filename
                     if self.errors.get(name):
                         state = "Error"
                     elif self.stopping:
                         state = "Saving"
                     elif running:
-                        state = "Recording" if age < 4 else "Waiting for data"
+                        if name in AUXILIARY_SOURCES:
+                            last = progress.get("last_frame")
+                            state = "Recording" if last and time.time() - last < 4 else "Waiting for frames"
+                        else:
+                            state = "Recording" if age < 4 else "Waiting for data"
                     elif path.exists() and self.stopped:
                         state = "Saved"
                     else:
@@ -182,19 +276,37 @@ class Recorder:
                             details = logs[0].read_text(errors="replace").splitlines()
                             if details:
                                 self.errors[name] = details[-1][:200]
-                    size = int(progress.get("total_size", 0) or 0)
+                    size = int(progress.get("total_size") or progress.get("bytes") or 0)
                     if path.exists():
                         size = max(size, path.stat().st_size)
                 else:
                     progress, size, state = {}, 0, "Ready"
                 rows.append({"id": name, "label": label, "file": filename, "state": state, "bytes": size,
                             "progress": progress, "error": self.errors.get(name, "")})
+            if self.archive_midi_enabled:
+                stats = self.midi_archive.stats() if self.midi_archive else {}
+                error = self.errors.get("midi") or stats.get("error") or ""
+                if error:
+                    state = "Error"
+                elif self.stopped:
+                    state = "Saved"
+                elif self.stopping:
+                    state = "Saving"
+                elif self.midi_archive:
+                    state = "Recording" if stats.get("events") else "Listening"
+                else:
+                    state = "Ready"
+                events = self.folder/"midi-events.jsonl" if self.folder else None
+                rows.append({"id": "midi", "label": "MIDI archive", "file": "midi-tracks.mid", "state": state,
+                             "bytes": events.stat().st_size if events and events.exists() else 0,
+                             "progress": stats, "error": error})
             at = self.stopped or time.time()
             available = self.root if self.root.exists() else self.root.anchor
             return {"recording": bool(self.started and not self.stopped), "saving": self.stopping,
                     "seconds": max(0, at-self.started) if self.started else 0, "marks": self.marks,
                     "folder": str(self.folder or self.root), "free": shutil.disk_usage(available).free,
-                    "sources": rows, "midi": self.midi, "osc": self.osc}
+                    "sources": rows, "midi": self.midi, "osc": self.osc,
+                    "next_audio": "All native Zoom inputs" if self.multitrack else "Zoom Master L/R"}
 
 
 class MidiCaps(ctypes.Structure):
@@ -220,7 +332,10 @@ def midi_loop(recorder, commands, port):
 
     @callback_type
     def receive(_handle, event, _user, data, _time):
-        if event != 0x3C3 or data & 0xF0 != 0xB0:
+        if event != 0x3C3:
+            return
+        recorder.archive_midi_message(ports[port], data)
+        if data & 0xF0 != 0xB0:
             return
         control = (data >> 8) & 0x7F
         if control in CC:
@@ -314,6 +429,10 @@ def serve(recorder, port):
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 recorder.errors["c922"] = str(error)
 
+    if settings.remote_token_file:
+        token = bytes.fromhex(settings.remote_token_file.read_text(encoding="ascii").strip())
+        remote = RecorderRemote(recorder, commands, token, {"127.0.0.1", *settings.remote_peer})
+        threading.Thread(target=remote.serve, args=(settings.remote_bind, settings.remote_port), daemon=True).start()
     for target, target_args in (
         (dispatch, ()),
         (midi_loop, (recorder, commands, settings.midi)),
@@ -333,5 +452,16 @@ if __name__ == "__main__":
     parser.add_argument("--osc-port", type=int, default=19109)
     parser.add_argument("--osc-peer", action="append", default=[])
     parser.add_argument("--midi")
+    parser.add_argument("--multitrack", action="store_true", help="Record all native Zoom inputs on new takes")
+    parser.add_argument("--archive-midi", action="store_true", help="Record all short messages from the selected input")
+    parser.add_argument("--dmx-listen", help="Optional archival Art-Net listener, e.g. 127.0.0.1:19110")
+    parser.add_argument("--dmx-peer", help="Accept archive packets from this IPv4 address only")
+    parser.add_argument("--preview-fps", type=int, choices=(0, 1, 2, 4), default=0)
+    parser.add_argument("--remote-token-file", type=Path)
+    parser.add_argument("--remote-bind", default="127.0.0.1")
+    parser.add_argument("--remote-port", type=int, default=19111)
+    parser.add_argument("--remote-peer", action="append", default=[])
     settings = parser.parse_args()
-    serve(Recorder(settings.root, settings.adopt, settings.grabber), settings.port)
+    serve(Recorder(settings.root, settings.adopt, settings.grabber, multitrack=settings.multitrack,
+                   archive_midi=settings.archive_midi, dmx_listen=settings.dmx_listen,
+                   dmx_peer=settings.dmx_peer, preview_fps=settings.preview_fps), settings.port)

@@ -1,0 +1,14 @@
+{
+  "name": "Schema Recorder",
+  "manufacturer": "Schema Lab",
+  "version": "0.1.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "ScRc",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "file32": "VST/schema-recorder-arm32.so",
+
+  "description": "Native Schéma desktop recorder control, take status, and optional low-rate previews."
+}
