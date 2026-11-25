@@ -1,13 +1,14 @@
 """Generate the native MPC touch probe around the documented XYPad and Hold button."""
 
 import json
+import os
 from pathlib import Path
 import sys
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from stack_skin import StackSkin
+from stack_skin import COMPACT, EDGE_TILE_WIDTH, StackSkin, shell_frame, shell_mask, shell_masks
 
 
 def control(name, kind, data, rect, mapping=(), focus="No"):
@@ -35,9 +36,17 @@ def make_art(folder):
         draw.rounded_rectangle((x - 12, 313, x + 12, 339), 6, fill="#293e4b", outline="#6a9da2", width=2)
     page.save(folder / "touch-probe-background.png")
 
-    puck = Image.new("RGBA", (24, 24))
-    ImageDraw.Draw(puck).ellipse((1, 1, 22, 22), outline="#f4e4ad", width=3)
-    puck.save(folder / "touch-probe-puck.png")
+    Image.new("RGBA", (24, 24)).save(folder / "touch-probe-puck.png")
+    width, height = COMPACT.card_width, COMPACT.height
+    pad = EDGE_TILE_WIDTH * 2
+    shape = shell_mask(COMPACT, width, socket=1)
+    masks = shell_masks(shape, (pad, 0, pad + width * 2, height * 2))
+    card = shell_frame(masks, 3).resize((width, height), Image.Resampling.LANCZOS)
+    font_file = Path(os.environ["WINDIR"]) / "Fonts" / "segoeui.ttf"
+    face = ImageDraw.Draw(card)
+    face.text((12, 18), "MODIFY", font=ImageFont.truetype(str(font_file), 11), fill="#c8b4d5")
+    face.text((12, 32), "Gain", font=ImageFont.truetype(str(font_file), 20), fill="#e1eae3")
+    card.save(folder / "touch-probe-gain.png")
 
     for state, color in (("off", "#2a3930"), ("on", "#23463a")):
         lamp = Image.new("RGBA", (425, 56))
@@ -63,7 +72,8 @@ def build(package):
     controls.append(editor.artwork("Touch probe canvas", "0 0 1280 628", "touch-probe-background.png"))
     edge, x, y = (handles[name] for name in ("Pad Mouse Down", "Touch X", "Touch Y"))
     pad = control("XY pad", "XYPad", {"version": 1, "xPositionHandle": f"ResetOnGestureEnd/Parameter {x}",
-                                     "yPositionHandle": "Y", "image": "touch-probe-puck.png"}, "0 0 720 330")
+                                     "yPositionHandle": f"ResetOnGestureEnd/Parameter {y}",
+                                     "image": "touch-probe-puck.png"}, "0 0 720 330")
     clear = {"version": 1, "colour": "00000000", "image": ""}
     definition.append({"key": "schema_touch_pad", "value": {
         "version": 2, "actions": [{"version": 1, "onAction": "Mouse Down", "handler": "Toggle Switch",
@@ -72,7 +82,7 @@ def build(package):
         "ignoreMousePresses": False, "disableCoarseDataWheel": True, "componentsData": [pad],
     }})
     controls.append(control("XY probe surface", "schema_touch_pad", {"version": 1, "handleName": "Data"},
-                            "34 143 720 330", (("Y", y), ("Data", edge))))
+                            "34 143 720 330", (("Data", edge),)))
     hold = handles["Hold contact"]
     controls.append(control("Hold candidate", "Button", {
         "version": 2, "onImage": "touch-probe-hold-on.png", "offImage": "touch-probe-hold-off.png",
@@ -82,7 +92,7 @@ def build(package):
     readout = handles["XY events"]
     add = editor.add
     add("Probe heading", (14, 25, 739, 58), readout, "Stack touch probe", size=41)
-    add("Probe instructions", (14, 89, 740, 38), readout, "Pick up, drag across a seam, pause, then lift.", size=23)
+    add("Probe instructions", (14, 89, 740, 38), readout, "Drag Gain onto an input seam, then lift.", size=23)
     add("Pickup branch", (24, 506, 216, 57), handles["Pick up branch"], "Pick up branch", "Toggle Switch", size=26)
     add("Place branch", (250, 506, 215, 57), handles["Place explicitly"], "Place explicitly", "Toggle Switch", size=26)
     add("Cancel branch", (475, 506, 215, 57), handles["Cancel preview"], "Cancel", "Toggle Switch", size=26)
@@ -91,6 +101,14 @@ def build(package):
     for number, center in enumerate((171, 394, 617), start=1):
         add(f"Seam {number}", (center - 55, 235, 110, 45), seam, f"↓  {number}", size=34, centered=True,
             visible=((armed, 1, 2), (seam, number, 4)))
+    cols, rows = 17, 9
+    card_cell = handles["Gain card cell"]
+    for cell in range(cols * rows):
+        row, col = divmod(cell, cols)
+        x = max(34, min(754 - COMPACT.card_width, 34 + round(720 * col / (cols - 1)) - COMPACT.card_width // 2))
+        y = max(143, min(473 - COMPACT.height, 143 + round(330 * row / (rows - 1)) - COMPACT.height // 2))
+        add(f"Gain card {cell}", (x, y, COMPACT.card_width, COMPACT.height), card_cell,
+            visible=((card_cell, cell, cols * rows),), image="touch-probe-gain.png")
     add("Move candidate", (792, 47, 440, 46), readout, "Gesture readout", size=33)
     add("Live XY", (792, 109, 440, 52), readout, size=25)
     add("Live edges", (792, 169, 440, 52), handles["Edge events"], size=24)

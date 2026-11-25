@@ -31,6 +31,14 @@ Touch Probe 0.1.2 adds side-by-side plain and momentary native sliders. The mome
 
 Through the viewer, the plain slider retained 77 after release. The momentary slider wrote 77 then 0, and also reset when released beyond its bounds. The XY drag reached seam 3 at X=82, Y=50, then wrote X=0 with Y unchanged on lift. It also reset on release outside the right edge, after reporting X=100. Dragging to the left edge produced the same zero as a release, so the trace does not provide an unambiguous drop signal at that boundary. The probe still uses explicit placement while testing that ambiguity. Multitouch and the modifier’s physical hold timing are separate checks.
 
+## Draggable Gain card
+
+Touch Probe 0.1.3 paints the shared Schéma Gain card inside the native XY editor. Drag the card from its current position, move onto one of the three Add inputs, then lift. A valid drop moves the card to that seam. Releasing elsewhere returns it to its last placement. **Clear counters and preview** returns Gain to its original position.
+
+Both XY axes use direct `ResetOnGestureEnd` bindings. A single zero changes the preview. A pair of zeros within 12 ms completes the gesture and uses the last eligible seam. In the on-unit viewer test, Gain dropped onto seam 3. Dragging the placed block to the left edge cancelled and left it at seam 3. The bottom-left corner remains ambiguous because a drag can reach both zeros there without lifting. This experiment stays inside the disposable probe.
+
+On the physical Key 37 the card followed a finger and dropped on lift. The trace shows movement continuing after X reached zero while Y stayed nonzero. Across 13 captured lifts from eligible seams, both axes reset within 1 ms. The screenshot confirms the Gain block stayed placed after release.
+
 ## Build
 
 From the repository root, with the SDK, Python/Pillow and Zig installed:

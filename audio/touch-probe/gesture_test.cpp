@@ -28,6 +28,27 @@ static void testMove()
     assert(!move.armed && move.placed == 0);
 }
 
+static void testDropSignal()
+{
+    TouchMove move;
+    move.beginDrag(50, 83);
+    assert(move.dragging);
+    move.dragTo(81, 50, 100);
+    move.dragTo(0, 50, 120);
+    assert(move.dragging && move.placed == 0); // the left edge is still a drag
+    move.dragTo(50, 50, 160);
+    move.dragTo(0, 50, 200);
+    move.dragTo(0, 0, 200);
+    assert(!move.dragging && move.placed == 2);
+    move.beginDrag(50, 50);
+    assert(move.dragging); // pick up the same block at its new seam
+    move.dragTo(81, 50, 230);
+    move.dragTo(100, 50, 240);
+    move.dragTo(0, 50, 260);
+    move.dragTo(0, 0, 260);
+    assert(!move.dragging && move.placed == 2); // outside the right edge cancels
+}
+
 static void testBindings()
 {
     TouchProbe probe;
@@ -52,5 +73,6 @@ static void testBindings()
 int main()
 {
     testMove();
+    testDropSignal();
     testBindings();
 }

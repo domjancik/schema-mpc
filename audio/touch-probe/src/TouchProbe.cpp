@@ -8,7 +8,7 @@
 
 namespace {
 enum Parameter { X, Y, PadDown, Hold, PickUp, Place, Cancel, ClearTrace,
-                 Armed, Seam, LastPlacement, XYReadout, EdgeReadout, PlainSlider, ResetSlider };
+                 Armed, Seam, LastPlacement, XYReadout, EdgeReadout, PlainSlider, ResetSlider, CardCell };
 
 class TouchProbe final : public mpc::Plugin {
 public:
@@ -29,6 +29,7 @@ public:
         integer("edges", "Edge events", 1);
         integer("plain_slider", "Plain slider", 100);
         integer("reset_slider", "Reset slider", 100);
+        integer("card_cell", "Gain card cell", TouchMove::Columns * TouchMove::Rows - 1, move_.cardCell());
 #if defined(__linux__) && defined(__arm__)
         try { traceThread_ = std::thread([this] { drainTrace(); }); }
         catch (...) { mpc::log("schema-touch-dnd trace thread unavailable"); }
@@ -69,9 +70,13 @@ public:
         }
         if (index == X || index == Y) {
             (index == X ? xEvents_ : yEvents_)++;
-            move_.aim(getInt(X), getInt(Y));
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started_).count();
+            move_.dragTo(getInt(X), getInt(Y), ms);
         }
-        if (index == PadDown) ++padEvents_;
+        if (index == PadDown) {
+            ++padEvents_;
+            move_.beginDrag(getInt(X), getInt(Y));
+        }
         if (index == Hold) ++holdEvents_;
         if (index == PickUp) move_.arm();
         if (index == Place) move_.place();
@@ -82,6 +87,7 @@ public:
         publish(Armed, move_.armed);
         publish(Seam, move_.target);
         publish(LastPlacement, move_.placed);
+        publish(CardCell, move_.cardCell());
         if (index <= Hold || index == ClearTrace) {
             notifyHostParameterChanged(XYReadout);
             notifyHostParameterChanged(EdgeReadout);
@@ -113,6 +119,7 @@ public:
         xEvents_ = yEvents_ = padEvents_ = holdEvents_ = 0;
         publishing_ = true;
         for (int i = PadDown; i <= LastPlacement; ++i) publish(i, 0);
+        publish(CardCell, move_.cardCell());
         publishing_ = false;
     }
 
@@ -169,7 +176,7 @@ private:
         info.name = "Schema Touch Probe";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','T','d');
-        info.version = 102;
+        info.version = 103;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
