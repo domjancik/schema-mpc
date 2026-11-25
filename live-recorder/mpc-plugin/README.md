@@ -17,7 +17,7 @@ Use the same 16-byte key configured on the desktop recorder. Keep the actual key
 ## Controls
 
 - **Record** shows the connection, current take, elapsed time, markers, source states, and the desktop Zoom audio peak. Tap **Enable actions** and then **Start**, **Stop** or **Mark** within eight seconds. An action disarms the panel. Use the desktop recorder page to confirm where files are written and to edit richer take metadata.
-- **Preview** offers the screen or C922 camera at 1 or 2 fps. It starts off when the plug-in loads or the project is recalled. Each 12 × 8 frame uses four brightness levels. The public SDK supports a bundled filmstrip selected by parameter values. This uses one such control per cell. Native rendering and touch controls require a Key 37 check.
+- **Preview** offers the screen or C922 camera at 1 or 2 fps. It starts off when the plug-in loads or the project is recalled. Each 12 × 8 frame uses four brightness levels. The public SDK supports a bundled filmstrip selected by parameter values. This uses one such control per cell. The short hardware take produced both preview feeds. The Preview tab has yet to be exercised on the device.
 - The audio readout is a remote peak meter. The insert passes the MPC audio through untouched.
 
 Outbound control and preview polling run on a dedicated Linux worker. The audio callback only copies samples. A missing desktop or invalid configuration leaves the insert passing audio. The client sends each state-changing request once because a lost reply may correspond to an accepted command.
@@ -32,3 +32,8 @@ The build runs the wire codec tests and SDK ARM32 package validator. The Linux l
     .build/recorder-loopback-test ./.build/recorder-loopback.so
 
 The SDK host simulator's generic state comparison expects every parameter, including operational triggers, to round-trip exactly. Recorder clears action and preview state on recall. Verify that behavior with the Linux loopback test.
+
+
+## Key 37 hardware check
+
+Recorder 0.1.1 was discovered as Audio 001 insert 2 in pocketrecorder1125.xpj and reloaded after an MPC app restart. The native Record panel started and stopped a 13-second take. The saved files were readable H.264 from C922 and the MPC screen, plus a native 14-channel, 48 kHz float32 Zoom recording with zero dropped buffers. Screen Viewer evidence is stored with the desktop take dated 2026-11-25 21:42:51.

@@ -89,7 +89,10 @@ def record_page(editor, handles):
     add("Marker total", (496, 233, 211, 46), handles["Markers"], size=30)
 
     add("Desktop message", (38, 282, 685, 36), handles["Recorder message"], size=23)
-    button(editor, "Enable actions", "arm", (55, 337, 222, 53), arm)
+    add("Enable actions", (55, 337, 222, 53), arm, "Enable actions", "Toggle Switch",
+        visible=((arm, 0, 2),), size=22, centered=True, background="ff202a25", text_colour="ffe1eae3")
+    add("Disable actions", (55, 337, 222, 53), arm, "Actions enabled", "Toggle Switch",
+        visible=((arm, 1, 2),), size=22, centered=True, background="ff23463a", text_colour="ff72dec2")
     add("Record arm hint", (281, 337, 472, 53), link, "Enable, then choose an action", size=22,
         visible=((arm, 0, 2),))
     add("Record arm state", (281, 337, 472, 53), link, "Choose one action", size=22,
@@ -98,7 +101,8 @@ def record_page(editor, handles):
         rect = (55 + index * 226, 411, 216, 56)
         add(title + " disabled", rect, link, title, size=22, centered=True,
             visible=((arm, 0, 2),), background="ff202a25", text_colour="ff74877a")
-        button(editor, title, "action", rect, handles[name], visible=arm)
+        add(title, rect, handles[name], title, "Toggle Switch", visible=((arm, 1, 2),),
+            size=22, centered=True, background="ff26332c", text_colour="ffe1eae3")
 
     add("Sources heading", (804, 101, 410, 45), link, "CAPTURE SOURCES", size=21)
     for row, lane in enumerate(("Camera", "Zoom audio", "MPC screen", "USB MIDI", "USB-DMX", "Art-Net")):

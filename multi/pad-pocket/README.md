@@ -50,7 +50,7 @@ Run the wrapper to rediscover the exact Pocket Bluetooth port after its ALSA cli
 sh run-pocket.sh ./schema-pad-pocket --layout 3x3 --editor session
 ~~~
 
-The pilot's SD tools are in /media/MPC-KEYS-37/.schema-tools. The unit schema-pocket-session is transient and uses the Session editor profile. It survives an MPC app restart. Start it again after a full hardware reboot. Recorder button actions are optional; the editor-only service has no recorder token.
+The pilot's SD tools are in /media/MPC-KEYS-37/.schema-tools. The unit schema-pocket-session is transient and uses the Session editor profile. It survives an MPC app restart. After a full hardware reboot, reconnect the Pocket in MPC Bluetooth preferences and start the listener again. If execution from the SD card is denied during startup, copy the binary to executable temporary storage and use that absolute path in the wrapper. Recorder button actions are optional; the editor-only service has no recorder token.
 
 ## Native editor navigation
 
@@ -60,6 +60,7 @@ Run the listener with `--editor session` or `--editor audio` and one explicit AL
 - Fixtures mode selects by the Session fixture list, including from the Stack screen. The first eight slots cover its current eight-fixture limit.
 - An open picker, active branch move, or modal editor takes precedence over Pocket selection. Shift alternatives remain available as JSON events. Picker choices, graph edits, fixture creation and deletions require the native editor's controls.
 - Starting playback closes the selection socket. Audio Stack also turns Pads off. If the MPC itself is routing the same Pocket notes into a plug-in's pad editing inputs, remove that route for this profile.
+- On the physical Key 37, Pocket Stack mode changed the selected block from Dim to AttackDecay. Fixtures mode switched the active stack from Fixture 2 to Tap 1 dimmer after the Bluetooth reconnect.
 - The local Unix datagram accepts navigation only from the same effective Linux user. It carries no graph commands or network recorder token. If the listening plug-in is not armed, the controller reports that the editor is unavailable. JSON action emission continues independently.
 
 ## LEDs
