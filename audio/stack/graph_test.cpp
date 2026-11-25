@@ -31,7 +31,12 @@ static void testEditorAndState()
 {
     SchemaAudioStack instrument;
     instrument.prepare(44100, 512);
+    const auto fresh = audition(instrument);
+    instrument.setProgram(0);
+    assert(instrument.getInt(SpanFirst) == 1);
+    assert(instrument.getInt(SpanFirst + Columns) == 1);
     const auto initial = audition(instrument);
+    assert(initial == fresh);
     assert(std::any_of(initial.begin(), initial.end(), [](float sample) { return std::abs(sample) > .01f; }));
 
     // These are the parameter actions bound directly to the MPC touch targets.
@@ -45,6 +50,8 @@ static void testEditorAndState()
     instrument.set(Value, .75f);
     const auto edited = audition(instrument);
     assert(edited != modulated);
+    instrument.setProgram(0);
+    assert(audition(instrument) == edited);
     const auto saved = instrument.internalSaveState();
 
     SchemaAudioStack reopened;

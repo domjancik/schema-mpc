@@ -3,11 +3,13 @@
 Create and edit the graph from the native Stack tab. The starting patch is an oscillator into an ADSR. The bottom card feeds the instrument output, and cards above it feed its inputs. The screen follows the selected block and can pan a larger stack.
 
 - Tap a card or use Q1 to select a block. Q2 selects a property and Q3 edits its value. Q4 scrolls the graph vertically.
-- **Wrap** inserts a processor or combiner below the selected block. **Add input** attaches a source or a branch to a block with a free input. **Exchange** replaces a block while keeping compatible inputs.
+- **Insert below** inserts a processor or combiner below the selected block. **Add input** attaches a source or a branch to a block with a free input. **Exchange** replaces a block while keeping compatible inputs.
 - **Move branch** marks the selected branch. Select a destination and tap **Paste branch**. **Delete** removes a leaf or promotes a single input after confirmation. To remove a multi-input block, move or remove its inputs first.
 - **Create** includes a playable Oscillator, a free or tempo-synced LFO, and a MIDI value source for velocity, channel pressure or a chosen CC. **Modify** includes Gain, Envelope and multi-mode Filter. **Combine** includes Add and Multiply.
 
-Try wrapping Oscillator in Multiply, then adding an LFO to Multiply. This varies the oscillator's amplitude. Use two Oscillators feeding Multiply for ring modulation, or feed them to Add for a layer. Both are sample-by-sample signal operations. Use Envelope below a combination to shape the entire branch. Set up to 16 blocks per instrument instance, with eight MIDI voices.
+Select Oscillator, choose **Insert below**, and pick **Combine → Multiply**. Select Multiply and choose **Add input → Create → LFO** to modulate the oscillator's amplitude. Use two Oscillators feeding Multiply for ring modulation, or feed them to Add for a layer. Both are sample-by-sample signal operations. Use Envelope below a combination to shape the entire branch. Set up to 16 blocks per instrument instance, with eight MIDI voices.
+
+Audio and Schéma Session use the shared `stack_skin.py` renderer for card geometry, connector artwork, the property ruler, category buttons and graph commands. This Audio build uses the shared Detail grid.
 
 Project state stores the graph and each block's settings. This prototype supports a single-output tree with up to four children per combiner. Sample playback, audio input processing, shared branches, and block meters are outside this first version. The original fixed `Schema Audio` keeps its existing VST identity for previously saved projects.
 

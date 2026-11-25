@@ -1,6 +1,7 @@
 #include "mpc_plugin.h"
 #include "AudioStack.h"
 #include "dsp/voice.h"
+#include "../../../multi/stack_navigation.h"
 
 #include <cstdio>
 #include <mutex>
@@ -8,7 +9,8 @@
 using namespace schema_audio;
 
 namespace {
-constexpr int Columns = 3, Rows = 4, Cells = Columns * Rows, VoiceCount = 8;
+constexpr int Columns = 3, Rows = 3, Cells = 12, VoiceCount = 8;
+constexpr int StudMaskCount = 13, SocketCount = 6;
 enum Param {
     Level, Block, Field, Value, Scroll, Previous, Next, PreviousField, NextField,
     AddInput, Wrap, Exchange, Remove, Mark, Paste, Cancel, Category,
@@ -17,10 +19,21 @@ enum Param {
     Left, Right, Up, Down, ChoiceFirst, ChoiceEnd = ChoiceFirst + 8,
     CellFirst = ChoiceEnd, SpanFirst = CellFirst + Cells, StyleFirst = SpanFirst + Cells,
     StudFirst = StyleFirst + Cells, SocketFirst = StudFirst + Cells, ClipFirst = SocketFirst + Cells,
+    CreateTab = ClipFirst + Cells, ModifyTab, CombineTab, PropertyCount, PropertyCursor,
+    PropertyLabelFirst, CardValueFirst = PropertyLabelFirst + 4, SeamFirst = CardValueFirst + Cells * 3,
+    PickerActive = SeamFirst + Cells,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
 enum class Message { None, Full, Incompatible, MoveReady };
+
+int studFrame(int mask)
+{
+    int frame = 0;
+    for (int value = 0; value < mask; ++value)
+        if (!(value & (value >> 1))) ++frame;
+    return frame;
+}
 
 std::string propertyText(const Node& node, int field)
 {
@@ -67,21 +80,30 @@ public:
         for (const char* name : {"Selection name", "Field name", "Field value", "Status", "Edit mode"})
             addFlag(name);
         addParam(intParam("catalog_mode", "Catalog mode", 0, 4, 0));
-        addParam(intParam("catalog_category", "Catalog category", 0, 2, 0));
+        addParam(intParam("catalog_category", "Catalog category", 0, 3, 0));
         for (const char* name : {"Has selection", "Has property", "Has add", "Has remove", "Can paste",
                                  "Can mark", "More above", "More below", "More left", "More right",
                                  "Pan left", "Pan right", "Pan up", "Pan down"})
             addFlag(name);
         for (int type = 1; type <= 8; ++type) addFlag(definition(static_cast<Kind>(type)).name);
-        for (const auto& group : {std::pair{"card", 1}, {"span", Columns}, {"style", 5},
-                                  {"studs", 31}, {"socket", 5}, {"clip", 3}})
+        for (const auto& group : {std::pair{"card", 1}, {"span", Columns}, {"style", 7},
+                                  {"studs", 8 * StudMaskCount - 1}, {"socket", 8 * SocketCount - 1}, {"clip", 24}})
             for (int i = 0; i < Cells; ++i)
                 addParam(intParam((std::string(group.first) + std::to_string(i)).c_str(),
                     (std::string(group.first) + " " + std::to_string(i)).c_str(), 0, group.second, 0));
 
-        std::vector<float> defaults;
-        for (int index = 0; index < numParams(); ++index) defaults.push_back(param(index).def);
-        addProgram("Audio Stack", std::move(defaults));
+        for (const char* name : {"Show Create", "Show Modify", "Show Combine"}) addFlag(name);
+        addParam(intParam("field_count", "Property count", 0, 32, 0));
+        addParam(intParam("field_cursor", "Property cursor", 0, 208, 0));
+        for (int i = 0; i < 4; ++i) addFlag(("Property label " + std::to_string(i)).c_str());
+        for (int i = 0; i < Cells * 3; ++i) addFlag(("Card value " + std::to_string(i)).c_str());
+        for (int i = 0; i < Cells; ++i)
+            addParam(intParam(("seam" + std::to_string(i)).c_str(),
+                ("Selected seam " + std::to_string(i)).c_str(), 0, SocketCount - 1, 0));
+        addFlag("Picker active");
+        // The graph owns its defaults. VST preset selection must not write to the
+        // editor's action, cursor, property value, or derived display parameters.
+        addProgram("Audio Stack", {});
 
         selected_ = graph_.add(-1, Kind::Oscillator);
         graph_.wrap(selected_, Kind::Envelope);
@@ -149,7 +171,8 @@ public:
 
     void parameterChanged(int index, float value) override
     {
-        if (index == Level || (index >= CatalogMode && index < Left) || index >= SpanFirst)
+        if (index == Level || (index >= CatalogMode && index < Left) ||
+            (index >= SpanFirst && index < CreateTab) || index >= PropertyCount)
             return;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
         if (publishing_ || !std::isfinite(value)) return;
@@ -166,12 +189,25 @@ public:
 
     bool formatValue(int index, float, std::string& result) override
     {
+        const bool card = index >= CellFirst && index < SpanFirst;
+        const bool cardValue = index >= CardValueFirst && index < SeamFirst;
+        const bool propertyLabel = index >= PropertyLabelFirst && index < CardValueFirst;
         if (!(index == SelectedName || index == FieldName || index == FieldValue || index == Status ||
-              index == Editing || (index >= CellFirst && index < SpanFirst))) return false;
+              index == Editing || card || cardValue || propertyLabel)) return false;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
-        if (index >= CellFirst) {
+        if (card) {
             const int node = visible_[index - CellFirst];
             result = graph_.contains(node) ? definition(graph_.nodes[node].kind).name : "";
+        } else if (cardValue) {
+            const int offset = index - CardValueFirst;
+            const int node = visible_[offset / 3];
+            const int field = offset % 3;
+            result = graph_.contains(node) && field < definition(graph_.nodes[node].kind).count
+                ? propertyText(graph_.nodes[node], field) : "";
+        } else if (propertyLabel) {
+            const int field = index - PropertyLabelFirst;
+            const auto& type = definition(selected_ < 0 ? Kind::Empty : graph_.nodes[selected_].kind);
+            result = field < type.count ? type.properties[field].name : "";
         } else if (index == Status) {
             switch (message_) {
             case Message::None: result.clear(); break;
@@ -180,7 +216,7 @@ public:
             case Message::MoveReady: result = "Select a destination, then tap Paste"; break;
             }
         } else if (index == Editing) {
-            result = std::array{"", "Add input", "Wrap with", "Exchange for", "Delete block?"}[static_cast<int>(edit_)];
+            result = std::array{"", "Add input", "Insert below", "Exchange block", "Delete block?"}[static_cast<int>(edit_)];
         } else if (graph_.contains(selected_)) {
             const auto& node = graph_.nodes[selected_];
             const auto& type = definition(node.kind);
@@ -335,7 +371,7 @@ private:
 
     static int zone(float value, int count)
     {
-        return std::clamp(static_cast<int>(value * count), 0, std::max(0, count - 1));
+        return stackZoneAt(value, count);
     }
 
     void show(int index, float value)
@@ -406,6 +442,9 @@ private:
             edit_ = Edit::None;
             marked_ = -1;
             message_ = Message::None;
+        } else if (index >= CreateTab && index <= CombineTab) {
+            show(Category, static_cast<float>(index - CreateTab));
+            show(CatalogCategory, get(Category));
         } else if (index >= ChoiceFirst && index < ChoiceEnd) {
             if (edit_ != Edit::None && edit_ != Edit::Remove)
                 choose(static_cast<Kind>(index - ChoiceFirst + 1));
@@ -472,7 +511,7 @@ private:
         visible_.fill(-1);
         offsetX_ = std::clamp(offsetX_, 0, std::max(0, columns_ - Columns));
         offsetY_ = std::clamp(offsetY_, 0, std::max(0, rows_ - Rows));
-        std::array<int, Cells> spans{}, styles{}, studs{}, sockets{}, clips{};
+        std::array<int, Cells> spans{}, styles{}, studs{}, sockets{}, clips{}, seams{};
         for (int i = 0; i < count_; ++i) {
             const int index = order_[i];
             const auto& tile = tiles_[index];
@@ -487,6 +526,7 @@ private:
             const int socket = 2 * (tile.x - left) + tile.width - 1;
             if (graph_.nodes[index].parent >= 0 && socket >= 0 && socket < spans[cell] * 2 - 1)
                 sockets[cell] = socket + 1;
+            if (index == selected_) seams[cell] = sockets[cell];
             std::array<int, 4> inputs{};
             const int count = graph_.children(index, inputs);
             for (int child = 0; child < count; ++child) {
@@ -498,10 +538,12 @@ private:
         for (int cell = 0; cell < Cells; ++cell) {
             show(SpanFirst + cell, static_cast<float>(spans[cell]));
             show(StyleFirst + cell, static_cast<float>(styles[cell]));
-            show(StudFirst + cell, static_cast<float>(studs[cell]));
-            show(SocketFirst + cell, static_cast<float>(sockets[cell]));
-            show(ClipFirst + cell, static_cast<float>(clips[cell]));
+            show(StudFirst + cell, static_cast<float>(styles[cell] * StudMaskCount + studFrame(studs[cell])));
+            show(SocketFirst + cell, static_cast<float>(styles[cell] * SocketCount + sockets[cell]));
+            show(ClipFirst + cell, static_cast<float>(clips[cell] ? 1 + (clips[cell] - 1) * 8 + styles[cell] : 0));
+            show(SeamFirst + cell, static_cast<float>(seams[cell]));
             notifyHostParameterChanged(CellFirst + cell);
+            for (int field = 0; field < 3; ++field) notifyHostParameterChanged(CardValueFirst + cell * 3 + field);
         }
         std::array<int, 4> children{};
         const int inputs = graph_.children(selected_, children);
@@ -517,6 +559,10 @@ private:
         show(MoreLeft, offsetX_ > 0);
         show(MoreRight, offsetX_ + Columns < columns_);
         show(CatalogMode, static_cast<float>(edit_));
+        show(PickerActive, edit_ == Edit::Add || edit_ == Edit::Wrap || edit_ == Edit::Exchange);
+        show(PropertyCount, static_cast<float>(type.count));
+        show(PropertyCursor, std::round(get(Field) * 208.f));
+        for (int field = 0; field < 4; ++field) notifyHostParameterChanged(PropertyLabelFirst + field);
         for (int handle : {SelectedName, FieldName, FieldValue, Status, Editing})
             notifyHostParameterChanged(handle);
     }
