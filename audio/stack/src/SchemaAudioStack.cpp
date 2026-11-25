@@ -37,6 +37,7 @@ enum Param {
     OverviewActivityFirst = OverviewClipFirst + OverviewCells,
     ScopeFirst = OverviewActivityFirst + OverviewCells,
     ScopeBankFirst = ScopeFirst + ScopeColumns,
+    SlotDial = ScopeBankFirst + ScopeColumns, SlotPosition, NextSlot, HasSlots,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -130,6 +131,10 @@ public:
         addGridParams("Overview activity", OverviewCells, 37);
         addGridParams("Scope column", ScopeColumns, ScopeFrames - 1);
         addGridParams("Scope bank", ScopeColumns, ScopeBanks - 1);
+        addParam(intParam("input_slot", "Input slot", 0, 2 * StackDial::Center, StackDial::Center));
+        addFlag("Slot position");
+        addFlag("Next slot");
+        addFlag("Has slots");
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -235,13 +240,25 @@ public:
         const bool overviewHit = index >= OverviewHitFirst && index < OverviewSpanFirst;
         if (index == Level || (index >= CatalogMode && index < Left) ||
             (index >= SpanFirst && index < CreateTab) || (index >= PropertyCount && index < Zoom) ||
-            (index >= ScopeKind && !overviewHit))
+            (index >= ScopeKind && !overviewHit && index != SlotDial && index != NextSlot))
             return;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
         if (publishing_ || !std::isfinite(value)) return;
         publishing_ = true;
         if (index == Zoom) {
             followSelection();
+        } else if (index == SlotDial) {
+            if (edit_ == Edit::None && slotLimit_ > 0) {
+                slotDial_.move(static_cast<int>(value));
+                const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                const int step = slotDial_.take(now);
+                if (step) {
+                    slot_ = stackStep(slot_, slotLimit_, step);
+                    slotDial_.recenter();
+                    show(SlotDial, StackDial::Center);
+                }
+            }
         } else if (index == Block || index == Field || index == Value || index == Scroll || index == Category) {
             adjust(index, value);
         } else if (index != Live && index != ScopeEnabled && value >= .5f) {
@@ -259,7 +276,8 @@ public:
         const bool cardValue = index >= CardValueFirst && index < SeamFirst;
         const bool propertyLabel = index >= PropertyLabelFirst && index < CardValueFirst;
         if (!(index == SelectedName || index == FieldName || index == FieldValue || index == Status ||
-              index == Editing || card || overviewCard || cardValue || propertyLabel)) return false;
+              index == Editing || index == SlotPosition || index == SlotDial ||
+              card || overviewCard || cardValue || propertyLabel)) return false;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
         if (card || overviewCard) {
             const int node = visible_[index - (card ? CellFirst : OverviewHitFirst)];
@@ -274,6 +292,8 @@ public:
             const int field = index - PropertyLabelFirst;
             const auto& type = definition(selected_ < 0 ? Kind::Empty : graph_.nodes[selected_].kind);
             result = field < type.count ? type.properties[field].name : "";
+        } else if (index == SlotPosition || index == SlotDial) {
+            result = slot_ == slotLimit_ ? "After inputs" : "Before input " + std::to_string(slot_ + 1);
         } else if (index == Status) {
             switch (message_) {
             case Message::None: result.clear(); break;
@@ -309,6 +329,7 @@ public:
         marked_ = -1;
         message_ = Message::None;
         offsetX_ = offsetY_ = 0;
+        slotOwner_ = -2;
         commit();
     }
 
@@ -363,7 +384,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 102;
+        info.version = 103;
         return info;
     }
 
@@ -563,6 +584,8 @@ private:
                 const int count = definition(graph_.nodes[selected_].kind).count;
                 field_ = std::clamp(field_ + (index == NextField ? 1 : -1), 0, std::max(0, count - 1));
                 centerSelection();
+            } else if (index == NextSlot) {
+                slot_ = (slot_ + 1) % (slotLimit_ + 1);
             } else if (index == AddInput || (selected_ >= 0 && (index == Wrap || index == Exchange))) {
                 edit_ = index == AddInput ? Edit::Add : index == Wrap ? Edit::Wrap : Edit::Exchange;
                 show(Category, index == Wrap ? 1.f : 0.f);
@@ -572,7 +595,7 @@ private:
                 marked_ = selected_;
                 message_ = Message::MoveReady;
             } else if (index == Paste && marked_ >= 0) {
-                if (graph_.move(marked_, selected_)) {
+                if (graph_.move(marked_, selected_, slot_)) {
                     selected_ = marked_;
                     marked_ = -1;
                     message_ = Message::None;
@@ -588,7 +611,7 @@ private:
     void choose(Kind kind)
     {
         int result = -1;
-        if (edit_ == Edit::Add) result = graph_.add(selected_, kind);
+        if (edit_ == Edit::Add) result = graph_.add(selected_, kind, slot_);
         else if (edit_ == Edit::Wrap) result = graph_.wrap(selected_, kind);
         else if (edit_ == Edit::Exchange && graph_.exchange(selected_, kind)) result = selected_;
         if (result < 0) {
@@ -647,6 +670,15 @@ private:
         std::array<int, 4> children{};
         const int inputs = graph_.children(selected_, children);
         const auto& type = definition(selected_ < 0 ? Kind::Empty : graph_.nodes[selected_].kind);
+        slotLimit_ = selected_ >= 0 ? inputs : 0;
+        if (slotOwner_ != selected_) {
+            slotOwner_ = selected_;
+            slot_ = slotLimit_;
+            slotDial_.clear();
+            show(SlotDial, StackDial::Center);
+        }
+        slot_ = std::min(slot_, slotLimit_);
+        show(HasSlots, type.inputs > 0);
         show(HasSelection, selected_ >= 0);
         show(HasField, type.count > 0);
         show(HasAdd, count_ < Capacity && (selected_ < 0 || inputs < type.inputs));
@@ -663,7 +695,7 @@ private:
         show(PropertyCursor, std::round(get(Field) * 208.f));
         updateProbe();
         for (int field = 0; field < 4; ++field) notifyHostParameterChanged(PropertyLabelFirst + field);
-        for (int handle : {SelectedName, FieldName, FieldValue, Status, Editing})
+        for (int handle : {SelectedName, FieldName, FieldValue, Status, Editing, SlotPosition, SlotDial})
             notifyHostParameterChanged(handle);
     }
 
@@ -726,6 +758,8 @@ private:
     std::array<int, Capacity> order_{};
     std::array<int, OverviewCells> visible_{};
     int selected_ = -1, marked_ = -1, field_ = 0;
+    int slot_ = 0, slotLimit_ = 0, slotOwner_ = -2;
+    StackDial slotDial_;
     int columns_ = 1, rows_ = 1, count_ = 0, offsetX_ = 0, offsetY_ = 0;
     bool publishing_ = false;
     Edit edit_ = Edit::None;

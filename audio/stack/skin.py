@@ -14,7 +14,7 @@ from stack_skin import (DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_
 
 
 def scope_art(folder, columns):
-    column_width, height = 5, 68
+    column_width, height = 5, 48
     width = column_width * columns
     background = Image.new("RGB", (width, height), "#121b17")
     draw = ImageDraw.Draw(background)
@@ -61,7 +61,7 @@ def patch(package):
     bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
               "whenVisible": "Always", "boundsType": "Absolute", "additionalInvalidatingHandles": []}
     controls.clear()
-    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 600"]
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 540"]
     params = json.loads((package.parent / "params.json").read_text(encoding="utf-8"))["params"]
     handles = {param["name"]: param["index"] for param in params}
     editor = StackSkin(controls, definitions, bounds)
@@ -136,20 +136,21 @@ def patch(package):
     add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), handles["Value"],
         action="Q-Link", visible=editable, slider="wide")
 
+    editor.slot(handles["Slot position"], handles["Next slot"], (*pane, flag("Has slots")))
     for shown, caption in enumerate(("Show scope", "Hide scope")):
-        add(caption, (1070, 324, 151, 34), handles["Show scope"], caption, "Toggle Switch",
+        add(caption, (1070, 550, 151, 26), handles["Show scope"], caption, "Toggle Switch",
             visible=(*pane, flag("Live feedback"), flag("Has selection"), flag("Show scope", shown)), size=21.)
     scope_columns = [p for p in params if p["name"].startswith("Scope column ")]
     bank_params = [p for p in params if p["name"].startswith("Scope bank ")]
     column_width, height, bank_count, frame_count = scope_art(folder, len(scope_columns))
     signal = (*pane, flag("Live feedback"), flag("Show scope"), flag("Has selection"))
     for kind, caption in enumerate(("Signal · 10 ms", "Control · 800 ms"), start=1):
-        add(caption, (798, 324, 258, 34), handles["Scope kind 0"], caption,
+        add(caption, (798, 550, 258, 26), handles["Scope kind 0"], caption,
             visible=(*signal, flag("Scope kind 0", kind, 3)), size=22.)
-    add("Scope grid", (818, 359, column_width * len(scope_columns), height), handles["Scope kind 0"],
+    add("Scope grid", (818, 576, column_width * len(scope_columns), height), handles["Scope kind 0"],
         visible=signal, image="audio-scope-grid.png")
     for column, (point, band) in enumerate(zip(scope_columns, bank_params, strict=True)):
-        rect = f"{818 + column * column_width} 359 {column_width} {height}"
+        rect = f"{818 + column * column_width} 576 {column_width} {height}"
         for bank in range(bank_count):
             segment = editor.artwork(f"Waveform {column}.{bank}", rect,
                                      f"audio-scope-segment-{bank}.png", "Data", frame_count)
@@ -167,7 +168,7 @@ def patch(package):
                     (handles["Mark branch"], (flag("Can mark"),)),
                     (handles["Delete"], (flag("Has remove"), flag("Can paste", 0))),
                     (handles["Paste branch"], (flag("Can paste"),)), (handles["Cancel"], (flag("Can paste"),)))
-    add("Status", (796, 557, 444, 42), handles["Status"], size=23.)
+    add("Status", (796, 326, 444, 38), handles["Status"], visible=pane, size=23.)
 
     editor.categories([handles[f"Show {name}"] for name in ("Create", "Modify", "Combine")],
                       handles["Catalog category"], (flag("Picker active"),))
@@ -181,7 +182,7 @@ def patch(package):
             for row, name in enumerate(names):
                 add(f"Catalog {mode} {name}", (796, 202 + row * 61, 444, 55), handles[name], name, "Toggle Switch",
                     visible=(*picker, flag("Catalog category", category, 4)), size=29.)
-        add(f"Cancel picker {mode}", (1118, 518, 122, 55), handles["Cancel"], "Cancel", "Toggle Switch",
+        add(f"Cancel picker {mode}", (1118, 493, 122, 55), handles["Cancel"], "Cancel", "Toggle Switch",
             visible=picker)
 
     confirm = (flag("Catalog mode", 4, 5),)

@@ -469,6 +469,11 @@ class StackSkin:
             self.add(caption, (352, 18, 172, 50), overview_handle, caption, "Toggle Switch",
                      visible=((overview_handle, step, 2),))
 
+    def slot(self, position, next_slot, visible):
+        self.add("Slot label", (796, 370, 132, 46), position, "Q4   Slot", visible=visible)
+        self.add("Slot next", (1100, 370, 140, 46), next_slot, "Next slot", "Toggle Switch", visible=visible)
+        self.add("Slot value", (910, 370, 183, 46), position, visible=visible, size=21.0)
+
     def commands(self, pane, attach, wrap, exchange, mark, remove, paste, cancel):
         for name, label, rect, handle, conditions in (
             ("Add input", "Add input", (796, 428, 139, 54), *attach),

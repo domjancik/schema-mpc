@@ -59,6 +59,7 @@ struct Node {
     int parent = -1;
     uint32_t generation = 0;
     std::array<float, 4> value{};
+    uint8_t slot = 0;
 };
 
 struct Program {
@@ -85,22 +86,29 @@ public:
     {
         int count = 0;
         for (int i = 0; i < Capacity; ++i)
-            if (contains(i) && nodes[i].parent == parent && count < static_cast<int>(result.size()))
-                result[count++] = i;
+            if (contains(i) && nodes[i].parent == parent) {
+                result[nodes[i].slot] = i;
+                ++count;
+            }
         return count;
     }
 
-    int add(int parent, Kind kind)
+    int add(int parent, Kind kind, int slot = -1)
     {
         const int index = freeSlot();
         if (index < 0 || kind == Kind::Empty) return -1;
         if (parent == -1) {
             if (root >= 0) return -1;
             root = index;
-        } else if (!hasRoom(parent)) {
-            return -1;
+            assign(index, -1, kind);
+        } else {
+            if (!contains(parent)) return -1;
+            std::array<int, 4> inputs{};
+            const int count = children(parent, inputs);
+            if (count >= definition(nodes[parent].kind).inputs || slot > count) return -1;
+            assign(index, -1, kind);
+            insert(index, parent, slot < 0 ? count : slot);
         }
-        assign(index, parent, kind);
         return index;
     }
 
@@ -108,9 +116,10 @@ public:
     {
         const int wrapper = freeSlot();
         if (wrapper < 0 || !contains(index) || definition(kind).inputs == 0) return -1;
-        assign(wrapper, nodes[index].parent, kind);
+        assign(wrapper, nodes[index].parent, kind, nodes[index].slot);
         if (root == index) root = wrapper;
         nodes[index].parent = wrapper;
+        nodes[index].slot = 0;
         return wrapper;
     }
 
@@ -119,18 +128,26 @@ public:
         std::array<int, 4> inputs{};
         if (!contains(index) || kind == Kind::Empty || children(index, inputs) > definition(kind).inputs)
             return false;
-        if (nodes[index].kind != kind) assign(index, nodes[index].parent, kind);
+        if (nodes[index].kind != kind) assign(index, nodes[index].parent, kind, nodes[index].slot);
         return true;
     }
 
-    bool move(int branch, int destination)
+    bool move(int branch, int destination, int slot = -1)
     {
         if (!contains(branch) || branch == root || !contains(destination)) return false;
-        if (nodes[branch].parent == destination) return true;
-        if (!hasRoom(destination)) return false;
+        const auto& node = nodes[branch];
+        const bool sameParent = node.parent == destination;
+        if (sameParent && slot < 0) return true;
+        std::array<int, 4> inputs{};
+        const int count = children(destination, inputs);
+        if (slot > count || (!sameParent && count >= definition(nodes[destination].kind).inputs))
+            return false;
         for (int parent = destination; parent >= 0; parent = nodes[parent].parent)
             if (parent == branch) return false;
-        nodes[branch].parent = destination;
+        if (slot < 0) slot = count;
+        if (sameParent && node.slot < slot) --slot;
+        detach(branch);
+        insert(branch, destination, slot);
         return true;
     }
 
@@ -140,7 +157,12 @@ public:
         std::array<int, 4> inputs{};
         const int count = children(index, inputs);
         if (count > 1) return false;
-        if (count == 1) nodes[inputs[0]].parent = nodes[index].parent;
+        if (count == 1) {
+            nodes[inputs[0]].parent = nodes[index].parent;
+            nodes[inputs[0]].slot = nodes[index].slot;
+        } else if (root != index) {
+            detach(index);
+        }
         if (root == index) root = count == 1 ? inputs[0] : -1;
         nodes[index] = {};
         return true;
@@ -155,10 +177,11 @@ public:
 
     std::vector<uint8_t> encode() const
     {
-        std::vector<uint8_t> result{'S', 'A', 'G', 1};
+        std::vector<uint8_t> result{'S', 'A', 'G', 2};
         for (const auto& node : nodes) {
             result.push_back(static_cast<uint8_t>(node.kind));
             result.push_back(static_cast<uint8_t>(node.parent + 1));
+            result.push_back(node.slot);
             for (float value : node.value) {
                 uint32_t bits = 0;
                 std::memcpy(&bits, &value, sizeof(bits));
@@ -171,15 +194,25 @@ public:
 
     bool decode(const uint8_t* bytes, size_t size)
     {
-        if (size != 4 + Capacity * 18 || std::memcmp(bytes, "SAG\x01", 4) != 0) return false;
+        const bool legacy = size == 4 + Capacity * 18 && std::memcmp(bytes, "SAG\x01", 4) == 0;
+        if (!legacy && (size != 4 + Capacity * 19 || std::memcmp(bytes, "SAG\x02", 4) != 0))
+            return false;
         Graph candidate;
+        std::array<int, Capacity> counts{}, slots{};
         candidate.generation_ = generation_;
         bytes += 4;
         for (int index = 0; index < Capacity; ++index) {
             if (bytes[0] > static_cast<int>(Kind::Multiply) || bytes[1] > Capacity) return false;
             const Kind kind = static_cast<Kind>(*bytes++);
             const int parent = *bytes++ - 1;
-            candidate.assign(index, parent, kind);
+            const int slot = legacy ? (kind != Kind::Empty && parent >= 0 ? counts[parent] : 0) : *bytes++;
+            if (slot >= 4 || ((kind == Kind::Empty || parent < 0) && slot != 0)) return false;
+            if (kind != Kind::Empty && parent >= 0) {
+                ++counts[parent];
+                if (slots[parent] & (1 << slot)) return false;
+                slots[parent] |= 1 << slot;
+            }
+            candidate.assign(index, kind == Kind::Empty ? -1 : parent, kind, slot);
             auto& node = candidate.nodes[index];
             for (int field = 0; field < 4; ++field) {
                 uint32_t bits = 0;
@@ -198,10 +231,9 @@ public:
         }
         for (int index = 0; index < Capacity; ++index) {
             if (!candidate.contains(index)) continue;
-            int children = 0;
-            for (int i = 0; i < Capacity; ++i)
-                if (candidate.contains(i) && candidate.nodes[i].parent == index) ++children;
-            if (children > definition(candidate.nodes[index].kind).inputs) return false;
+            const int count = counts[index];
+            if (count > definition(candidate.nodes[index].kind).inputs || slots[index] != (1 << count) - 1)
+                return false;
             int ancestor = index;
             for (int depth = 0; ancestor != candidate.root; ++depth) {
                 if (depth >= Capacity || !candidate.contains(ancestor)) return false;
@@ -223,16 +255,28 @@ private:
         return -1;
     }
 
-    bool hasRoom(int index) const
-    {
-        std::array<int, 4> inputs{};
-        return contains(index) && children(index, inputs) < definition(nodes[index].kind).inputs;
-    }
-
-    void assign(int index, int parent, Kind kind)
+    void detach(int index)
     {
         auto& node = nodes[index];
-        node = {kind, parent, ++generation_, {}};
+        for (auto& sibling : nodes)
+            if (sibling.parent == node.parent && sibling.slot > node.slot && sibling.kind != Kind::Empty)
+                --sibling.slot;
+        node.parent = -1;
+    }
+
+    void insert(int index, int parent, int slot)
+    {
+        for (auto& sibling : nodes)
+            if (sibling.parent == parent && sibling.slot >= slot && sibling.kind != Kind::Empty)
+                ++sibling.slot;
+        nodes[index].parent = parent;
+        nodes[index].slot = static_cast<uint8_t>(slot);
+    }
+
+    void assign(int index, int parent, Kind kind, int slot = 0)
+    {
+        auto& node = nodes[index];
+        node = {kind, parent, ++generation_, {}, static_cast<uint8_t>(slot)};
         const auto& type = definition(kind);
         for (int i = 0; i < type.count; ++i) node.value[i] = type.properties[i].initial;
     }

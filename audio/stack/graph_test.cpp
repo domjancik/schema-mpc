@@ -68,6 +68,90 @@ static void testEditorAndState()
     assert(name == "LFO" || name == "Oscillator" || name == "Envelope");
 }
 
+static void testInputSlots()
+{
+    SchemaAudioStack instrument;
+    const auto choose = [&](Kind kind) {
+        instrument.set(ChoiceFirst + static_cast<int>(kind) - 1, 1);
+    };
+    const auto slotLabel = [&](const char* expected) {
+        std::string label;
+        assert(instrument.formatValue(SlotPosition, 0, label) && label == expected);
+    };
+    const auto cardLabel = [](SchemaAudioStack& plugin, int cell, const char* expected) {
+        std::string label;
+        assert(plugin.formatValue(CellFirst + cell, 0, label) && label == expected);
+    };
+
+    instrument.set(Wrap, 1);
+    choose(Kind::Multiply);
+    slotLabel("After inputs");
+    instrument.set(NextSlot, 1);
+    slotLabel("Before input 1");
+    instrument.set(AddInput, 1);
+    choose(Kind::Lfo);
+    cardLabel(instrument, 0, "LFO");
+    cardLabel(instrument, 1, "Oscillator");
+
+    instrument.set(Mark, 1);
+    instrument.set(CellFirst + Columns, 1);
+    slotLabel("After inputs");
+    instrument.set(Paste, 1);
+    cardLabel(instrument, 0, "Oscillator");
+    cardLabel(instrument, 1, "LFO");
+    instrument.set(CellFirst + Columns, 1);
+    instrument.set(SlotDial, StackDial::Center - 1);
+    slotLabel("Before input 2");
+
+    instrument.set(AddInput, 1);
+    choose(Kind::Midi);
+    cardLabel(instrument, 1, "MIDI");
+    cardLabel(instrument, 2, "LFO");
+    const auto state = instrument.internalSaveState();
+    SchemaAudioStack restored;
+    assert(restored.internalLoadState(state.data(), state.size()));
+    cardLabel(restored, 0, "Oscillator");
+    cardLabel(restored, 1, "MIDI");
+    cardLabel(restored, 2, "LFO");
+}
+
+static void testOrderedGraphState()
+{
+    Graph graph;
+    const int parent = graph.add(-1, Kind::Add);
+    const int first = graph.add(parent, Kind::Oscillator);
+    const int second = graph.add(parent, Kind::Lfo, 0);
+    const int third = graph.add(parent, Kind::Midi, 1);
+    std::array<int, 4> inputs{};
+    assert(graph.children(parent, inputs) == 3);
+    assert(inputs[0] == second && inputs[1] == third && inputs[2] == first);
+    const int wrapper = graph.wrap(third, Kind::Gain);
+    assert(graph.exchange(wrapper, Kind::Envelope));
+    assert(graph.children(parent, inputs) == 3 && inputs[1] == wrapper);
+    assert(graph.erase(wrapper));
+    assert(graph.children(parent, inputs) == 3 && inputs[1] == third);
+    assert(graph.erase(second));
+    assert(graph.children(parent, inputs) == 2 && inputs[0] == third && inputs[1] == first);
+
+    const auto current = graph.encode();
+    std::vector<uint8_t> legacy{'S', 'A', 'G', 1};
+    for (size_t record = 4; record < current.size(); record += 19) {
+        legacy.insert(legacy.end(), current.begin() + record, current.begin() + record + 2);
+        legacy.insert(legacy.end(), current.begin() + record + 3, current.begin() + record + 19);
+    }
+    Graph restored;
+    assert(restored.decode(legacy.data(), legacy.size()));
+    assert(restored.children(parent, inputs) == 2 && inputs[0] == first && inputs[1] == third);
+    assert(restored.decode(current.data(), current.size()));
+    assert(restored.children(parent, inputs) == 2 && inputs[0] == third && inputs[1] == first);
+    auto corrupt = current;
+    corrupt[4 + third * 19 + 2] = 1;
+    assert(!restored.decode(corrupt.data(), corrupt.size()));
+    corrupt[4 + third * 19 + 2] = 3;
+    assert(!restored.decode(corrupt.data(), corrupt.size()));
+    assert(restored.encode() == current);
+}
+
 static bool testFeedbackAndZoom()
 {
     if (ScopeColumns < 80 || ScopeLevels < 24) {
@@ -92,6 +176,10 @@ static bool testFeedbackAndZoom()
             if (instrument.param(i).name == name) return i;
         return -1;
     };
+    if (handle("Input slot") < 0 || handle("Next slot") < 0) {
+        std::fputs("Audio Stack needs the shared input slot selector\n", stderr);
+        return false;
+    }
     const int zoom = handle("Overview");
     const int activity = handle("Detail activity 0");
     const int scope = handle("Scope column 0");
@@ -131,6 +219,8 @@ static bool testFeedbackAndZoom()
 int main()
 {
     if (!testFeedbackAndZoom()) return 1;
+    testInputSlots();
+    testOrderedGraphState();
     Graph graph;
     const int source = graph.add(-1, Kind::Oscillator);
     assert(source >= 0 && graph.root == source);

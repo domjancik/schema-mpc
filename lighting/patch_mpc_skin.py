@@ -225,9 +225,7 @@ def stack_tab(tab):
     timeline("Value timeline", 276, 259, 262, 260, 261, (*editable, (294, 1, 2)))
     add("Bypass", (796, 326, 197, 39), 60, "Bypass", visible=pane)
     add("Bypass value", (1004, 326, 236, 39), 60, action="Toggle Switch", visible=pane)
-    add("Slot label", (796, 370, 132, 46), 84, "Q4   Slot", visible=pane)
-    add("Slot next", (1100, 370, 140, 46), 86, "Next slot", "Toggle Switch", visible=pane)
-    add("Slot value", (910, 370, 183, 46), 84, visible=pane, size=21.0)
+    editor.slot(84, 86, pane)
     editor.commands(pane, (64, ()), (65, ()), (177, ()), (87, ((90, 0, 2),)),
                     (91, ((90, 0, 2),)), (88, ((90, 1, 2),)), (89, ((90, 1, 2),)))
     add("Move hint", (796, 557, 444, 42), 89, "Select the new parent", visible=(*moving, (94, 0, 2)))
