@@ -369,6 +369,7 @@ public:
         addPanelParam(mpc::boolParam("branch_undo", "Undo branch move", false));
         addPanelParam(mpc::boolParam("branch_undo_ready", "Can undo branch move", false));
         addGridParams("patch_preview", "Patch preview", PatchDraftBanks, PatchDraftSize * (PatchDraftSize + 1) / 2);
+        addPanelParam(mpc::boolParam("stack_fixture_picker", "Stack fixture picker", false));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -440,6 +441,7 @@ public:
         }
         set(GridEntryKind, 0);
         set(ScenePlace, 0);
+        set(StackFixturePicker, 0);
         set(GridMoving, 0);
         set(MacroMappingMode, 0);
         set(PadEdit, 0);
@@ -931,7 +933,8 @@ private:
            SceneZoom = PatchBankFirst + PatchBanks, SceneX, SceneY, SceneField, SceneValueDial, ScenePlace,
            SceneApply, SceneCancel, SceneSelected, SceneHitFirst, SceneFrameFirst = SceneHitFirst + SceneCells,
            FixtureDial = SceneFrameFirst + SceneCells, FixtureVisibleFirst,
-           PatchAddress = FixtureVisibleFirst + FixtureLimit, BranchUndo, BranchUndoReady, PatchPreviewFirst };
+           PatchAddress = FixtureVisibleFirst + FixtureLimit, BranchUndo, BranchUndoReady, PatchPreviewFirst,
+           StackFixturePicker = PatchPreviewFirst + PatchDraftBanks };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -964,7 +967,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 140;
+        info.version = 141;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1764,7 +1767,10 @@ private:
         const int selected = getInt(Fixture);
         int status = 0;
         if (control >= FixtureRowFirst && control < FixtureRowFirst + FixtureLimit) {
-            if (control - FixtureRowFirst < fixtureCount_) publishPanel(Fixture, control - FixtureRowFirst);
+            if (control - FixtureRowFirst < fixtureCount_) {
+                publishPanel(Fixture, control - FixtureRowFirst);
+                publishPanel(StackFixturePicker, 0);
+            }
         } else if (control == ResetPatch || control == SceneCancel) {
             refreshFixturePatch();
         } else if (control == AddFixture) {

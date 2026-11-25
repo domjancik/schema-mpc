@@ -21,6 +21,7 @@ Turn on Studio in the Master, then open the URL shown under **Studio address** f
 ## Edit on the Key 37
 
 - In **Stack**, tap **Zoom out** to see four columns and five rows with compact cards. Tap **Zoom in** for the three-by-three view and per-card property values. Both views follow the selected block and keep the inspector available. The outlines at the viewport edges show the visible ends of cards that continue out of view.
+- In **Stack**, tap the current fixture name to choose any fixture in the project. Selecting a row opens that fixture’s graph in Stack.
 - In the **Stack** block picker, choose a category and tap **Subcategory** to narrow the list. **All** shows every block in that category. The filter is available when adding, inserting, or exchanging a block.
 - In the **Stack** inspector, select a color property and tap **Edit color**. Pick a swatch or adjust Red, Green, Blue, and Alpha, then tap **Apply color**. The hex display shows the exact value. For color output, patch a compatible RGB, RGBW, or custom fixture.
 - Inside **Color**, enable **Dim by incoming value** and connect an audio or value block as its input. An input of 0 makes the color black and 1 gives full color. **Multiply** also accepts a scalar alongside a color, or two color branches.

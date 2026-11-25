@@ -140,8 +140,13 @@ def stack_tab(tab):
     overview_only = ((overview_handle, 1, 3),)
     compact_only = ((overview_handle, 2, 3),)
     editor.zoom_controls(handles)
-    add("Stack fixture", (379, 18, 193, 50), handles["Fixture"], visible=((handles["Role"], 0, 9),),
-        size=23.0)
+    fixture = handles["Fixture"]
+    fixture_picker = handles["Stack fixture picker"]
+    picker_closed = (fixture_picker, 0, 2)
+    master = ((handles["Role"], 0, 9),)
+    add("Stack fixture", (412, 18, 158, 50), fixture_picker, action="Toggle Switch",
+        visible=(*master, (171, 1, 2), (handles["Macro mapping editor"], 0, 2)),
+        label_source=fixture, size=23.0)
 
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
@@ -182,7 +187,7 @@ def stack_tab(tab):
             slot += 1
     for slot, position, x, y in seams:
         add(f"Insert at {slot} {position}", (x, y, 64, 50), 65, action="Toggle Switch",
-            visible=(*detail_only, (153 + slot, position + 1, DETAIL.socket_states), (171, 1, 2)),
+            visible=(*detail_only, (153 + slot, position + 1, DETAIL.socket_states), (171, 1, 2), picker_closed),
             image="schema-insert-seam.png")
 
     editor.overview_cards(OVERVIEW, "Overview", handles, overview_only)
@@ -200,7 +205,7 @@ def stack_tab(tab):
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))
-    editor.fold_control(handles, pane)
+    editor.fold_control(handles, (*pane, (90, 0, 2), (94, 0, 2)), (796, 552, 162, 50))
     for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only), (COMPACT, compact_only)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
@@ -317,6 +322,27 @@ def stack_tab(tab):
         visible=(*available, (131, 1, 2)))
     add("Cancel picker", (1118, 518, 122, 55), 66, "Cancel", "Toggle Switch", visible=blocks)
     add("Back from subcategories", (1118, 518, 122, 55), 66, "Back", "Toggle Switch", visible=domains)
+
+    # Replace the inspector while choosing a fixture and keep the graph in view.
+    for control in controls:
+        bounds = control["bounds"]
+        if int(bounds["bounds"].split()[0]) >= 777:
+            bounds["version"] = 2
+            bounds.setdefault("additionalInvalidatingHandles", []).append(
+                f"IndexedEnabling/0/2/Parameter {fixture_picker}")
+    opened = (*master, (fixture_picker, 1, 2))
+    add("Stack fixture picker title", (796, 18, 444, 58), fixture, "Choose fixture", visible=opened, size=37)
+    rows = [name for name in handles if name.startswith("Fixture row ")]
+    for index in range(len(rows)):
+        y = 85 + 55 * index
+        available = (*opened, (handles[f"Fixture available {index}"], 1, 2))
+        add(f"Stack choose fixture {index}", (832, y, 408, 50), handles[f"Fixture row {index}"],
+            action="Toggle Switch", visible=available, size=24)
+        add(f"Stack current fixture {index}", (796, y, 36, 50), fixture, "›",
+            visible=(*available, (fixture, index, len(rows))), size=27, centered=True,
+            text_colour="ff72dec2")
+    add("Stack close fixture picker", (1090, 552, 150, 50), fixture_picker, "Back",
+        action="Toggle Switch", visible=opened)
 
 
 

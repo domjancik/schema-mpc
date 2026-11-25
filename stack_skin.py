@@ -533,9 +533,9 @@ class StackSkin:
                 self.add(f"Zoom {direction} {step}", (x, 18, 54, 50), handles[f"Stack zoom {direction}"],
                          glyph, "Toggle Switch" if available else None, visible=shown, centered=True, size=28.0)
 
-    def fold_control(self, handles, visible):
+    def fold_control(self, handles, visible, bounds=(419, 18, 149, 50)):
         for state, title in ((1, "Fold branch"), (2, "Unfold branch")):
-            self.add(title, (419, 18, 149, 50), handles["Fold selected branch"], title, "Toggle Switch",
+            self.add(title, bounds, handles["Fold selected branch"], title, "Toggle Switch",
                      visible=(*visible, (handles["Branch fold state"], state, 3)), size=20.0, centered=True)
 
     def overview_cards(self, grid, prefix, handles, visible, exports=False):
