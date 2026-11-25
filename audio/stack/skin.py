@@ -6,9 +6,36 @@ import os
 from pathlib import Path
 import sys
 
+from PIL import Image, ImageDraw
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from stack_skin import (DETAIL, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH, STACK_LEFT,
+from stack_skin import (DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH, STACK_LEFT,
                         StackSkin, card_grid_art, grid_art, stack_controls_art)
+
+
+def scope_art(folder, columns, levels):
+    column_width, height = 10, 68
+    width = column_width * columns
+    background = Image.new("RGB", (width, height), "#121b17")
+    draw = ImageDraw.Draw(background)
+    for x in range(0, width, width // 4):
+        draw.line((x, 0, x, height - 1), fill="#26332c")
+    draw.line((0, height // 2, width - 1, height // 2), fill="#526e5d")
+    draw.rectangle((0, 0, width - 1, height - 1), outline="#35463d")
+    background.save(folder / "audio-scope-grid.png")
+
+    frame_count = 1 + levels * (levels + 1) // 2
+    frame_height = 25
+    strip = Image.new("RGBA", (column_width, frame_count * frame_height))
+    draw = ImageDraw.Draw(strip)
+    for high in range(levels):
+        for low in range(high + 1):
+            frame = 1 + high * (high + 1) // 2 + low
+            top = frame * frame_height + 2 + round(20 * (1 - high / (levels - 1)))
+            bottom = frame * frame_height + 2 + round(20 * (1 - low / (levels - 1)))
+            draw.rectangle((1, top, column_width - 1, bottom), fill="#72dec2")
+    strip.save(folder / "audio-scope-column.png")
+    return column_width, height, frame_count
 
 
 def patch(package):
@@ -34,11 +61,18 @@ def patch(package):
     fonts = Path(os.environ["WINDIR"]) / "Fonts" / "segoeui.ttf"
     grid_art(folder)
     card_grid_art(folder, fonts, DETAIL)
+    card_grid_art(folder, fonts, OVERVIEW)
     stack_controls_art(folder, fonts)
     controls.append(editor.artwork("Stack canvas", "0 0 1280 628", "schema-grid.png"))
     add("Stack heading", (48, 18, 278, 50), handles["Block"], "Block stack")
+    editor.zoom_controls(handles["Overview"])
+    for shown, caption in enumerate(("Live feedback off", "Live feedback on")):
+        add(caption, (574, 18, 154, 50), handles["Live feedback"], caption, "Toggle Switch",
+            visible=(flag("Live feedback", shown),), size=22.)
 
     pane = (flag("Catalog mode", 0, 5),)
+    detail = (flag("Overview", 0),)
+    overview = (flag("Overview"),)
     seams = []
     for cell in range(DETAIL.columns * DETAIL.rows):
         row, column = divmod(cell, DETAIL.columns)
@@ -46,8 +80,9 @@ def patch(package):
         art = tuple(handles[f"{part} {cell}"] for part in ("style", "studs", "socket"))
         values = [handles[f"Card value {cell * 3 + field}"] for field in range(3)]
         for span in range(1, DETAIL.columns - column + 1):
-            conditions = (flag(f"span {cell}", span, DETAIL.columns + 1),)
-            editor.card(DETAIL, cell, span, hit, art, conditions, values=values, clipped=handles[f"clip {cell}"])
+            conditions = (*detail, flag(f"span {cell}", span, DETAIL.columns + 1))
+            editor.card(DETAIL, cell, span, hit, art, conditions, values=values,
+                        clipped=handles[f"clip {cell}"], activity=handles[f"Detail activity {cell}"])
             for position in range(2 * span - 1):
                 x = STACK_LEFT + column * DETAIL.column_pitch + DETAIL.connector_x(position) - 32
                 y = DETAIL.first_y + row * DETAIL.row_pitch + DETAIL.bottom_y
@@ -56,6 +91,15 @@ def patch(package):
     for name, x, y, conditions in seams:
         add(name, (x, y, 64, 50), handles["Wrap"], action="Toggle Switch",
             visible=conditions, image="schema-insert-seam.png")
+
+    for cell in range(OVERVIEW.columns * OVERVIEW.rows):
+        column = cell % OVERVIEW.columns
+        hit = handles[f"Overview block {cell}"]
+        art = tuple(handles[f"Overview {part} {cell}"] for part in ("body", "studs", "socket"))
+        for span in range(1, OVERVIEW.columns - column + 1):
+            editor.card(OVERVIEW, cell, span, hit, art,
+                        (*overview, flag(f"Overview span {cell}", span, OVERVIEW.columns + 1)),
+                        activity=handles[f"Overview activity {cell}"], clipped=handles[f"Overview edge {cell}"])
 
     for edge, (name, command, x, y) in enumerate((
         ("More left", "Pan left", 10, 260), ("More right", "Pan right", 730, 260),
@@ -79,6 +123,23 @@ def patch(package):
     add("Value caption", (1140, 229, 100, 50), handles["Value"], "Q3", visible=editable, size=24.)
     add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), handles["Value"],
         action="Q-Link", visible=editable, slider="wide")
+
+    for shown, caption in enumerate(("Show scope", "Hide scope")):
+        add(caption, (1070, 324, 151, 34), handles["Show scope"], caption, "Toggle Switch",
+            visible=(*pane, flag("Live feedback"), flag("Has selection"), flag("Show scope", shown)), size=21.)
+    scope_columns = [p for p in params if p["name"].startswith("Scope column ")]
+    level_count = 17
+    column_width, height, frame_count = scope_art(folder, len(scope_columns), level_count)
+    signal = (*pane, flag("Live feedback"), flag("Show scope"), flag("Has selection"))
+    for kind, caption in enumerate(("Signal · 25 ms", "Control · 800 ms"), start=1):
+        add(caption, (798, 324, 258, 34), handles["Scope kind 0"], caption,
+            visible=(*signal, flag("Scope kind 0", kind, 3)), size=22.)
+    add("Scope grid", (818, 359, column_width * len(scope_columns), height), handles["Scope kind 0"],
+        visible=signal, image="audio-scope-grid.png")
+    for column, param in enumerate(scope_columns):
+        handle = param["index"]
+        add(f"Waveform {column}", (818 + column * column_width, 359, column_width, height), handle,
+            visible=signal, strip=("audio-scope-column.png", handle, frame_count))
 
     editor.commands(pane, (handles["Add input"], (flag("Has add"),)),
                     (handles["Wrap"], (flag("Has selection"),)), (handles["Exchange"], (flag("Has selection"),)),
@@ -111,6 +172,7 @@ def patch(package):
 
     readouts = {"Selection name", "Field name", "Field value", "Status", "Edit mode"}
     readouts.update(f"card {i}" for i in range(DETAIL.columns * DETAIL.rows))
+    readouts.update(f"Overview block {i}" for i in range(OVERVIEW.columns * OVERVIEW.rows))
     readouts.update(f"Property label {i}" for i in range(4))
     readouts.update(f"Card value {i}" for i in range(DETAIL.columns * DETAIL.rows * 3))
     remove = {f"Parameter {handles[name]}" for name in readouts}

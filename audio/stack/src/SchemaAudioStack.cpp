@@ -1,16 +1,21 @@
 #include "mpc_plugin.h"
 #include "AudioStack.h"
+#include "SignalFeedback.h"
 #include "dsp/voice.h"
 #include "../../../multi/stack_navigation.h"
 
+#include <chrono>
 #include <cstdio>
 #include <mutex>
+#include <thread>
 
 using namespace schema_audio;
 
 namespace {
 constexpr int Columns = 3, Rows = 3, Cells = 12, VoiceCount = 8;
 constexpr int StudMaskCount = 13, SocketCount = 6;
+constexpr int OverviewColumns = 4, OverviewRows = 5, OverviewCells = OverviewColumns * OverviewRows;
+constexpr int OverviewStudMaskCount = 34, OverviewSocketCount = 8;
 enum Param {
     Level, Block, Field, Value, Scroll, Previous, Next, PreviousField, NextField,
     AddInput, Wrap, Exchange, Remove, Mark, Paste, Cancel, Category,
@@ -22,6 +27,15 @@ enum Param {
     CreateTab = ClipFirst + Cells, ModifyTab, CombineTab, PropertyCount, PropertyCursor,
     PropertyLabelFirst, CardValueFirst = PropertyLabelFirst + 4, SeamFirst = CardValueFirst + Cells * 3,
     PickerActive = SeamFirst + Cells,
+    Zoom, Live, ScopeEnabled, ScopeKind, DetailActivityFirst,
+    OverviewHitFirst = DetailActivityFirst + Cells,
+    OverviewSpanFirst = OverviewHitFirst + OverviewCells,
+    OverviewStyleFirst = OverviewSpanFirst + OverviewCells,
+    OverviewStudFirst = OverviewStyleFirst + OverviewCells,
+    OverviewSocketFirst = OverviewStudFirst + OverviewCells,
+    OverviewClipFirst = OverviewSocketFirst + OverviewCells,
+    OverviewActivityFirst = OverviewClipFirst + OverviewCells,
+    ScopeFirst = OverviewActivityFirst + OverviewCells,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -101,6 +115,19 @@ public:
             addParam(intParam(("seam" + std::to_string(i)).c_str(),
                 ("Selected seam " + std::to_string(i)).c_str(), 0, SocketCount - 1, 0));
         addFlag("Picker active");
+        addParam(boolParam("overview", "Overview", false));
+        addParam(boolParam("live_feedback", "Live feedback", true));
+        addParam(boolParam("show_scope", "Show scope", true));
+        addGridParams("Scope kind", 1, 2);
+        addGridParams("Detail activity", Cells, 37);
+        addGridParams("Overview block", OverviewCells, 1);
+        addGridParams("Overview span", OverviewCells, OverviewColumns);
+        addGridParams("Overview body", OverviewCells, 7);
+        addGridParams("Overview studs", OverviewCells, 8 * OverviewStudMaskCount - 1);
+        addGridParams("Overview socket", OverviewCells, 8 * OverviewSocketCount - 1);
+        addGridParams("Overview edge", OverviewCells, 24);
+        addGridParams("Overview activity", OverviewCells, 37);
+        addGridParams("Scope column", ScopeColumns, ScopeFrames - 1);
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -108,6 +135,17 @@ public:
         selected_ = graph_.add(-1, Kind::Oscillator);
         graph_.wrap(selected_, Kind::Envelope);
         commit();
+        try {
+            feedbackThread_ = std::thread(&SchemaAudioStack::runFeedback, this);
+        } catch (...) {
+            mpc::log("Schema Audio Stack feedback thread could not start");
+        }
+    }
+
+    ~SchemaAudioStack() override
+    {
+        stopped_.store(true, std::memory_order_relaxed);
+        if (feedbackThread_.joinable()) feedbackThread_.join();
     }
 
     void prepare(double rate, int) override
@@ -115,6 +153,7 @@ public:
         for (auto& voice : voices_) voice.prepare(rate);
         allocator_.reset();
         releaseStep_ = static_cast<float>(1.0 / (rate * .008));
+        feedbackReady_.store(true, std::memory_order_release);
     }
 
     void reset() override
@@ -133,6 +172,13 @@ public:
         const float tempo = static_cast<float>(ctx.transport.bpm);
         const bool clock = ctx.transport.playing && ctx.transport.ppqValid && tempo > 0;
         const double beatStep = clock ? tempo / (60.0 * ctx.sampleRate) : 0;
+        const bool monitor = getBool(Live);
+        const unsigned probeConfig = scopeProbe_.load(std::memory_order_relaxed);
+        const int probe = static_cast<int>(probeConfig & 31) - 1;
+        const int token = static_cast<int>(probeConfig >> 6);
+        const double span = probeConfig & 32 ? .8 : .025;
+        scope_.begin(token, std::max(1, static_cast<int>(ctx.sampleRate * span / ScopeColumns)));
+        std::array<float, Capacity> peaks{};
         int event = 0;
         for (int frame = 0; frame < ctx.numFrames; ++frame) {
             bool refresh = frame % 32 == 0;
@@ -140,7 +186,7 @@ public:
                 handleMidi(ctx.midi[event++]);
                 refresh = true;
             }
-            float mixed = 0.f;
+            float mixed = 0.f, probeSum = 0.f;
             for (int slot = 0; slot < VoiceCount; ++slot) {
                 if (!allocator_.isActive(slot)) continue;
                 auto& voice = voices_[slot];
@@ -159,27 +205,40 @@ public:
                         continue;
                     }
                 }
-                mixed += voice.runtime.render(program, sample, nullptr, refresh, frame == 0) *
+                float tapped = 0.f;
+                mixed += voice.runtime.render(program, sample, monitor ? peaks.data() : nullptr, refresh, frame == 0,
+                                              probe, probe >= 0 ? &tapped : nullptr) *
                     voice.ramp * voice.velocity;
+                probeSum += tapped;
             }
+            if (probe >= 0) scope_.sample(probeSum);
             level_ += (level - level_) * .005f;
             const float output = mixed * level_ * .30f;
             for (int channel = 0; channel < ctx.numOutputs; ++channel)
                 if (ctx.outputs[channel]) ctx.outputs[channel][frame] = output / (1.f + std::abs(output));
         }
+        if (monitor) for (int i = 0; i < Capacity; ++i) {
+            const int incoming = std::clamp(static_cast<int>(peaks[i] * 1600.f), 0, 1600);
+            int current = meterPeak_[i].load(std::memory_order_relaxed);
+            while (incoming > current && !meterPeak_[i].compare_exchange_weak(current, incoming, std::memory_order_relaxed)) {}
+        }
     }
 
     void parameterChanged(int index, float value) override
     {
+        const bool overviewHit = index >= OverviewHitFirst && index < OverviewSpanFirst;
         if (index == Level || (index >= CatalogMode && index < Left) ||
-            (index >= SpanFirst && index < CreateTab) || index >= PropertyCount)
+            (index >= SpanFirst && index < CreateTab) || (index >= PropertyCount && index < Zoom) ||
+            (index >= ScopeKind && !overviewHit))
             return;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
         if (publishing_ || !std::isfinite(value)) return;
         publishing_ = true;
-        if (index == Block || index == Field || index == Value || index == Scroll || index == Category) {
+        if (index == Zoom) {
+            followSelection();
+        } else if (index == Block || index == Field || index == Value || index == Scroll || index == Category) {
             adjust(index, value);
-        } else if (value >= .5f) {
+        } else if (index != Live && index != ScopeEnabled && value >= .5f) {
             action(index);
             show(index, 0);
         }
@@ -190,13 +249,14 @@ public:
     bool formatValue(int index, float, std::string& result) override
     {
         const bool card = index >= CellFirst && index < SpanFirst;
+        const bool overviewCard = index >= OverviewHitFirst && index < OverviewSpanFirst;
         const bool cardValue = index >= CardValueFirst && index < SeamFirst;
         const bool propertyLabel = index >= PropertyLabelFirst && index < CardValueFirst;
         if (!(index == SelectedName || index == FieldName || index == FieldValue || index == Status ||
-              index == Editing || card || cardValue || propertyLabel)) return false;
+              index == Editing || card || overviewCard || cardValue || propertyLabel)) return false;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
-        if (card) {
-            const int node = visible_[index - CellFirst];
+        if (card || overviewCard) {
+            const int node = visible_[index - (card ? CellFirst : OverviewHitFirst)];
             result = graph_.contains(node) ? definition(graph_.nodes[node].kind).name : "";
         } else if (cardValue) {
             const int offset = index - CardValueFirst;
@@ -260,6 +320,29 @@ private:
         void prepare(double rate) { runtime.prepare(rate); }
     };
     struct Tile { int x = 0, row = 0, width = 0; };
+    struct View {
+        int columns, rows, cells, hit, span, body, studs, socket, clip, activity, masks, sockets;
+    };
+
+    View view() const
+    {
+        if (getBool(Zoom))
+            return {OverviewColumns, OverviewRows, OverviewCells, OverviewHitFirst, OverviewSpanFirst,
+                    OverviewStyleFirst, OverviewStudFirst, OverviewSocketFirst, OverviewClipFirst,
+                    OverviewActivityFirst, OverviewStudMaskCount, OverviewSocketCount};
+        return {Columns, Rows, Cells, CellFirst, SpanFirst, StyleFirst, StudFirst, SocketFirst, ClipFirst,
+                DetailActivityFirst, StudMaskCount, SocketCount};
+    }
+
+    void addGridParams(const char* label, int count, int maximum)
+    {
+        for (int i = 0; i < count; ++i) {
+            const auto name = std::string(label) + " " + std::to_string(i);
+            auto parameter = mpc::intParam(name.c_str(), name.c_str(), 0, maximum, 0);
+            parameter.automatable = false;
+            addParam(parameter);
+        }
+    }
 
     static mpc::PluginInfo infoForStack()
     {
@@ -270,7 +353,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 100;
+        info.version = 101;
         return info;
     }
 
@@ -363,10 +446,11 @@ private:
     void followSelection()
     {
         if (selected_ < 0) return;
+        const auto viewport = view();
         const auto& tile = tiles_[selected_];
-        if (tile.x + tile.width <= offsetX_ || tile.x >= offsetX_ + Columns) offsetX_ = tile.x;
+        if (tile.x + tile.width <= offsetX_ || tile.x >= offsetX_ + viewport.columns) offsetX_ = tile.x;
         if (tile.row < offsetY_) offsetY_ = tile.row;
-        if (tile.row >= offsetY_ + Rows) offsetY_ = tile.row - Rows + 1;
+        if (tile.row >= offsetY_ + viewport.rows) offsetY_ = tile.row - viewport.rows + 1;
     }
 
     static int zone(float value, int count)
@@ -417,7 +501,7 @@ private:
 
     void adjust(int index, float value)
     {
-        if (index == Scroll) offsetY_ = zone(value, std::max(1, rows_ - Rows + 1));
+        if (index == Scroll) offsetY_ = zone(value, std::max(1, rows_ - view().rows + 1));
         if (index == Category) show(CatalogCategory, value);
         if (edit_ != Edit::None || count_ == 0) return;
         if (index == Block) select(order_[zone(value, count_)], false);
@@ -458,7 +542,9 @@ private:
                 }
             } else if (selected_ >= 0) edit_ = Edit::Remove;
         } else if (edit_ == Edit::None) {
-            if (index >= CellFirst && index < SpanFirst) select(visible_[index - CellFirst], true);
+            const auto viewport = view();
+            if (index >= viewport.hit && index < viewport.hit + viewport.cells)
+                select(visible_[index - viewport.hit], true);
             else if ((index == Previous || index == Next) && count_) {
                 int at = 0;
                 while (at + 1 < count_ && order_[at] != selected_) ++at;
@@ -508,17 +594,18 @@ private:
 
     void refreshPanel()
     {
+        const auto viewport = view();
         visible_.fill(-1);
-        offsetX_ = std::clamp(offsetX_, 0, std::max(0, columns_ - Columns));
-        offsetY_ = std::clamp(offsetY_, 0, std::max(0, rows_ - Rows));
-        std::array<int, Cells> spans{}, styles{}, studs{}, sockets{}, clips{}, seams{};
+        offsetX_ = std::clamp(offsetX_, 0, std::max(0, columns_ - viewport.columns));
+        offsetY_ = std::clamp(offsetY_, 0, std::max(0, rows_ - viewport.rows));
+        std::array<int, OverviewCells> spans{}, styles{}, studs{}, sockets{}, clips{}, seams{};
         for (int i = 0; i < count_; ++i) {
             const int index = order_[i];
             const auto& tile = tiles_[index];
             const int row = tile.row - offsetY_;
-            const int left = std::max(tile.x, offsetX_), right = std::min(tile.x + tile.width, offsetX_ + Columns);
-            if (row < 0 || row >= Rows || left >= right) continue;
-            const int cell = row * Columns + left - offsetX_;
+            const int left = std::max(tile.x, offsetX_), right = std::min(tile.x + tile.width, offsetX_ + viewport.columns);
+            if (row < 0 || row >= viewport.rows || left >= right) continue;
+            const int cell = row * viewport.columns + left - offsetX_;
             visible_[cell] = index;
             spans[cell] = right - left;
             styles[cell] = 2 * definition(graph_.nodes[index].kind).category + (index == selected_);
@@ -535,15 +622,17 @@ private:
                 if (stud >= 0 && stud < spans[cell] * 2 - 1) studs[cell] |= 1 << stud;
             }
         }
-        for (int cell = 0; cell < Cells; ++cell) {
-            show(SpanFirst + cell, static_cast<float>(spans[cell]));
-            show(StyleFirst + cell, static_cast<float>(styles[cell]));
-            show(StudFirst + cell, static_cast<float>(styles[cell] * StudMaskCount + studFrame(studs[cell])));
-            show(SocketFirst + cell, static_cast<float>(styles[cell] * SocketCount + sockets[cell]));
-            show(ClipFirst + cell, static_cast<float>(clips[cell] ? 1 + (clips[cell] - 1) * 8 + styles[cell] : 0));
-            show(SeamFirst + cell, static_cast<float>(seams[cell]));
-            notifyHostParameterChanged(CellFirst + cell);
-            for (int field = 0; field < 3; ++field) notifyHostParameterChanged(CardValueFirst + cell * 3 + field);
+        for (int cell = 0; cell < viewport.cells; ++cell) {
+            show(viewport.span + cell, static_cast<float>(spans[cell]));
+            show(viewport.body + cell, static_cast<float>(styles[cell]));
+            show(viewport.studs + cell, static_cast<float>(styles[cell] * viewport.masks + studFrame(studs[cell])));
+            show(viewport.socket + cell, static_cast<float>(styles[cell] * viewport.sockets + sockets[cell]));
+            show(viewport.clip + cell, static_cast<float>(clips[cell] ? 1 + (clips[cell] - 1) * 8 + styles[cell] : 0));
+            notifyHostParameterChanged(viewport.hit + cell);
+            if (viewport.columns == Columns) {
+                show(SeamFirst + cell, static_cast<float>(seams[cell]));
+                for (int field = 0; field < 3; ++field) notifyHostParameterChanged(CardValueFirst + cell * 3 + field);
+            }
         }
         std::array<int, 4> children{};
         const int inputs = graph_.children(selected_, children);
@@ -555,16 +644,60 @@ private:
         show(CanMark, selected_ >= 0 && selected_ != graph_.root && marked_ < 0);
         show(CanPaste, marked_ >= 0);
         show(MoreAbove, offsetY_ > 0);
-        show(MoreBelow, offsetY_ + Rows < rows_);
+        show(MoreBelow, offsetY_ + viewport.rows < rows_);
         show(MoreLeft, offsetX_ > 0);
-        show(MoreRight, offsetX_ + Columns < columns_);
+        show(MoreRight, offsetX_ + viewport.columns < columns_);
         show(CatalogMode, static_cast<float>(edit_));
         show(PickerActive, edit_ == Edit::Add || edit_ == Edit::Wrap || edit_ == Edit::Exchange);
         show(PropertyCount, static_cast<float>(type.count));
         show(PropertyCursor, std::round(get(Field) * 208.f));
+        updateProbe();
         for (int field = 0; field < 4; ++field) notifyHostParameterChanged(PropertyLabelFirst + field);
         for (int handle : {SelectedName, FieldName, FieldValue, Status, Editing})
             notifyHostParameterChanged(handle);
+    }
+
+    void updateProbe()
+    {
+        const bool enabled = getBool(Live) && getBool(ScopeEnabled) && selected_ >= 0 && edit_ == Edit::None;
+        const auto& node = graph_.nodes[std::max(selected_, 0)];
+        const bool slow = node.kind == Kind::Lfo || node.kind == Kind::Midi;
+        const unsigned selection = enabled ? static_cast<unsigned>(selected_ + 1) | (slow ? 32u : 0u) : 0;
+        if (selection != (scopeProbe_.load(std::memory_order_relaxed) & 63u) || scopeGeneration_ != node.generation) {
+            scopeGeneration_ = node.generation;
+            scopeToken_ = scopeToken_ % 255 + 1;
+            scopeProbe_.store(selection ? (scopeToken_ << 6) | selection : 0, std::memory_order_relaxed);
+        }
+        show(ScopeKind, enabled ? (slow ? 2.f : 1.f) : 0.f);
+    }
+
+    void runFeedback()
+    {
+        std::array<int, Capacity> held{};
+        while (!stopped_.load(std::memory_order_relaxed)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            if (stopped_.load(std::memory_order_relaxed)) break;
+            if (!feedbackReady_.load(std::memory_order_acquire)) continue;
+            const bool live = getBool(Live);
+            std::array<int, OverviewCells> visible;
+            View viewport;
+            unsigned probe;
+            {
+                const std::lock_guard<std::recursive_mutex> lock(editor_);
+                visible = visible_;
+                viewport = view();
+                probe = scopeProbe_.load(std::memory_order_relaxed);
+            }
+            for (int i = 0; i < Capacity; ++i) {
+                const int peak = meterPeak_[i].exchange(0, std::memory_order_relaxed);
+                held[i] = live ? std::max(peak, held[i] * 3 / 4) : 0;
+            }
+            for (int cell = 0; cell < viewport.cells; ++cell)
+                show(viewport.activity + cell, live && visible[cell] >= 0 ?
+                    1.f + static_cast<float>((held[visible[cell]] + 50) / 100) : 0.f);
+            const auto columns = scope_.snapshot(static_cast<int>(probe >> 6));
+            for (int i = 0; i < ScopeColumns; ++i) show(ScopeFirst + i, static_cast<float>(columns[i]));
+        }
     }
 
     Graph graph_;
@@ -572,7 +705,7 @@ private:
     std::recursive_mutex editor_;
     std::array<Tile, Capacity> tiles_{};
     std::array<int, Capacity> order_{};
-    std::array<int, Cells> visible_{};
+    std::array<int, OverviewCells> visible_{};
     int selected_ = -1, marked_ = -1, field_ = 0;
     int columns_ = 1, rows_ = 1, count_ = 0, offsetX_ = 0, offsetY_ = 0;
     bool publishing_ = false;
@@ -582,6 +715,14 @@ private:
     std::array<Voice, VoiceCount> voices_{};
     mpc::dsp::VoiceAllocator<VoiceCount> allocator_;
     float releaseStep_ = .003f, level_ = 0;
+    ScopeHistory scope_;
+    std::array<std::atomic<int>, Capacity> meterPeak_{};
+    std::atomic<unsigned> scopeProbe_{0};
+    unsigned scopeToken_ = 0;
+    uint32_t scopeGeneration_ = 0;
+    std::atomic<bool> stopped_{false};
+    std::atomic<bool> feedbackReady_{false};
+    std::thread feedbackThread_;
 };
 
 MPC_PLUGIN_ENTRY(SchemaAudioStack)

@@ -68,8 +68,53 @@ static void testEditorAndState()
     assert(name == "LFO" || name == "Oscillator" || name == "Envelope");
 }
 
+static bool testFeedbackAndZoom()
+{
+    SchemaAudioStack instrument;
+    const auto handle = [&instrument](const std::string& name) {
+        for (int i = 0; i < instrument.numParams(); ++i)
+            if (instrument.param(i).name == name) return i;
+        return -1;
+    };
+    const int zoom = handle("Overview");
+    const int activity = handle("Detail activity 0");
+    const int scope = handle("Scope column 0");
+    if (zoom < 0 || activity < 0 || scope < 0) {
+        std::fputs("Audio Stack needs the shared zoom, block activity and scope handles\n", stderr);
+        return false;
+    }
+    instrument.set(zoom, 1);
+    const int secondRow = handle("Overview span 4");
+    if (secondRow < 0 || instrument.getInt(secondRow) != 1) {
+        std::fputs("Zoom must project the envelope to row two of the wider grid\n", stderr);
+        return false;
+    }
+    instrument.set(zoom, 0);
+    if (instrument.getInt(SpanFirst + Columns) != 1) return false;
+    instrument.prepare(44100, 512);
+    const auto audio = audition(instrument);
+    if (std::none_of(audio.begin(), audio.end(), [](float v) { return std::abs(v) > .01f; })) return false;
+
+    // A short rendered note populates the end of the current history and the
+    // oscillator meter. Clearing Live must remove both display values.
+    const int lastColumn = handle("Scope column 39");
+    const int live = handle("Live feedback");
+    const auto waitFor = [](auto predicate) {
+        for (int i = 0; i < 40; ++i) {
+            if (predicate()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        return false;
+    };
+    if (!waitFor([&] { return instrument.getInt(activity) > 1 && instrument.getInt(lastColumn) > 0; }))
+        return false;
+    instrument.set(live, 0);
+    return waitFor([&] { return instrument.getInt(activity) == 0 && instrument.getInt(lastColumn) == 0; });
+}
+
 int main()
 {
+    if (!testFeedbackAndZoom()) return 1;
     Graph graph;
     const int source = graph.add(-1, Kind::Oscillator);
     assert(source >= 0 && graph.root == source);

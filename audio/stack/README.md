@@ -9,9 +9,11 @@ Create and edit the graph from the native Stack tab. The starting patch is an os
 
 Select Oscillator, choose **Insert below**, and pick **Combine → Multiply**. Select Multiply and choose **Add input → Create → LFO** to modulate the oscillator's amplitude. Use two Oscillators feeding Multiply for ring modulation, or feed them to Add for a layer. Both are sample-by-sample signal operations. Use Envelope below a combination to shape the entire branch. Set up to 16 blocks per instrument instance, with eight MIDI voices.
 
-Audio and Schéma Session use the shared `stack_skin.py` renderer for card geometry, connector artwork, the property ruler, category buttons and graph commands. This Audio build uses the shared Detail grid.
+Audio and Schéma Session use the shared `stack_skin.py` renderer for the Detail and Overview grids, connector artwork, property ruler, category buttons and graph commands. **Zoom out** fits a wider and deeper section of the graph while keeping cards selectable.
 
-Project state stores the graph and each block's settings. This prototype supports a single-output tree with up to four children per combiner. Sample playback, audio input processing, shared branches, and block meters are outside this first version. The original fixed `Schema Audio` keeps its existing VST identity for previously saved projects.
+**Live feedback** toggles the per-block peak meters and the selected-block scope. **Hide scope** leaves the meters on. The scope shows a rolling 25 ms window for audio signals and 800 ms for LFO and MIDI controls. Each column shows the range of the samples captured in that slice.
+
+Project state stores the graph and each block's settings. This prototype supports a single-output tree with up to four children per combiner. Sample playback, audio input processing, and shared branches are outside this build. The original fixed `Schema Audio` keeps its existing VST identity for previously saved projects.
 
 ## Build and test
 

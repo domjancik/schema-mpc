@@ -138,8 +138,7 @@ def stack_tab(tab):
     add("Live feedback", (574, 18, 154, 50), 74, action="Toggle Switch")
     detail_only = ((overview_handle, 0, 2),)
     overview_only = ((overview_handle, 1, 2),)
-    add("Zoom out", (352, 18, 172, 50), overview_handle, "Zoom out", "Toggle Switch", visible=detail_only)
-    add("Zoom in", (352, 18, 172, 50), overview_handle, "Zoom in", "Toggle Switch", visible=overview_only)
+    editor.zoom_controls(overview_handle)
 
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6

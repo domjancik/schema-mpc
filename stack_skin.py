@@ -464,6 +464,11 @@ class StackSkin:
                      action, action="Toggle Switch", visible=visible,
                      strip=(f"schema-category-{category}.png", category_handle, len(CATEGORIES)))
 
+    def zoom_controls(self, overview_handle):
+        for step, caption in enumerate(("Zoom out", "Zoom in")):
+            self.add(caption, (352, 18, 172, 50), overview_handle, caption, "Toggle Switch",
+                     visible=((overview_handle, step, 2),))
+
     def commands(self, pane, attach, wrap, exchange, mark, remove, paste, cancel):
         for name, label, rect, handle, conditions in (
             ("Add input", "Add input", (796, 428, 139, 54), *attach),

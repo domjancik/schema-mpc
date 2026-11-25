@@ -302,7 +302,8 @@ public:
     }
 
     float render(const Program& program, const SampleContext& context,
-                 float* peaks = nullptr, bool refresh = true, bool syncPhase = false)
+                 float* peaks = nullptr, bool refresh = true, bool syncPhase = false,
+                 int probe = -1, float* probeSample = nullptr)
     {
         std::array<float, Capacity> output{};
         for (int i = 0; i < program.count; ++i) {
@@ -369,6 +370,7 @@ public:
             }
             output[i] = std::clamp(result, -32.f, 32.f);
             if (peaks) peaks[step.index] = std::max(peaks[step.index], std::abs(output[i]));
+            if (probeSample && step.index == probe) *probeSample = output[i];
         }
         return program.count ? output[program.count - 1] : 0.f;
     }
