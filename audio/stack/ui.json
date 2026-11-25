@@ -5,10 +5,59 @@
     {
       "name": "Stack",
       "controls": [
-        {"param": "Block", "widget": "knob"},
-        {"param": "Property", "widget": "knob"},
-        {"param": "Value", "widget": "fader"},
-        {"param": "Input slot", "widget": "knob"}
+        {
+          "param": "Block",
+          "widget": "knob"
+        },
+        {
+          "param": "Property",
+          "widget": "knob"
+        },
+        {
+          "param": "Value",
+          "widget": "fader"
+        },
+        {
+          "param": "Input slot",
+          "widget": "knob"
+        }
+      ]
+    },
+    {
+      "name": "Macros",
+      "controls": [
+        {
+          "param": "Macro 1",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 2",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 3",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 4",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 5",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 6",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 7",
+          "widget": "slider"
+        },
+        {
+          "param": "Macro 8",
+          "widget": "slider"
+        }
       ]
     }
   ]

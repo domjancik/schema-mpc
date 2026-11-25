@@ -17,7 +17,10 @@
 namespace schema_audio {
 
 constexpr int Capacity = 16;
-enum class Kind : uint8_t { Empty, Oscillator, Lfo, Midi, Gain, Envelope, Filter, Add, Multiply };
+constexpr int MacroCount = 8;
+constexpr int ExportCount = 8;
+enum class Kind : uint8_t { Empty, Oscillator, Lfo, Midi, Gain, Envelope, Filter, Add, Multiply, Macro };
+constexpr int BlockKinds = static_cast<int>(Kind::Macro);
 
 struct Property {
     const char* name;
@@ -50,9 +53,17 @@ inline constexpr Definition Catalog[] = {
                           {"Mode", 0, 2, 0, true}}}},
     {"Add", 4, 0, 2, {}},
     {"Multiply", 4, 0, 2, {}},
+    {"Macro", 0, 1, 0, {{{"Lane", 1, MacroCount, 1, true}}}},
 };
 
 inline const Definition& definition(Kind kind) { return Catalog[static_cast<int>(kind)]; }
+
+struct MacroMapping {
+    uint8_t lane = 0;
+    float start = 0, end = 0;
+
+    float map(float position) const { return start + position * (end - start); }
+};
 
 struct Node {
     Kind kind = Kind::Empty;
@@ -60,6 +71,8 @@ struct Node {
     uint32_t generation = 0;
     std::array<float, 4> value{};
     uint8_t slot = 0;
+    std::array<MacroMapping, 4> macro{};
+    uint8_t exportSlot = 0;
 };
 
 struct Program {
@@ -67,9 +80,12 @@ struct Program {
         Node node;
         int index = 0, count = 0;
         std::array<int, 4> inputs{};
+        bool mapped = false;
     };
     std::array<Step, Capacity> steps{};
     int count = 0;
+    unsigned exports = 0, controlExports = 0;
+    std::array<unsigned, ExportCount> macroExports{};
 };
 
 class Graph {
@@ -128,7 +144,11 @@ public:
         std::array<int, 4> inputs{};
         if (!contains(index) || kind == Kind::Empty || children(index, inputs) > definition(kind).inputs)
             return false;
-        if (nodes[index].kind != kind) assign(index, nodes[index].parent, kind, nodes[index].slot);
+        if (nodes[index].kind != kind) {
+            const auto exportSlot = nodes[index].exportSlot;
+            assign(index, nodes[index].parent, kind, nodes[index].slot);
+            nodes[index].exportSlot = exportSlot;
+        }
         return true;
     }
 
@@ -168,6 +188,44 @@ public:
         return true;
     }
 
+    bool setMacroMapping(int index, int field, MacroMapping mapping)
+    {
+        if (!contains(index) || field < 0 || mapping.lane == 0 || mapping.lane > MacroCount)
+            return false;
+        auto& node = nodes[index];
+        const auto& type = definition(node.kind);
+        if (field >= type.count) return false;
+        const auto& property = type.properties[field];
+        const auto within = [&](float value) {
+            return std::isfinite(value) && value >= property.minimum && value <= property.maximum;
+        };
+        if (property.stepped || !within(mapping.start) || !within(mapping.end)) return false;
+        node.macro[field] = mapping;
+        return true;
+    }
+
+    bool clearMacroMapping(int index, int field, float position)
+    {
+        if (!contains(index) || field < 0 || field >= definition(nodes[index].kind).count ||
+            !std::isfinite(position)) return false;
+        auto& node = nodes[index];
+        auto& mapping = node.macro[field];
+        if (mapping.lane == 0) return false;
+        node.value[field] = mapping.map(std::clamp(position, 0.f, 1.f));
+        mapping = {};
+        return true;
+    }
+
+    bool setExport(int index, unsigned slot)
+    {
+        if (!contains(index) || slot > ExportCount) return false;
+        if (slot != 0)
+            for (auto& node : nodes)
+                if (node.exportSlot == slot) node.exportSlot = 0;
+        nodes[index].exportSlot = static_cast<uint8_t>(slot);
+        return true;
+    }
+
     Program compile() const
     {
         Program result;
@@ -177,17 +235,32 @@ public:
 
     std::vector<uint8_t> encode() const
     {
-        std::vector<uint8_t> result{'S', 'A', 'G', 2};
+        const bool exported = std::any_of(nodes.begin(), nodes.end(), [](const Node& node) {
+            return node.exportSlot != 0;
+        });
+        const bool mapped = exported || std::any_of(nodes.begin(), nodes.end(), [](const Node& node) {
+            return std::any_of(node.macro.begin(), node.macro.end(), [](const auto& m) { return m.lane != 0; });
+        });
+        std::vector<uint8_t> result{'S', 'A', 'G', static_cast<uint8_t>(exported ? 4 : mapped ? 3 : 2)};
+        const auto writeFloat = [&](float value) {
+            uint32_t bits = 0;
+            std::memcpy(&bits, &value, sizeof(bits));
+            for (int shift = 0; shift < 32; shift += 8)
+                result.push_back(static_cast<uint8_t>(bits >> shift));
+        };
         for (const auto& node : nodes) {
             result.push_back(static_cast<uint8_t>(node.kind));
             result.push_back(static_cast<uint8_t>(node.parent + 1));
             result.push_back(node.slot);
-            for (float value : node.value) {
-                uint32_t bits = 0;
-                std::memcpy(&bits, &value, sizeof(bits));
-                for (int shift = 0; shift < 32; shift += 8)
-                    result.push_back(static_cast<uint8_t>(bits >> shift));
+            for (float value : node.value) writeFloat(value);
+            if (mapped) {
+                for (const auto& mapping : node.macro) {
+                    result.push_back(mapping.lane);
+                    writeFloat(mapping.start);
+                    writeFloat(mapping.end);
+                }
             }
+            if (exported) result.push_back(node.exportSlot);
         }
         return result;
     }
@@ -195,14 +268,25 @@ public:
     bool decode(const uint8_t* bytes, size_t size)
     {
         const bool legacy = size == 4 + Capacity * 18 && std::memcmp(bytes, "SAG\x01", 4) == 0;
-        if (!legacy && (size != 4 + Capacity * 19 || std::memcmp(bytes, "SAG\x02", 4) != 0))
-            return false;
+        const bool version2 = size == 4 + Capacity * 19 && std::memcmp(bytes, "SAG\x02", 4) == 0;
+        const bool version3 = size == 4 + Capacity * (19 + 4 * 9) && std::memcmp(bytes, "SAG\x03", 4) == 0;
+        const bool version4 = size == 4 + Capacity * (20 + 4 * 9) && std::memcmp(bytes, "SAG\x04", 4) == 0;
+        if (!legacy && !version2 && !version3 && !version4) return false;
         Graph candidate;
         std::array<int, Capacity> counts{}, slots{};
+        unsigned exports = 0;
         candidate.generation_ = generation_;
         bytes += 4;
+        const auto readFloat = [&] {
+            uint32_t bits = 0;
+            for (int shift = 0; shift < 32; shift += 8)
+                bits |= static_cast<uint32_t>(*bytes++) << shift;
+            float value = 0;
+            std::memcpy(&value, &bits, sizeof(value));
+            return value;
+        };
         for (int index = 0; index < Capacity; ++index) {
-            if (bytes[0] > static_cast<int>(Kind::Multiply) || bytes[1] > Capacity) return false;
+            if (bytes[0] > BlockKinds || bytes[1] > Capacity) return false;
             const Kind kind = static_cast<Kind>(*bytes++);
             const int parent = *bytes++ - 1;
             const int slot = legacy ? (kind != Kind::Empty && parent >= 0 ? counts[parent] : 0) : *bytes++;
@@ -215,14 +299,27 @@ public:
             candidate.assign(index, kind == Kind::Empty ? -1 : parent, kind, slot);
             auto& node = candidate.nodes[index];
             for (int field = 0; field < 4; ++field) {
-                uint32_t bits = 0;
-                for (int shift = 0; shift < 32; shift += 8)
-                    bits |= static_cast<uint32_t>(*bytes++) << shift;
                 auto& value = node.value[field];
-                std::memcpy(&value, &bits, sizeof(value));
+                value = readFloat();
                 const auto& property = definition(kind).properties[field];
                 if (!std::isfinite(value) || value < property.minimum || value > property.maximum)
                     return false;
+            }
+            if (version3 || version4) {
+                for (int field = 0; field < 4; ++field) {
+                    const MacroMapping mapping{*bytes++, readFloat(), readFloat()};
+                    if (mapping.lane != 0 && !candidate.setMacroMapping(index, field, mapping))
+                        return false;
+                }
+            }
+            if (version4) {
+                const unsigned slot = *bytes++;
+                if (slot > ExportCount) return false;
+                if (slot != 0) {
+                    const unsigned bit = 1u << (slot - 1);
+                    if (exports & bit || !candidate.setExport(index, slot)) return false;
+                    exports |= bit;
+                }
             }
             if (candidate.contains(index) && parent == -1) {
                 if (candidate.root >= 0) return false;
@@ -284,6 +381,16 @@ private:
     int emit(int index, Program& program) const
     {
         Program::Step step{nodes[index], index};
+        step.mapped = std::any_of(step.node.macro.begin(), step.node.macro.end(),
+                                  [](const auto& mapping) { return mapping.lane != 0; });
+        if (step.node.exportSlot) {
+            const unsigned bit = 1u << (step.node.exportSlot - 1);
+            program.exports |= bit;
+            if (step.node.kind == Kind::Midi || step.node.kind == Kind::Lfo || step.node.kind == Kind::Macro)
+                program.controlExports |= bit;
+            if (step.node.kind == Kind::Macro)
+                program.macroExports[step.node.exportSlot - 1] = static_cast<unsigned>(step.node.value[0]);
+        }
         step.count = children(index, step.inputs);
         for (int i = 0; i < step.count; ++i) step.inputs[i] = emit(step.inputs[i], program);
         program.steps[program.count] = step;
@@ -319,6 +426,7 @@ struct SampleContext {
     float pitchHz, velocity, pressure, tempo;
     const float* controls = nullptr;
     double ppq = -1;
+    const float* macros = nullptr;
 };
 
 class Runtime {
@@ -347,14 +455,25 @@ public:
 
     float render(const Program& program, const SampleContext& context,
                  float* peaks = nullptr, bool refresh = true, bool syncPhase = false,
-                 int probe = -1, float* probeSample = nullptr)
+                 int probe = -1, float* probeSample = nullptr, float* exports = nullptr)
     {
         std::array<float, Capacity> output{};
         for (int i = 0; i < program.count; ++i) {
             const auto& step = program.steps[i];
             auto& state = states_[step.index];
             const bool fresh = state.generation != step.node.generation;
-            const auto& p = step.node.value;
+            std::array<float, 4> mapped;
+            const auto* values = &step.node.value;
+            if (step.mapped && context.macros) {
+                mapped = step.node.value;
+                for (int n = 0; n < static_cast<int>(mapped.size()); ++n) {
+                    const auto& mapping = step.node.macro[n];
+                    if (mapping.lane != 0)
+                        mapped[n] = mapping.map(context.macros[mapping.lane - 1]);
+                }
+                values = &mapped;
+            }
+            const auto& p = *values;
             if (fresh) {
                 state.generation = step.node.generation;
                 state.osc.resetPhase();
@@ -390,6 +509,9 @@ public:
                 result = p[0] == 0 ? context.velocity : p[0] == 1 ? context.pressure :
                     context.controls ? context.controls[static_cast<int>(p[1])] : 0.f;
                 break;
+            case Kind::Macro:
+                result = context.macros ? context.macros[static_cast<int>(p[0]) - 1] : 0.f;
+                break;
             case Kind::Gain:
                 result = input * p[0] * .01f;
                 break;
@@ -415,6 +537,7 @@ public:
             output[i] = std::clamp(result, -32.f, 32.f);
             if (peaks) peaks[step.index] = std::max(peaks[step.index], std::abs(output[i]));
             if (probeSample && step.index == probe) *probeSample = output[i];
+            if (exports && step.node.exportSlot) exports[step.node.exportSlot - 1] += output[i];
         }
         return program.count ? output[program.count - 1] : 0.f;
     }

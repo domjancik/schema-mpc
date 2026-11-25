@@ -40,6 +40,60 @@
         "Code": "let p = max(params.Period, 0.0001); let a = if params.Sync { input / p } else { t / p }; let ph = (a % 1.0 + 1.0) % 1.0; if params.Type == 1 { 1.0 - abs(2.0 * ph - 1.0) } else if params.Type == 2 { 0.5 - 0.5 * cos(ph * 6.283185307179586) } else { ph }",
         "in": [{"Create.Value.Global": {"Name": "mpc_clock_beats"}}]
       }}
+    },
+    {
+      "name": "AudioPeak",
+      "category": "Create",
+      "domain": "Audio",
+      "description": "Read a named Audio Stack export as peak amplitude. Use Fallback when missing.",
+      "defaults": {"Export": "Export 1 Peak", "Fallback": 0.0},
+      "graph": {"Script.Value": {
+        "Code": "if input < 0.0 { params.Fallback } else { input }",
+        "in": [{"Create.Value.Global": {"Name": "$Export"}}]
+      }}
+    },
+    {
+      "name": "AudioRMS",
+      "category": "Create",
+      "domain": "Audio",
+      "description": "Read a named Audio Stack export as RMS amplitude. Use Fallback when missing.",
+      "defaults": {"Export": "Export 1 RMS", "Fallback": 0.0},
+      "graph": {"Script.Value": {
+        "Code": "if input < 0.0 { params.Fallback } else { input }",
+        "in": [{"Create.Value.Global": {"Name": "$Export"}}]
+      }}
+    },
+    {
+      "name": "MidiCC",
+      "category": "Modify",
+      "domain": "MIDI",
+      "description": "Send the input value as MIDI CC while the MPC transport plays. The value also passes through the graph.",
+      "defaults": {"Channel": 3, "CC": 74, "CC Low": 0, "CC High": 127, "Smoothing": 40},
+      "graph": {"Plugin.Input": null}
+    },
+    {
+      "name": "MidiGate",
+      "category": "Modify",
+      "domain": "MIDI",
+      "description": "Turn an input level into a MIDI note with hysteresis during playback. The value also passes through the graph.",
+      "defaults": {"Channel": 3, "Note": 60, "Velocity": 100, "Threshold": 0.5, "Hysteresis": 0.1},
+      "graph": {"Plugin.Input": null}
+    },
+    {
+      "name": "MidiVelocity",
+      "category": "Create",
+      "domain": "MIDI",
+      "description": "Read the last note-on velocity from a named MIDI route as a value from 0 to 1.",
+      "defaults": {"Route": "Route 1 Velocity"},
+      "graph": {"Create.Value.Global": {"Name": "$Route"}}
+    },
+    {
+      "name": "MidiInputCC",
+      "category": "Create",
+      "domain": "MIDI",
+      "description": "Read the most recent value of the MIDI page's input CC on this named route.",
+      "defaults": {"Route": "Route 1 CC"},
+      "graph": {"Create.Value.Global": {"Name": "$Route"}}
     }
   ]
 }

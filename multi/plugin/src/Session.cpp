@@ -18,6 +18,7 @@
 
 #ifdef SCHEMA_SESSION_ARM
 #include "../../alsa_midi_io.h"
+#include "../../../stack_pad_input.h"
 #include <arpa/inet.h>
 #include <cstdio>
 #include <fcntl.h>
@@ -42,7 +43,8 @@ extern "C" bool schema_session_set_artnet_target(const GraphHandle*, uint32_t);
 extern "C" bool schema_session_fixture_patch(const GraphHandle*, size_t, uint16_t*);
 extern "C" int32_t schema_session_set_fixture_patch(const GraphHandle*, size_t, uint16_t, uint16_t, size_t);
 extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, const float*,
-                                     float, float, float, bool, uint8_t*);
+                                     float, float, float, bool, uint8_t*, const float*, const float*);
+extern "C" void schema_session_midi_targets(const GraphHandle*, MidiControlTarget*);
 extern "C" bool schema_session_take_web_change(const GraphHandle*);
 extern "C" uint32_t schema_session_pin();
 extern "C" bool schema_session_start_web(GraphHandle*, uint32_t);
@@ -298,6 +300,27 @@ public:
         addPanelParam(mpc::boolParam("macro_mapping_undo", "Undo macro clear", false));
         addPanelParam(mpc::boolParam("macro_mapping_cancel", "Close macro mapping", false));
         addPanelParam(mpc::boolParam("macro_mapping_can_undo", "Mapping can undo", false));
+        addPanelParam(mpc::boolParam("pad_edit", "Pad editing", false));
+        for (int lane = 1; lane <= 2; ++lane) {
+            const auto id = "midi_route_" + std::to_string(lane) + "_";
+            const auto name = "Route " + std::to_string(lane) + " ";
+            addPanelParam(mpc::boolParam((id + "enabled").c_str(), (name + "enabled").c_str(), lane == 1));
+            const auto integer = [&](const char* key, const char* label, int min, int max, int initial) {
+                addPanelParam(mpc::intParam((id + key).c_str(), (name + label).c_str(), min, max, initial));
+            };
+            integer("filter", "input channel", 1, 16, 1);
+            integer("transpose", "transpose", -48, 48, lane == 1 ? 12 : 0);
+            integer("channel", "output channel", 1, 16, lane == 1 ? 2 : 3);
+            integer("cc_in", "input CC", -1, 119, -1);
+            integer("cc_out", "output CC", -1, 119, lane == 1 ? 74 : -1);
+            integer("low", "CC low", 0, 127, 0);
+            integer("high", "CC high", 0, 127, 127);
+        }
+        for (int lane = 1; lane <= MacroCount; ++lane) {
+            const auto id = "macro_targets_" + std::to_string(lane);
+            const auto name = "Macro targets " + std::to_string(lane);
+            addPanelParam(mpc::intParam(id.c_str(), name.c_str(), 0, 1, 0));
+        }
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -335,6 +358,7 @@ public:
     void loadExtraState(const uint8_t* data, size_t count) override
     {
 #ifdef SCHEMA_SESSION_ARM
+        for (auto& source : midiInputs_) source.store(0, std::memory_order_relaxed);
         midiProjectEpoch_.fetch_add(1, std::memory_order_release);
 #endif
         set(Output, 0);
@@ -368,6 +392,7 @@ public:
         }
         set(GridEntryKind, 0);
         set(MacroMappingMode, 0);
+        set(PadEdit, 0);
         for (int index : {MacroMappingOpen, MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel})
             set(index, 0);
         for (int index = GridOpenEntry; index <= GridKeyLast; ++index)
@@ -391,6 +416,12 @@ public:
 
     void parameterChanged(int index, float value) override
     {
+#ifdef SCHEMA_SESSION_ARM
+        if (index == PadEdit) {
+            padEpoch_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+#endif
         if ((index == StackBlockDial || index == StackInputDial) && !syncingDials_.load(std::memory_order_relaxed))
             stackDials_[index == StackInputDial].move(static_cast<int>(value));
         if (!syncingGridProperties_.load(std::memory_order_relaxed)) {
@@ -486,6 +517,12 @@ public:
             out = ip ? text : "No Art-Net target";
             return true;
         }
+        if (index >= MacroTargetsFirst && index < MacroTargetsFirst + MacroCount) {
+            uint8_t label[64]{};
+            schema_session_editor_label(graph_, 27, 0, 0, 0, index - MacroTargetsFirst, label, sizeof(label));
+            out = reinterpret_cast<const char*>(label);
+            return true;
+        }
         if (index == MacroMappingLane) {
             out = "Macro " + std::to_string(static_cast<int>(value));
             return true;
@@ -496,11 +533,19 @@ public:
             out = formatted;
             return true;
         }
+        if (index >= MidiRouteFirst && index < MidiRouteFirst + 16) {
+            const int field = (index - MidiRouteFirst) % 8;
+            if ((field == 4 || field == 5) && value < 0) {
+                out = "Off";
+                return true;
+            }
+        }
         if (index == MidiIoStatus) {
             switch (midiIoStatus_.load(std::memory_order_acquire)) {
             case AlsaMidiIo::Status::Off: out = "Off"; break;
             case AlsaMidiIo::Status::Waiting: out = "Waiting for MPC routes"; break;
-            case AlsaMidiIo::Status::Ready: out = "Ports connected · +12 / CC 74"; break;
+            case AlsaMidiIo::Status::Ready: out = "Ports connected"; break;
+            case AlsaMidiIo::Status::OutputReady: out = "Output connected"; break;
             case AlsaMidiIo::Status::InUse: out = "MIDI ports owned by another Master"; break;
             case AlsaMidiIo::Status::Unavailable: out = "ALSA MIDI unavailable"; break;
             }
@@ -693,6 +738,9 @@ public:
             host_(effect_, audioMasterGetCurrentProcessLevel, 0, 0, nullptr, 0)) : 0;
         processLevel_.store(level, std::memory_order_relaxed);
         playing_.store(ctx.transport.valid && ctx.transport.playing, std::memory_order_relaxed);
+#ifdef SCHEMA_SESSION_ARM
+        recording_.store(ctx.transport.valid && ctx.transport.recording, std::memory_order_relaxed);
+#endif
         if (level != 4) {
             const float invalid = std::numeric_limits<float>::quiet_NaN();
             if (ctx.transport.tempoValid && std::isfinite(ctx.transport.bpm) && ctx.transport.bpm > 0)
@@ -763,7 +811,7 @@ private:
            GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size(),
            UsbDmxStatus = ColorPresetEnd, GridInputMarker, MidiIo, MidiIoStatus,
            MacroMappingState, MacroMappingMode, MacroMappingOpen, MacroMappingLane, MacroMappingA, MacroMappingB,
-           MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo };
+           MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo, PadEdit, MidiRouteFirst, MacroTargetsFirst = MidiRouteFirst + 16 };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -796,7 +844,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 135;
+        info.version = 137;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -825,6 +873,7 @@ private:
         for (int index = StackFirst; index <= StackLast; ++index)
             notifyHostParameterChanged(index);
 #ifdef SCHEMA_SESSION_ARM
+        refreshMacroTargets();
         enumField_ = -1;
         notifyHostParameterChanged(GridTitle);
         if (getInt(GridPicker) && (getInt(Block) != pickerBlock_ || getInt(Fixture) != pickerFixture_))
@@ -921,6 +970,12 @@ private:
     {
         for (int row = 0; row < CardValueRows; ++row)
             notifyHostParameterChanged(GridCardValueFirst + cell * CardValueRows + row);
+    }
+
+    void refreshMacroTargets()
+    {
+        for (int macro = 0; macro < MacroCount; ++macro)
+            notifyHostParameterChanged(MacroTargetsFirst + macro);
     }
 
     void refreshSelectedCardValues()
@@ -1465,6 +1520,7 @@ private:
             publishPanel(MacroMappingMode, 0);
             refreshGridField();
             refreshSelectedCardValues();
+            refreshMacroTargets();
         }
         requestDisplayUpdate();
     }
@@ -1626,6 +1682,35 @@ private:
         return port;
     }
 
+    void runPad(int pad)
+    {
+        if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving)) return;
+        const int picker = getInt(GridPicker);
+        if (picker == 1 || picker == 2 || picker == 4) {
+            if (pad >= 12) runPicker(GridCategoryFirst + pad - 12);
+            else if (pad == 10) runPicker(GridTypePrevious);
+            else if (pad == 11) runPicker(GridTypeNext);
+            else if (getBool(GridSubcategoryMenu) && pad < SubcategoryRows)
+                runPicker(GridSubcategoryFirst + pad);
+            else if (!getBool(GridSubcategoryMenu) && pad < PickerRows)
+                runPicker(GridTypeFirst + pad);
+            return;
+        }
+        if (picker != 0) return;
+        const bool overview = getBool(GridOverview);
+        const auto cards = projectGrid(overview);
+        const int columns = overview ? OverviewColumns : DetailColumns;
+        const int cells = overview ? OverviewCells : GridCells;
+        for (int cell = 0; cell < cells; ++cell) {
+            const auto candidate = ProjectedCard(cards[columns + cell]).block;
+            if (candidate < 0) continue;
+            if (pad-- == 0) {
+                publishPanel(Block, static_cast<float>(candidate));
+                break;
+            }
+        }
+    }
+
     void runMidi()
     {
         using Clock = std::chrono::steady_clock;
@@ -1633,10 +1718,11 @@ private:
         using Status = AlsaMidiIo::Status;
         AlsaMidiIo midi;
         const int lease = open("/tmp/schema-midi-owner", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
-        bool owner = false, online = false, previousPlaying = false, connected = false;
+        bool owner = false, online = false, previousPlaying = false, connected = false, outputConnected = false;
         uint32_t epoch = midiProjectEpoch_.load(std::memory_order_acquire);
         auto retryAt = Clock::time_point{};
         auto checkAt = Clock::time_point{};
+        auto nextModulationAt = Clock::time_point{};
         while (!stopped_.load(std::memory_order_relaxed)) {
             const auto now = Clock::now();
             const bool enabled = getInt(Role) == 0 && getBool(MidiIo);
@@ -1644,8 +1730,9 @@ private:
             if (!enabled) {
                 midi.close();
                 if (owner) flock(lease, LOCK_UN);
-                owner = online = connected = false;
+                owner = online = connected = outputConnected = false;
                 retryAt = checkAt = {};
+                for (auto& source : midiInputs_) source.store(0, std::memory_order_relaxed);
             } else if (lease < 0) {
                 status = Status::Unavailable;
             } else {
@@ -1661,26 +1748,72 @@ private:
                         if (!online) retryAt = now + 1000ms;
                     }
                     if (online) {
+                        const bool playing = playing_.load(std::memory_order_relaxed);
+                        const bool busyTransport = playing || recording_.load(std::memory_order_relaxed);
+                        if (busyTransport && getBool(PadEdit))
+                            publishPanel(PadEdit, 0);
+                        const bool padEditing = getBool(PadEdit) && !busyTransport;
+                        for (unsigned lane = 0; lane < 2; ++lane) {
+                            const int first = MidiRouteFirst + 8 * lane;
+                            const MidiRoute::Settings settings{
+                                static_cast<uint8_t>(getInt(first + 1) - 1),
+                                static_cast<uint8_t>(getInt(first + 3) - 1),
+                                static_cast<int8_t>(getInt(first + 2)),
+                                static_cast<int16_t>(getInt(first + 5)),
+                                static_cast<int16_t>(getInt(first + 4)),
+                                static_cast<uint8_t>(getInt(first + 6)),
+                                static_cast<uint8_t>(getInt(first + 7)),
+                            };
+                            midi.configure(lane, settings, getBool(first) && !(lane == 1 && padEditing));
+                        }
                         if (now >= checkAt) {
                             const bool wasConnected = connected;
                             connected = midi.ready();
+                            outputConnected = midi.outputReady();
                             if (wasConnected && !connected)
                                 midi.panic();
                             checkAt = now + 150ms;
                         }
                         const auto nextEpoch = midiProjectEpoch_.load(std::memory_order_acquire);
-                        const bool playing = playing_.load(std::memory_order_relaxed);
-                        if (nextEpoch != epoch || (previousPlaying && !playing))
+                        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+                        if (nextEpoch != epoch || (previousPlaying && !playing)) {
+                            midi.updateModulation({}, ms);
                             midi.panic();
+                            nextModulationAt = now + 30ms;
+                        }
+                        if (now >= nextModulationAt) {
+                            MidiModulation::Targets targets{};
+                            if (playing && outputConnected)
+                                schema_session_midi_targets(graph_, targets.data());
+                            midi.updateModulation(targets, ms);
+                            nextModulationAt = now + 10ms;
+                        }
                         epoch = nextEpoch;
                         previousPlaying = playing;
-                        if (!midi.dispatch()) {
+                        if (!midi.dispatch([&](unsigned lane, MidiRoute::Message message) {
+                                const int first = MidiRouteFirst + 8 * lane;
+                                if (getBool(first) && message.channel == getInt(first + 1) - 1 &&
+                                    !(lane == 1 && padEditing)) {
+                                    if (message.kind == MidiRoute::Kind::NoteOn && message.value != 0)
+                                        midiInputs_[2 * lane].store(message.value / 127.f, std::memory_order_relaxed);
+                                    if (message.kind == MidiRoute::Kind::Control && message.number == getInt(first + 4))
+                                        midiInputs_[2 * lane + 1].store(message.value / 127.f, std::memory_order_relaxed);
+                                }
+                                if (lane != 1 || !padEditing ||
+                                    message.channel != getInt(MidiRouteFirst + 9) - 1) return false;
+                                const int pad = stackPadIndex(message.number);
+                                if (pad < 0 || (message.kind != MidiRoute::Kind::NoteOn &&
+                                                message.kind != MidiRoute::Kind::NoteOff)) return false;
+                                if (message.kind == MidiRoute::Kind::NoteOn && message.value != 0)
+                                    padQueue_.push(static_cast<unsigned>(pad), padEpoch_.load(std::memory_order_relaxed));
+                                return true;
+                            })) {
                             midi.close();
-                            online = connected = false;
+                            online = connected = outputConnected = false;
                             retryAt = now + 1000ms;
                         }
                     }
-                    status = !online ? Status::Unavailable : connected ? Status::Ready : Status::Waiting;
+                    status = !online ? Status::Unavailable : connected ? Status::Ready : outputConnected ? Status::OutputReady : Status::Waiting;
                 }
             }
             if (midiIoStatus_.exchange(status, std::memory_order_release) != status)
@@ -1696,7 +1829,7 @@ private:
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
         constexpr unsigned usbUniverse = 31001;
-        constexpr char name[] = "\0schema-meter-session-v1";
+        constexpr auto& name = MeterBusName;
         sockaddr_un bus{};
         bus.sun_family = AF_UNIX;
         std::memcpy(bus.sun_path, name, sizeof(name) - 1);
@@ -1730,7 +1863,7 @@ private:
         bool requestedWeb = false;
         int role = -1;
         uint8_t sequence = 1;
-        MeterSources sources;
+        MeterSources sources, graphExports;
         LiveGate gate;
         uint32_t previousFrames = frames_.load(std::memory_order_acquire);
         auto previous = Clock::now();
@@ -1754,6 +1887,7 @@ private:
                     close(meter);
                 meter = -1;
                 sources = {};
+                graphExports = {};
                 gate = {};
                 meterLease = {};
                 role = requested;
@@ -1771,11 +1905,14 @@ private:
             }
             if (role == 0 && output != 0 && live)
                 meterLease = now + 250ms;
-            const bool eligible = role != 0 || studio || (output != 0 && now < meterLease);
+            const bool midiRender = role == 0 && getBool(MidiIo) && live &&
+                                    playing_.load(std::memory_order_relaxed);
+            const bool eligible = role != 0 || studio || midiRender || (output != 0 && now < meterLease);
             if (!eligible && meter >= 0) {
                 close(meter);
                 meter = -1;
                 sources = {};
+                graphExports = {};
             }
             if (eligible && meter < 0) {
                 meter = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -1791,8 +1928,14 @@ private:
                     const auto size = recv(meter, &packet, sizeof(packet), MSG_TRUNC);
                     if (size < 0)
                         break;
-                    if (size == sizeof(packet))
-                        sources.accept(packet, ms);
+                    if (size == sizeof(packet)) {
+                        if (packet.slot <= TapCount) {
+                            sources.accept(packet, ms);
+                        } else {
+                            packet.slot -= TapCount;
+                            graphExports.accept(packet, ms);
+                        }
+                    }
                 }
             } else if (meter >= 0 && live) {
                 const MeterPacket packet{static_cast<uint32_t>(role), sender, measured.peak, measured.rms};
@@ -1843,6 +1986,13 @@ private:
                 refreshDraftColor();
             if (role == 0 && edit >= 0)
                 runEdit(edit);
+            if (role == 0) {
+                const auto epoch = padEpoch_.load(std::memory_order_relaxed);
+                for (int pad; (pad = padQueue_.take(epoch)) >= 0;) {
+                    if (getBool(PadEdit) && !playing_.load(std::memory_order_relaxed) &&
+                        !recording_.load(std::memory_order_relaxed)) runPad(pad);
+                }
+            }
             if (role == 0)
                 runStackDials(ms);
             const bool zoomChanged = refreshGridView_.exchange(false, std::memory_order_acq_rel);
@@ -1880,7 +2030,7 @@ private:
             const bool activity = role == 0 && getBool(GridActivity);
             uint8_t values[512]{};
             const bool renderGraph = locked && source == 3 && output != 2;
-            if (renderGraph || activity) {
+            if (renderGraph || activity || midiRender) {
                 std::array<float, TapCount + 1> peak{}, rms{};
                 std::array<float, MacroCount> macros{};
                 peak[0] = measured.peak;
@@ -1892,18 +2042,34 @@ private:
                 }
                 for (int slot = 0; slot < MacroCount; ++slot)
                     macros[slot] = get(MacroFirst + slot);
+                std::array<float, 2 * GraphExportCount> exports{};
+                unsigned exportMask = 0;
+                for (unsigned slot = 1; slot <= GraphExportCount; ++slot) {
+                    const auto signal = graphExports.read(slot, ms);
+                    const bool present = graphExports.present(slot, ms);
+                    if (present) exportMask |= 1u << (slot - 1);
+                    exports[2 * (slot - 1)] = present ? signal.peak : -1.f;
+                    exports[2 * (slot - 1) + 1] = present ? signal.rms : -1.f;
+                }
+                std::array<float, 4> midiInput{};
+                for (unsigned input = 0; input < midiInput.size(); ++input)
+                    midiInput[input] = midiInputs_[input].load(std::memory_order_relaxed);
                 schema_session_pulse(graph_, peak.data(), rms.data(), peak.size(), macros.data(), dt,
                                      tempo_.load(std::memory_order_relaxed),
                                      beatPosition_.load(std::memory_order_relaxed),
                                      playing_.load(std::memory_order_relaxed) && (live || frames != priorClockFrames),
-                                     renderGraph ? values : nullptr);
+                                     renderGraph ? values : nullptr, exports.data(), midiInput.data());
+                if (exportMask != displayedExports_) {
+                    displayedExports_ = exportMask;
+                    notifyHostParameterChanged(GridValue);
+                }
                 if (getInt(MacroMappingState) == 2 && macros != displayedMacros_) {
                     displayedMacros_ = macros;
                     notifyHostParameterChanged(GridValue);
                 }
                 priorClockFrames = frames;
             } else if (requestedWeb || (locked && source == 3)) {
-                schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr);
+                schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr, nullptr, nullptr);
             }
             if (requestedWeb && schema_session_take_web_change(graph_)) {
                 refreshStack_.store(true, std::memory_order_release);
@@ -1967,10 +2133,15 @@ private:
     std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
 #ifdef SCHEMA_SESSION_ARM
+    StackPadQueue padQueue_;
+    std::atomic<bool> recording_{false};
+    std::atomic<uint32_t> padEpoch_{0};
     unsigned mappingContext_{0};
     uint64_t mappingRevision_{0};
     float mappingLow_{0}, mappingHigh_{1};
     std::array<float, MacroCount> displayedMacros_{};
+    unsigned displayedExports_ = 0;
+    std::array<std::atomic<float>, 4> midiInputs_{};
 #endif
     std::atomic<int> enumDrag_{-1};
     std::atomic<bool> refreshField_{true}, syncingDials_{false}, resetDials_{true}, refreshColorDraft_{false};

@@ -196,6 +196,9 @@ def stack_tab(tab):
             visible=((126 + edge, 1, 2),), image=f"schema-edge-{edge}.png")
     add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
     add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch")
+    for enabled, label in enumerate(("Pads", "Pads on")):
+        add(label, (345, 535, 86, 57), handles["Pad editing"], label, "Toggle Switch",
+            visible=((handles["Pad editing"], enabled, 2),), size=21.0, centered=True)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))
@@ -322,7 +325,8 @@ for tab in tabs:
         stack_tab(tab)
         continue
     if session_probe and tab["tabName"] == "Macros":
-        macro_tab(tab, folder, definitions)
+        params = json.loads((folder.parent.parent / "params.json").read_text(encoding="utf-8"))["params"]
+        macro_tab(tab, folder, definitions, {param["name"]: param["index"] for param in params})
         continue
     controls = tab["componentDefinition"]["componentsData"]
     controls[:] = [component for component in controls

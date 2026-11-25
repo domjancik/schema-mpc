@@ -1,6 +1,6 @@
 #pragma once
 
-#include "midi_route.h"
+#include "midi_modulation.h"
 
 #include <cerrno>
 #include <dlfcn.h>
@@ -9,7 +9,7 @@
 class AlsaMidiIo
 {
 public:
-    enum class Status { Off, Waiting, Ready, InUse, Unavailable };
+    enum class Status { Off, Waiting, Ready, OutputReady, InUse, Unavailable };
 
     AlsaMidiIo() = default;
     AlsaMidiIo(const AlsaMidiIo&) = delete;
@@ -29,9 +29,17 @@ public:
             return false;
         }
         constexpr unsigned type = SNDRV_SEQ_PORT_TYPE_MIDI_GENERIC | SNDRV_SEQ_PORT_TYPE_APPLICATION;
-        input_ = port_(seq_, "From MPC", SNDRV_SEQ_PORT_CAP_WRITE | SNDRV_SEQ_PORT_CAP_SUBS_WRITE, type);
-        output_ = port_(seq_, "To MPC", SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_SUBS_READ, type);
-        if (input_ < 0 || output_ < 0 || infoAlloc_(&info_) < 0) {
+        for (unsigned lane = 0; lane < routes_.size(); ++lane) {
+            input_[lane] = port_(seq_, lane == 0 ? "From MPC" : "Route 2 From MPC",
+                SNDRV_SEQ_PORT_CAP_WRITE | SNDRV_SEQ_PORT_CAP_SUBS_WRITE, type);
+            output_[lane] = port_(seq_, lane == 0 ? "To MPC" : "Route 2 To MPC",
+                SNDRV_SEQ_PORT_CAP_READ | SNDRV_SEQ_PORT_CAP_SUBS_READ, type);
+            if (input_[lane] < 0 || output_[lane] < 0) {
+                close();
+                return false;
+            }
+        }
+        if (infoAlloc_(&info_) < 0) {
             close();
             return false;
         }
@@ -41,16 +49,20 @@ public:
     void close()
     {
         if (seq_) {
-            if (output_ >= 0 && route_.active())
-                panic();
+            if (output_[0] >= 0) updateModulation({}, 0);
+            for (unsigned lane = 0; lane < routes_.size(); ++lane)
+                if (output_[lane] >= 0 && routes_[lane].active()) panic(lane);
             if (info_)
                 infoFree_(info_);
             close_(seq_);
         }
         info_ = nullptr;
         seq_ = nullptr;
-        input_ = output_ = -1;
-        route_ = MidiRoute{};
+        input_.fill(-1);
+        output_.fill(-1);
+        routes_.fill(MidiRoute{});
+        enabled_ = {true, false};
+        modulation_ = MidiModulation{};
         if (library_)
             dlclose(library_);
         library_ = nullptr;
@@ -58,11 +70,31 @@ public:
 
     bool ready() const
     {
-        return portInfo_(seq_, input_, info_) == 0 && writers_(info_) > 0 &&
-               portInfo_(seq_, output_, info_) == 0 && readers_(info_) > 0;
+        for (unsigned lane = 0; lane < routes_.size(); ++lane)
+            if (enabled_[lane] && portInfo_(seq_, input_[lane], info_) == 0 &&
+                writers_(info_) > 0 && outputReady(lane)) return true;
+        return false;
     }
 
-    bool dispatch()
+    bool outputReady(unsigned lane = 0) const
+    {
+        return portInfo_(seq_, output_[lane], info_) == 0 && readers_(info_) > 0;
+    }
+
+    void configure(unsigned lane, MidiRoute::Settings settings, bool enabled)
+    {
+        if (enabled_[lane] && !enabled && routes_[lane].active()) panic(lane);
+        enabled_[lane] = enabled;
+        routes_[lane].configure(settings, [&](auto output) { return send(lane, output); });
+    }
+
+    void updateModulation(const MidiModulation::Targets& targets, int64_t now)
+    {
+        modulation_.update(targets, now, [this](auto output) { return send(0, output); });
+    }
+
+    template<class Consume>
+    bool dispatch(Consume consume)
     {
         for (int count = 0; count < 64; ++count) {
             Event* event = nullptr;
@@ -71,8 +103,10 @@ public:
                 return true;
             if (result < 0)
                 return false;
-            if (!event || event->dest.port != input_)
-                continue;
+            if (!event) continue;
+            const auto found = std::find(input_.begin(), input_.end(), event->dest.port);
+            if (found == input_.end()) continue;
+            const auto lane = static_cast<unsigned>(found - input_.begin());
             MidiRoute::Message message{};
             switch (event->type) {
             case SNDRV_SEQ_EVENT_NOTEON:
@@ -95,12 +129,22 @@ public:
             default:
                 continue;
             }
-            route_.receive(message, [this](auto output) { return send(output); });
+            if (consume(lane, message) || !enabled_[lane]) continue;
+            routes_[lane].receive(message, [&](auto output) { return send(lane, output); });
         }
         return true;
     }
 
-    void panic() { route_.panic([this](auto output) { return send(output); }); }
+    void panic()
+    {
+        for (unsigned lane = 0; lane < routes_.size(); ++lane)
+            if (enabled_[lane]) panic(lane);
+    }
+
+    void panic(unsigned lane)
+    {
+        routes_[lane].panic([&](auto output) { return send(lane, output); });
+    }
 
 private:
     using Kind = MidiRoute::Kind;
@@ -125,11 +169,11 @@ private:
             bind(writers_, "snd_seq_port_info_get_write_use");
     }
 
-    bool send(MidiRoute::Message message)
+    bool send(unsigned lane, MidiRoute::Message message)
     {
         Event event{};
         event.queue = SNDRV_SEQ_QUEUE_DIRECT;
-        event.source.port = static_cast<uint8_t>(output_);
+        event.source.port = static_cast<uint8_t>(output_[lane]);
         event.dest = {SNDRV_SEQ_ADDRESS_SUBSCRIBERS, SNDRV_SEQ_ADDRESS_UNKNOWN};
         if (message.kind == Kind::Control) {
             event.type = SNDRV_SEQ_EVENT_CONTROLLER;
@@ -148,8 +192,10 @@ private:
     void* library_ = nullptr;
     Seq* seq_ = nullptr;
     PortInfo* info_ = nullptr;
-    int input_ = -1, output_ = -1;
-    MidiRoute route_;
+    std::array<int, 2> input_{-1, -1}, output_{-1, -1};
+    std::array<MidiRoute, 2> routes_{};
+    std::array<bool, 2> enabled_{true, false};
+    MidiModulation modulation_;
     int (*open_)(Seq**, const char*, int, int) = nullptr;
     int (*close_)(Seq*) = nullptr;
     int (*name_)(Seq*, const char*) = nullptr;

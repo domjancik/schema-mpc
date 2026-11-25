@@ -182,27 +182,48 @@ void measure(Graph& graph, int lfo, int nodes)
     for (const int frames : {64, 128, 256}) for (const int voices : {1, 8}) {
         Trial baseline(saved, cpp, frames, voices), hybrid(saved, rust, frames, voices),
               ffi(saved, rust, frames, voices);
-        std::vector<uint64_t> times[3];
-        for (auto& lane : times) lane.reserve(2400);
+        const bool featureComparison = frames == 128 && voices == 8;
+        std::unique_ptr<Trial> mapped;
+        std::unique_ptr<Trial> exports;
+        if (featureComparison) {
+            auto macroGraph = graph;
+            const float rate = graph.nodes[lfo].value[0];
+            if (!macroGraph.setMacroMapping(lfo, 0, {1, rate, rate}))
+                fail("Could not map benchmark macro");
+            mapped = std::make_unique<Trial>(macroGraph.encode(), macroGraph.compile(), frames, voices);
+            auto exportGraph = graph;
+            exportGraph.setExport(lfo, 1);
+            exportGraph.setExport(exportGraph.root, 2);
+            exports = std::make_unique<Trial>(exportGraph.encode(), exportGraph.compile(), frames, voices);
+        }
+        std::array<std::vector<uint64_t>, 5> times;
+        const int variants = featureComparison ? 5 : 3;
+        for (int variant = 0; variant < variants; ++variant) times[variant].reserve(2400);
         float peak = 0.f;
         for (int i = -80; i < 2400; ++i) {
             // Rotate execution order to balance warm caches and frequency changes.
-            for (int visit = 0; visit < 3; ++visit) {
-                const int variant = (i + 81 + visit) % 3;
+            for (int visit = 0; visit < variants; ++visit) {
+                const int variant = (i + 81 + visit) % variants;
                 const auto elapsed = timed([&] {
                     if (variant == 0) renderBlock(&baseline);
                     if (variant == 1) renderBlock(&hybrid);
                     if (variant == 2) schema_audio_bench_callback(renderBlock, &ffi);
+                    if (variant == 3) renderBlock(mapped.get());
+                    if (variant == 4) renderBlock(exports.get());
                 });
                 if (i >= 0) times[variant].push_back(elapsed);
             }
             if (baseline.left != hybrid.left || baseline.right != hybrid.right ||
-                baseline.left != ffi.left || baseline.right != ffi.right) fail("Audio output differs");
+                baseline.left != ffi.left || baseline.right != ffi.right ||
+                (mapped && (baseline.left != mapped->left || baseline.right != mapped->right)) ||
+                (exports && (baseline.left != exports->left || baseline.right != exports->right)))
+                fail("Audio output differs");
             for (const auto output : baseline.left) peak = std::max(peak, std::abs(output));
         }
         if (peak < .01f) fail("Audition rendered silence");
-        const char* labels[]{"cpp_callback", "hybrid_callback", "rust_bridge_callback"};
-        for (int variant = 0; variant < 3; ++variant)
+        const char* labels[]{"cpp_callback", "hybrid_callback", "rust_bridge_callback",
+                             "mapped_macro_callback", "two_exports_callback"};
+        for (int variant = 0; variant < variants; ++variant)
             stats(labels[variant], nodes, frames, voices, std::move(times[variant]));
     }
 }

@@ -586,7 +586,7 @@ class StackSkin:
                 strip=("schema-field-position.png", cursor, 65), scrub=True)
 
 
-def macro_tab(tab, folder, definitions):
+def macro_tab(tab, folder, definitions, handles):
     controls = tab["componentDefinition"]["componentsData"]
     width, height = 280, 146
     canvas = Image.new("RGB", (1280, 628), "#111716")
@@ -626,19 +626,28 @@ def macro_tab(tab, folder, definitions):
         child("Card", "Image", f"0 0 {width} {height}",
               {"version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macro-card.png"}),
         focus,
-        label("Name", 29, "ffe1eae3", "left verticallyCentred", "19 18 138 48"),
-        label("Value", 29, "ff72dec2", "right verticallyCentred", "146 18 115 48"),
-        child("Value bar", "Slider", "20 84 240 36", {
+        label("Name", 29, "ffe1eae3", "left verticallyCentred", "19 12 138 44"),
+        label("Value", 29, "ff72dec2", "right verticallyCentred", "146 12 115 44"),
+        child("Value bar", "Slider", "20 66 240 33", {
             "version": 2, "sliderType": "ColourBar", "direction": "Horizontal",
             "backgroundColour": "ff121b17", "outlineColour": "ff526e5d",
             "valueColour": "ff72dec2", "isBipolar": False, "handleName": "Data",
         }),
     ]
     definitions.append(definition)
+    summaries = []
     for index, control in enumerate(controls):
         row, col = divmod(index, 4)
         control["componentData"]["type"] = definition["key"]
         control["bounds"]["bounds"] = f"{50 + col * 300} {122 + row * 186} {width} {height}"
+        summary = label("Value", 20, "ffa0b2a6", "left verticallyCentred",
+                        f"{69 + col * 300} {221 + row * 186} 239 36")
+        summary["componentData"]["name"] = f"Macro {index + 1} targets"
+        summary["handle remapping"]["map"] = [
+            {"key": "Data", "value": f"Parameter {handles[f'Macro targets {index + 1}']}"}
+        ]
+        summaries.append(summary)
+    controls.extend(summaries)
     tab["qlinkBoundsData"] = ["40 112 1200 166", "40 298 1200 166"]
     controls.insert(0, child("Grid", "Image", "0 0 1280 628", {
         "version": 2, "imageType": "Regular", "colour": "0", "image": "schema-macros-grid.png",

@@ -88,6 +88,27 @@
         {"param": "Macro 7", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Macro 8", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
+    },
+    {
+      "name": "MIDI",
+      "controls": [
+          {"param": "Route 1 enabled", "widget": "switch"},
+          {"param": "Route 1 input channel", "widget": "knob"},
+          {"param": "Route 1 transpose", "widget": "knob"},
+          {"param": "Route 1 output channel", "widget": "knob"},
+          {"param": "Route 1 input CC", "widget": "knob"},
+          {"param": "Route 1 output CC", "widget": "knob"},
+          {"param": "Route 1 CC low", "widget": "knob"},
+          {"param": "Route 1 CC high", "widget": "knob"},
+          {"param": "Route 2 enabled", "widget": "switch"},
+          {"param": "Route 2 input channel", "widget": "knob"},
+          {"param": "Route 2 transpose", "widget": "knob"},
+          {"param": "Route 2 output channel", "widget": "knob"},
+          {"param": "Route 2 input CC", "widget": "knob"},
+          {"param": "Route 2 output CC", "widget": "knob"},
+          {"param": "Route 2 CC low", "widget": "knob"},
+          {"param": "Route 2 CC high", "widget": "knob"}
+      ]
     }
   ]
 }

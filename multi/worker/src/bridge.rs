@@ -1,4 +1,4 @@
-use crate::{ClockInput, Result, Session, CHANNELS, DEFAULT_ARTNET_TARGET, MACRO_NAMES, METERS};
+use crate::{ClockInput, Result, Session, CHANNELS, DEFAULT_ARTNET_TARGET, EXPORT_NAMES, MACRO_NAMES, METERS, MIDI_INPUT_NAMES};
 use schema_rs::model::Project;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -45,7 +45,8 @@ impl Shared {
         Ok(())
     }
 
-    fn pulse(&self, values: Option<([f32; METERS], [f32; METERS], [f32; MACRO_NAMES.len()], f32, ClockInput)>)
+    fn pulse(&self, values: Option<([f32; METERS], [f32; METERS], [f32; MACRO_NAMES.len()], f32, ClockInput)>,
+             exports: Option<[[f32; 2]; EXPORT_NAMES.len()]>, midi: Option<[f32; MIDI_INPUT_NAMES.len()]>)
              -> Result<[u8; CHANNELS]> {
         let pending = self.pending.lock().unwrap().take();
         let mut live = self.session.lock().unwrap();
@@ -62,6 +63,8 @@ impl Shared {
             };
             let _ = pending.reply.send(result);
         }
+        if let Some(exports) = exports { live.set_audio_exports(exports)?; }
+        if let Some(midi) = midi { live.set_midi_inputs(midi)?; }
         match values {
             Some((peak, rms, macros, dt, clock)) => live.tick_inputs(peak, rms, macros, dt, clock),
             None => Ok([0; CHANNELS]),
@@ -141,6 +144,8 @@ pub unsafe extern "C" fn schema_session_pulse(
     handle: *const Handle, peak: *const f32, rms: *const f32,
     count: usize, macros: *const [f32; MACRO_NAMES.len()],
     dt: f32, bpm: f32, beats: f32, playing: bool, destination: *mut [u8; CHANNELS],
+    exports: *const [[f32; 2]; EXPORT_NAMES.len()],
+    midi: *const [f32; MIDI_INPUT_NAMES.len()],
 ) -> bool {
     let Some(handle) = handle.as_ref() else { return false };
     let values = if count == 0 {
@@ -155,7 +160,7 @@ pub unsafe extern "C" fn schema_session_pulse(
     } else {
         return false;
     };
-    let Ok(frame) = handle.shared.pulse(values) else { return false };
+    let Ok(frame) = handle.shared.pulse(values, exports.as_ref().copied(), midi.as_ref().copied()) else { return false };
     if let Some(destination) = destination.as_mut() {
         *destination = frame;
     }

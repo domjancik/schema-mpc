@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, net::{Ipv4Addr, SocketAddrV4}, sync::{Arc, Once
 
 mod bridge;
 mod editor;
+mod midi;
 mod web;
 
 type Result<T> = std::result::Result<T, String>;
@@ -25,6 +26,26 @@ const GAIN: &str = "Plugin.mpc.Gain";
 const CLOCK: &str = "Plugin.mpc.Clock";
 const HOST_LFO: &str = "Plugin.mpc.LFO";
 const MACRO: &str = "Plugin.mpc.Macro";
+const AUDIO_PEAK: &str = "Plugin.mpc.AudioPeak";
+const AUDIO_RMS: &str = "Plugin.mpc.AudioRMS";
+const MIDI_CC: &str = "Plugin.mpc.MidiCC";
+const MIDI_GATE: &str = "Plugin.mpc.MidiGate";
+const MIDI_VELOCITY: &str = "Plugin.mpc.MidiVelocity";
+const MIDI_INPUT_CC: &str = "Plugin.mpc.MidiInputCC";
+const VELOCITY_NAMES: [&str; 2] = ["Route 1 Velocity", "Route 2 Velocity"];
+const CC_NAMES: [&str; 2] = ["Route 1 CC", "Route 2 CC"];
+const MIDI_INPUT_NAMES: [&str; 4] = [VELOCITY_NAMES[0], CC_NAMES[0], VELOCITY_NAMES[1], CC_NAMES[1]];
+const PEAK_EXPORT_NAMES: [&str; 8] = [
+    "Export 1 Peak", "Export 2 Peak", "Export 3 Peak", "Export 4 Peak",
+    "Export 5 Peak", "Export 6 Peak", "Export 7 Peak", "Export 8 Peak",
+];
+const RMS_EXPORT_NAMES: [&str; 8] = [
+    "Export 1 RMS", "Export 2 RMS", "Export 3 RMS", "Export 4 RMS",
+    "Export 5 RMS", "Export 6 RMS", "Export 7 RMS", "Export 8 RMS",
+];
+const EXPORT_NAMES: [&str; 8] = [
+    "Export 1", "Export 2", "Export 3", "Export 4", "Export 5", "Export 6", "Export 7", "Export 8",
+];
 
 fn mpc_components() -> Result<Arc<Registry>> {
     static REGISTRY: OnceLock<Result<Arc<Registry>>> = OnceLock::new();
@@ -50,6 +71,9 @@ struct Session {
     beats: f64,
     bpm: f64,
     macros: Option<[f32; MACRO_NAMES.len()]>,
+    audio_exports: Option<[[f32; 2]; EXPORT_NAMES.len()]>,
+    midi_targets: midi::Targets,
+    midi_input: Option<[f32; MIDI_INPUT_NAMES.len()]>,
     macro_clear_undo: Option<(u64, Command)>,
 }
 
@@ -75,7 +99,7 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, beats: 0., bpm: 120., macros: None, macro_clear_undo: None })
+        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, beats: 0., bpm: 120., macros: None, audio_exports: None, midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None })
     }
 
     fn document(&self) -> &Project {
@@ -106,6 +130,9 @@ impl Session {
         self.engine = mpc_engine(project)?;
         self.macros = None;
         self.macro_clear_undo = None;
+        self.audio_exports = None;
+        self.midi_targets = midi::Targets::default();
+        self.midi_input = None;
         Ok(())
     }
 
@@ -136,6 +163,32 @@ impl Session {
     fn tick_clock(&mut self, peak: [f32; METERS], rms: [f32; METERS], dt: f32, clock: ClockInput)
                   -> Result<[u8; CHANNELS]> {
         self.tick_inputs(peak, rms, [0.; MACRO_NAMES.len()], dt, clock)
+    }
+
+    fn set_audio_exports(&mut self, values: [[f32; 2]; EXPORT_NAMES.len()]) -> Result<()> {
+        let values = values.map(|meters| meters.map(|meter| {
+            if (0. ..=1.).contains(&meter) { meter } else { -1. }
+        }));
+        for (slot, meters) in values.iter().enumerate() {
+            if self.audio_exports.is_some_and(|old| old[slot] == *meters) { continue; }
+            for (name, value) in [PEAK_EXPORT_NAMES[slot], RMS_EXPORT_NAMES[slot]].into_iter().zip(meters) {
+                self.engine.apply(Command::Input {
+                    event: Event::Value { name: name.into(), value: f64::from(*value) },
+                })?;
+            }
+        }
+        self.audio_exports = Some(values);
+        Ok(())
+    }
+
+    fn set_midi_inputs(&mut self, values: [f32; MIDI_INPUT_NAMES.len()]) -> Result<()> {
+        let values = values.map(|value| if value.is_finite() { value.clamp(0., 1.) } else { 0. });
+        for (index, (name, value)) in MIDI_INPUT_NAMES.into_iter().zip(values).enumerate() {
+            if self.midi_input.is_some_and(|last| last[index] == value) { continue; }
+            self.engine.apply(Command::Input { event: Event::Value { name: name.into(), value: value.into() } })?;
+        }
+        self.midi_input = Some(values);
+        Ok(())
     }
 
     fn tick_inputs(&mut self, peak: [f32; METERS], rms: [f32; METERS], macros: [f32; MACRO_NAMES.len()],
@@ -171,6 +224,7 @@ impl Session {
         }
         self.engine.tick(f64::from(dt));
         let snapshot = self.engine.snapshot();
+        self.midi_targets = midi::collect(self.document(), &snapshot.fixtures);
         if let Some(error) = snapshot.diagnostics.first() {
             return Err(error.clone());
         }
@@ -186,6 +240,34 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_audio_exports_are_independent_and_distinguish_silence_from_stale() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        for (index, name) in ["AudioPeak", "AudioRMS"].into_iter().enumerate() {
+            let id = project.fixtures[index].id.clone();
+            let source = [PEAK_EXPORT_NAMES[1], RMS_EXPORT_NAMES[1]][index];
+            project.content.get_mut(&id).unwrap()[0] = Some(scenic::with_plugins(mpc_components().unwrap(), || {
+                scenic::parse(&format!("name: Test\nstack:\n  Plugin.mpc.{name}: {{Export: '{source}', Fallback: 0.25}}\n"))
+            }).unwrap());
+        }
+        session.replace(0, project).unwrap();
+        let silence = [0.; METERS];
+        let mut exports = [[-1.; 2]; EXPORT_NAMES.len()];
+        exports[1] = [0.8, 0.4];
+        session.set_audio_exports(exports).unwrap();
+        let output = session.tick(silence, silence, 0.03).unwrap();
+        assert_eq!(&output[..2], &[204, 102]);
+        exports[1] = [0., 0.];
+        session.set_audio_exports(exports).unwrap();
+        let output = session.tick(silence, silence, 0.03).unwrap();
+        assert_eq!(&output[..2], &[0, 0]);
+        exports[1] = [-1., -1.];
+        session.set_audio_exports(exports).unwrap();
+        let output = session.tick(silence, silence, 0.03).unwrap();
+        assert_eq!(&output[..2], &[64, 64]);
+    }
 
     fn meters(first: [f32; 3]) -> [f32; METERS] {
         let mut result = [0.0; METERS];

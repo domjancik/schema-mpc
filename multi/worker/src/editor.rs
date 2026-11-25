@@ -1,4 +1,4 @@
-use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, CLOCK, GAIN, HOST_LFO, MACRO, MACRO_NAMES};
+use crate::{bridge::Handle, mpc_components, mpc_engine, Result, Session, AUDIO_PEAK, AUDIO_RMS, CLOCK, EXPORT_NAMES, GAIN, HOST_LFO, MACRO, MACRO_NAMES, MIDI_CC, MIDI_GATE, MIDI_INPUT_CC, MIDI_VELOCITY, CC_NAMES, PEAK_EXPORT_NAMES, RMS_EXPORT_NAMES, VELOCITY_NAMES};
 use schema_rs::{engine::Command, model::{Bank, FixtureModel, Node}, scenic};
 use serde_json::Value;
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -50,7 +50,16 @@ fn display_name(key: &str) -> &str {
 }
 
 fn grid_name(key: &str) -> &str {
-    if key == "Create.Value.Audio.PeakPower" { "Peak Power" } else { display_name(key) }
+    match key {
+        "Create.Value.Audio.PeakPower" => "Peak Power",
+        AUDIO_PEAK => "Audio Stack Peak",
+        AUDIO_RMS => "Audio Stack RMS",
+        MIDI_CC => "MIDI CC out",
+        MIDI_GATE => "MIDI note gate",
+        MIDI_INPUT_CC => "MIDI CC in",
+        MIDI_VELOCITY => "MIDI velocity",
+        _ => display_name(key),
+    }
 }
 fn stack_rows(session: &Session, fixture: usize) -> Vec<Row<'_>> {
     let project = session.document();
@@ -137,7 +146,7 @@ struct Property<'a> {
     boolean: bool,
     unit: &'static str,
     lfo_shape: bool,
-    macro_lane: bool,
+    choices: Option<&'static [&'static str]>,
     color: Option<u32>,
 }
 
@@ -145,7 +154,7 @@ impl Property<'_> {
     fn choice_count(&self) -> usize {
         if self.boolean { 2 }
         else if self.lfo_shape { 3 }
-        else if self.macro_lane { MACRO_NAMES.len() }
+        else if let Some(choices) = self.choices { choices.len() }
         else { self.options.map_or(0, Vec::len) }
     }
 
@@ -156,8 +165,11 @@ impl Property<'_> {
         if self.lfo_shape {
             return ["Sawtooth", "Triangle", "Sine"].get(index).copied();
         }
-        if self.macro_lane {
-            return MACRO_NAMES.get(index).copied();
+        if let Some(choices) = self.choices {
+            return choices.get(index).map(|choice| {
+                choice.strip_prefix("Export ").and_then(|rest| rest.split_once(' '))
+                    .map_or(*choice, |(number, _)| number)
+            });
         }
         self.options.and_then(|options| options.get(index)).and_then(Value::as_str)
     }
@@ -190,7 +202,14 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         .chain(legacy_dim_control).filter_map(move |(key, current)| {
         let options = metadata.and_then(|item| item.info.get("options")).and_then(|info| info.get(key))
             .and_then(Value::as_array).filter(|options| !options.is_empty());
-        let macro_lane = node.behavior == MACRO && key == "Lane";
+        let choices: Option<&'static [&'static str]> = match (node.behavior.as_str(), key) {
+            (MACRO, "Lane") => Some(&MACRO_NAMES),
+            (AUDIO_PEAK, "Export") => Some(&PEAK_EXPORT_NAMES),
+            (AUDIO_RMS, "Export") => Some(&RMS_EXPORT_NAMES),
+            (MIDI_VELOCITY, "Route") => Some(&VELOCITY_NAMES),
+            (MIDI_INPUT_CC, "Route") => Some(&CC_NAMES),
+            _ => None,
+        };
         let parameter_type = metadata.and_then(|item| item.info.get("parameter_types"))
             .and_then(|types| types.get(key)).and_then(Value::as_str);
         let color = (key == "Color" || parameter_type == Some("Color4"))
@@ -198,8 +217,8 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
             .map(|rgba| u32::from_be_bytes(rgba.map(|channel| (channel * 255.).round() as u8)));
         let value = if color.is_some() {
             0.
-        } else if macro_lane {
-            MACRO_NAMES.iter().position(|name| Some(*name) == current.as_str()).unwrap_or(0) as f64
+        } else if let Some(choices) = choices {
+            choices.iter().position(|name| Some(*name) == current.as_str()).unwrap_or(0) as f64
         } else {
             current.as_f64().or_else(|| current.as_bool().map(|v| if v { 1. } else { 0. }))?
         };
@@ -211,8 +230,8 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
             "Period" if node.behavior == HOST_LFO => if sync { " beats" } else { " s" },
             _ => "",
         };
-        let (min, max, step): (f64, f64, f64) = if macro_lane {
-            (0., (MACRO_NAMES.len() - 1) as f64, 1.)
+        let (min, max, step): (f64, f64, f64) = if let Some(choices) = choices {
+            (0., (choices.len() - 1) as f64, 1.)
         } else if lfo_shape {
             (0., 2., 1.)
         } else if let Some(options) = options {
@@ -221,6 +240,13 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
             (0., 1., 1.)
         } else {
             match key {
+                "Channel" if matches!(node.behavior.as_str(), MIDI_CC | MIDI_GATE) => (1., 16., 1.),
+                "CC" if node.behavior == MIDI_CC => (0., 119., 1.),
+                "CC Low" | "CC High" if node.behavior == MIDI_CC => (0., 127., 1.),
+                "Smoothing" if node.behavior == MIDI_CC => (0., 500., 1.),
+                "Note" if node.behavior == MIDI_GATE => (0., 127., 1.),
+                "Velocity" if node.behavior == MIDI_GATE => (1., 127., 1.),
+                "Threshold" if node.behavior == MIDI_GATE => (0.01, 1., 0.01),
                 "Slot" => (0., (crate::METERS - 1) as f64, 1.),
                 "Period" if sync => (0.0625, 32., 0.0625),
                 "Beats" => (0.0625, 32., 0.0625),
@@ -237,7 +263,7 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         };
         Some(Property {
             name: key, value, min: min.min(value), max: max.max(value), step, options,
-            boolean: current.is_boolean(), unit, lfo_shape, macro_lane, color,
+            boolean: current.is_boolean(), unit, lfo_shape, choices, color,
         })
     })
 }
@@ -493,8 +519,8 @@ impl Session {
             let raw = property.min + f64::from(position.clamp(0., 1.)) * (property.max - property.min);
             ((raw / property.step).round() * property.step).clamp(property.min, property.max)
         };
-        let value = if property.macro_lane {
-            serde_json::json!(MACRO_NAMES[number as usize])
+        let value = if let Some(choices) = property.choices {
+            serde_json::json!(choices[number as usize])
         } else if property.boolean {
             Value::Bool(number >= 0.5)
         } else if property.step >= 1. {
@@ -649,6 +675,29 @@ impl Session {
     }
 
     fn label(&self, kind: u32, fixture: usize, block: usize, field: usize, candidate: usize) -> String {
+        if kind == 27 {
+            let mut first = None;
+            let mut count = 0;
+            for patch in &self.document().fixtures {
+                for stack in self.document().content.get(&patch.id).into_iter().flatten().flatten() {
+                    let mut tree = Vec::new();
+                    rows(&stack.root, None, 0, &mut tree);
+                    for row in tree {
+                        for (name, driver) in &row.node.drivers {
+                            if parse_macro_driver(driver).is_some_and(|(lane, _, _)| lane == candidate) {
+                                count += 1;
+                                if first.is_none() { first = Some(format!("{} {}", grid_name(&row.node.behavior), name)); }
+                            }
+                        }
+                    }
+                }
+            }
+            return match (first, count) {
+                (None, _) => "No assignments".into(),
+                (Some(first), 1) => first,
+                (Some(first), _) => format!("{first} +{}", count - 1),
+            };
+        }
         if kind == 24 {
             return self.grid_view(fixture, block, GridView::Overview, false).get(candidate).copied().flatten()
                 .map_or_else(String::new, |card| grid_name(&card.node.behavior).to_owned());
@@ -716,6 +765,11 @@ impl Session {
                     if kind == 19 { return property.name.into(); }
                     if let Some((lane, a, b)) = row.node.drivers.get(property.name).and_then(parse_macro_driver) {
                         property.value = a + (b - a) * f64::from(self.macros.map_or(0., |values| values[lane]));
+                    }
+                    if property.name == "Export" && matches!(row.node.behavior.as_str(), AUDIO_PEAK | AUDIO_RMS) {
+                        let slot = property.value as usize;
+                        let live = self.audio_exports.is_some_and(|exports| exports[slot][0] >= 0.);
+                        return format!("{} · {}", EXPORT_NAMES[slot], if live { "Live" } else { "Missing" });
                     }
                     property.label()
                 },
@@ -796,7 +850,7 @@ pub extern "C" fn schema_session_catalog_size() -> usize {
     scenic::catalog().len() + MPC_TYPES.len()
 }
 
-const MPC_TYPES: [&str; 4] = [GAIN, CLOCK, HOST_LFO, MACRO];
+const MPC_TYPES: [&str; 10] = [GAIN, CLOCK, HOST_LFO, MACRO, AUDIO_PEAK, AUDIO_RMS, MIDI_CC, MIDI_GATE, MIDI_VELOCITY, MIDI_INPUT_CC];
 
 fn catalog_key(index: usize) -> Option<&'static str> {
     let catalog = scenic::catalog();
@@ -816,8 +870,8 @@ fn catalog_title(index: usize) -> &'static str {
 }
 
 fn catalog_family(key: &str) -> usize {
-    if key == GAIN { return 1; }
-    if matches!(key, CLOCK | HOST_LFO | MACRO) { return 0; }
+    if matches!(key, GAIN | MIDI_CC | MIDI_GATE) { return 1; }
+    if matches!(key, CLOCK | HOST_LFO | MACRO | AUDIO_PEAK | AUDIO_RMS | MIDI_VELOCITY | MIDI_INPUT_CC) { return 0; }
     match key.split('.').next() {
         Some("Create") => 0,
         Some("Modify") => 1,
@@ -844,6 +898,8 @@ fn catalog_domain(index: usize) -> &'static str {
     match key {
         CLOCK => "Timing",
         MACRO => "Automation",
+        AUDIO_PEAK | AUDIO_RMS => "Audio",
+        MIDI_CC | MIDI_GATE | MIDI_VELOCITY | MIDI_INPUT_CC => "MIDI",
         GAIN | HOST_LFO => "Value",
         _ if key.split('.').any(|part| part == "Audio") => "Audio",
         _ => scenic::catalog().get(index)

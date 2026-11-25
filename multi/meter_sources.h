@@ -20,6 +20,8 @@ struct MeterPacket
 };
 
 inline constexpr std::size_t TapCount = 8;
+inline constexpr std::size_t GraphExportCount = 8;
+inline constexpr char MeterBusName[] = "\0schema-meter-session-v1";
 
 class MeterSources
 {
@@ -40,12 +42,16 @@ public:
         return true;
     }
 
+    bool present(unsigned slot, int64_t now) const
+    {
+        if (slot < 1 || slot > slots_.size()) return false;
+        const auto& source = slots_[slot - 1];
+        return now < source.expires && now >= source.conflict;
+    }
+
     Meter read(unsigned slot, int64_t now) const
     {
-        if (slot < 1 || slot > slots_.size())
-            return {};
-        const auto& source = slots_[slot - 1];
-        return now < source.expires && now >= source.conflict ? source.meter : Meter{};
+        return present(slot, now) ? slots_[slot - 1].meter : Meter{};
     }
 
     Meter merged(int64_t now) const

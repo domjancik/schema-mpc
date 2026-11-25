@@ -27,6 +27,114 @@ static std::array<float, 512> audition(SchemaAudioStack& plugin)
     return left;
 }
 
+static void testGraphExports()
+{
+    Graph graph;
+    const int midi = graph.add(-1, Kind::Midi);
+    const int gain = graph.wrap(midi, Kind::Gain);
+    graph.nodes[gain].value[0] = 25;
+    assert(graph.setExport(midi, 3));
+    assert(graph.setExport(gain, 6));
+    assert(!graph.setExport(midi, 9));
+
+    Graph reopened;
+    const auto state = graph.encode();
+    assert(reopened.decode(state.data(), state.size()));
+    auto program = reopened.compile();
+    std::array<float, ExportCount> exports{};
+    Runtime voice;
+    voice.prepare(44100);
+    voice.start();
+    const SampleContext sample{440, .8f, 0, 120};
+    voice.render(program, sample, nullptr, true, false, -1, nullptr, exports.data());
+    assert(std::abs(exports[2] - .8f) < .00001f);
+    assert(std::abs(exports[5] - .2f) < .00001f);
+    assert(program.controlExports == (1u << 2));
+    assert(program.exports == ((1u << 2) | (1u << 5)));
+    assert(reopened.setExport(gain, 3));
+    assert(reopened.nodes[midi].exportSlot == 0);
+    assert(reopened.erase(gain));
+    assert(reopened.compile().exports == 0);
+}
+
+static void testPadQueue()
+{
+    assert(stackPadIndex(35) == -1 && stackPadIndex(52) == -1);
+    assert(stackPadIndex(36) == 0 && stackPadIndex(51) == 15);
+    StackPadQueue queue;
+    queue.push(4, 1);
+    queue.push(15, 2);
+    assert(queue.take(2) == 15);
+    assert(queue.take(2) == -1);
+}
+
+static void testMacroMapping()
+{
+    Graph graph;
+    const int midi = graph.add(-1, Kind::Midi);
+    const int gain = graph.wrap(midi, Kind::Gain);
+    assert(graph.setMacroMapping(gain, 0, {2, 180, 20}));
+    assert(!graph.setMacroMapping(midi, 0, {2, 0, 1}));
+    assert(!graph.setMacroMapping(gain, 0, {2, -1, 20}));
+
+    std::array<float, MacroCount> macros{};
+    macros[1] = .25f;
+    const SampleContext sample{440.f, 1.f, 0.f, 120.f, nullptr, -1., macros.data()};
+    Runtime runtime;
+    runtime.prepare(44100);
+    runtime.start();
+    assert(std::abs(runtime.render(graph.compile(), sample) - 1.4f) < .00001f);
+
+    Graph loaded;
+    const auto saved = graph.encode();
+    assert(loaded.decode(saved.data(), saved.size()));
+    assert(loaded.nodes[gain].macro[0].lane == 2);
+    assert(loaded.clearMacroMapping(gain, 0, macros[1]));
+    macros[1] = 1;
+    assert(std::abs(runtime.render(loaded.compile(), sample) - 1.4f) < .00001f);
+    assert(loaded.nodes[gain].macro[0].lane == 0);
+}
+
+static void testMacroEditor()
+{
+    SchemaAudioStack instrument;
+    instrument.prepare(44100, 512);
+    instrument.set(Wrap, 1);
+    instrument.set(ChoiceFirst + static_cast<int>(Kind::Gain) - 1, 1);
+    assert(instrument.getInt(MacroMappingState) == 1);
+    instrument.set(MacroMappingOpen, 1);
+    instrument.set(MacroMappingLane, 4);
+    instrument.set(MacroMappingA, .5);
+    instrument.set(MacroMappingB, 0);
+    instrument.set(MacroMappingApply, 1);
+    assert(instrument.getInt(MacroMappingState) == 2);
+
+    instrument.set(MacroFirst + 3, 0);
+    const auto loud = audition(instrument);
+    assert(std::any_of(loud.begin(), loud.end(), [](float sample) { return std::abs(sample) > .01f; }));
+    instrument.set(MacroFirst + 3, 1);
+    const auto muted = audition(instrument);
+    assert(std::all_of(muted.begin(), muted.end(), [](float sample) { return sample == 0; }));
+
+    const auto saved = instrument.internalSaveState();
+    SchemaAudioStack loaded;
+    loaded.prepare(44100, 512);
+    assert(loaded.internalLoadState(saved.data(), saved.size()));
+    assert(loaded.get(MacroFirst + 3) == 1);
+    assert(audition(loaded) == muted);
+
+    instrument.set(MacroMappingOpen, 1);
+    instrument.set(MacroMappingClear, 1);
+    assert(instrument.getInt(MacroMappingState) == 1);
+    instrument.set(MacroFirst + 3, 0);
+    assert(audition(instrument) == muted);
+    instrument.set(MacroMappingOpen, 1);
+    assert(instrument.getBool(MacroMappingCanUndo));
+    instrument.set(MacroMappingUndo, 1);
+    assert(instrument.getInt(MacroMappingState) == 2);
+    assert(audition(instrument) == loud);
+}
+
 static void testEditorAndState()
 {
     SchemaAudioStack instrument;
@@ -285,5 +393,9 @@ int main()
     voice.release();
     for (int i = 0; i < 44100; ++i) voice.render(program, context);
     assert(voice.render(program, context) == 0);
+    testPadQueue();
+    testGraphExports();
+    testMacroMapping();
+    testMacroEditor();
     testEditorAndState();
 }

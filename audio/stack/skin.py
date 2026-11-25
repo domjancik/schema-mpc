@@ -10,7 +10,7 @@ from PIL import Image, ImageDraw
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from stack_skin import (DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH, STACK_LEFT,
-                        StackSkin, card_grid_art, grid_art, stack_controls_art)
+                        StackSkin, card_grid_art, grid_art, macro_tab, stack_controls_art)
 
 
 def scope_art(folder, columns):
@@ -55,15 +55,16 @@ def patch(package):
     path = folder / "TUI.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     page = data["pageData"]
-    tab = page["tabs"][0]
+    tab, macros = page["tabs"]
     definitions = page["componentDefinitions"]["localComponentDefinitions"]
     controls = tab["componentDefinition"]["componentsData"]
     bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
               "whenVisible": "Always", "boundsType": "Absolute", "additionalInvalidatingHandles": []}
     controls.clear()
-    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 540"]
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 620"]
     params = json.loads((package.parent / "params.json").read_text(encoding="utf-8"))["params"]
     handles = {param["name"]: param["index"] for param in params}
+    macro_tab(macros, folder, definitions, handles)
     editor = StackSkin(controls, definitions, bounds)
     add = editor.add
 
@@ -82,7 +83,7 @@ def patch(package):
         add(caption, (574, 18, 154, 50), handles["Live feedback"], caption, "Toggle Switch",
             visible=(flag("Live feedback", shown),), size=22.)
 
-    pane = (flag("Catalog mode", 0, 5),)
+    pane = (flag("Catalog mode", 0, 5), flag("Macro mapping editor", 0))
     detail = (flag("Overview", 0),)
     overview = (flag("Overview"),)
     seams = []
@@ -124,6 +125,10 @@ def patch(package):
             visible=(flag(name),), image=f"schema-edge-{edge}.png")
     add("Earlier", (58, 535, 282, 57), handles["Previous block"], "Previous block", "Toggle Switch")
     add("Later", (436, 535, 284, 57), handles["Next block"], "Next block", "Toggle Switch")
+    for enabled, label in enumerate(("Pads", "Pads on")):
+        add(label, (345, 535, 86, 57), handles["Pad editing"], label, "Toggle Switch",
+            visible=(flag("Pad editing", enabled),), size=21.0, centered=True)
+
 
     editable = (*pane, flag("Has property"))
     add("Selection heading", (796, 18, 444, 50), handles["Selection name"], "Selected block", visible=pane)
@@ -135,9 +140,15 @@ def patch(package):
                     handles["Property"], handles["Property cursor"], editable, fine_cursor=True, max_count=4)
     add("Property name", (796, 229, 206, 50), handles["Field name"], visible=editable, size=25.)
     add("Property value", (1004, 229, 136, 50), handles["Field value"], visible=editable, size=26.)
-    add("Value caption", (1140, 229, 100, 50), handles["Value"], "Q3", visible=editable, size=24.)
-    add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), handles["Value"],
-        action="Q-Link", visible=editable, slider="wide")
+    for state in (0, 1):
+        direct = (*editable, flag("Mapping state", state, 4))
+        add("Value caption", (1140, 229, 100, 50), handles["Value"], "Q3", visible=direct, size=24.)
+        add("Numeric value", (814, 276, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT), handles["Value"],
+            action="Q-Link", visible=direct, slider="wide")
+    for title, state in (("Assign macro", 1), ("Edit macro mapping", 2)):
+        add(title, (991, 326, 249, 42), handles["Open macro mapping"], title, "Toggle Switch",
+            visible=(*pane, flag("Mapping state", state, 4)), size=24.0)
+    editor.macro_mapping(handles, handles["Field name"], handles["Mapping error"])
 
     editor.slot(handles["Slot position"], handles["Next slot"], (*pane, flag("Has slots")))
     for shown, caption in enumerate(("Show scope", "Hide scope")):
@@ -171,14 +182,17 @@ def patch(package):
                     (handles["Mark branch"], (flag("Can mark"),)),
                     (handles["Delete"], (flag("Has remove"), flag("Can paste", 0))),
                     (handles["Paste branch"], (flag("Can paste"),)), (handles["Cancel"], (flag("Can paste"),)))
-    add("Status", (796, 326, 444, 38), handles["Status"], visible=pane, size=23.)
+    add("Status", (56, 593, 665, 31), handles["Status"], visible=pane, size=20.)
+    add("Export label", (795, 324, 173, 24), handles["Audio export"], visible=(*pane, flag("Has selection")), size=19.0)
+    add("Audio export", (795, 349, 173, 20), handles["Audio export"], action="Q-Link",
+        slider="wide", visible=(*pane, flag("Has selection")))
 
     editor.categories([handles[f"Show {name}"] for name in ("Create", "Modify", "Combine")],
                       handles["Catalog category"], (flag("Picker active"),))
     for mode in (1, 2, 3):
         picker = (flag("Catalog mode", mode, 5),)
         add(f"Picker title {mode}", (796, 15, 444, 59), handles["Edit mode"], visible=picker, size=42.)
-        for category, names in enumerate((("Oscillator", "LFO", "MIDI"), ("Gain", "Envelope", "Filter"),
+        for category, names in enumerate((("Oscillator", "LFO", "MIDI", "Macro"), ("Gain", "Envelope", "Filter"),
                                           ("Add", "Multiply"))):
             if mode == 2 and category == 0:
                 continue

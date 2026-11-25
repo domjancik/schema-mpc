@@ -1,5 +1,12 @@
 #include "mpc_plugin.h"
 #include "AudioStack.h"
+#include "../../../stack_pad_input.h"
+#if defined(__linux__) && defined(__arm__)
+#include "../../../multi/meter_sources.h"
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#endif
 #include "SignalFeedback.h"
 #include "dsp/voice.h"
 #include "../../../multi/stack_navigation.h"
@@ -38,6 +45,9 @@ enum Param {
     ScopeFirst = OverviewActivityFirst + OverviewCells,
     ScopeBankFirst = ScopeFirst + ScopeColumns,
     SlotDial = ScopeBankFirst + ScopeColumns, SlotPosition, NextSlot, HasSlots, InputMarker,
+    MacroFirst, MacroEnd = MacroFirst + MacroCount,
+    MacroMappingState = MacroEnd, MacroMappingMode, MacroMappingOpen, MacroMappingLane, MacroMappingA, MacroMappingB,
+    MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel, MacroMappingCanUndo, MacroMappingError, ExportSlot, PadEdit, MacroChoice, MacroTargetsFirst,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -67,6 +77,7 @@ std::string propertyText(const Node& node, int field)
     case Kind::Midi:
         if (field == 0) return std::array{"Velocity", "Pressure", "CC"}[index];
         break;
+    case Kind::Macro: return "Macro " + std::to_string(index);
     case Kind::Filter:
         if (field == 2) return std::array{"Low-pass", "Band-pass", "High-pass"}[index];
         break;
@@ -101,7 +112,7 @@ public:
                                  "Can mark", "More above", "More below", "More left", "More right",
                                  "Pan left", "Pan right", "Pan up", "Pan down"})
             addFlag(name);
-        for (int type = 1; type <= 8; ++type) addFlag(definition(static_cast<Kind>(type)).name);
+        for (int type = 1; type < BlockKinds; ++type) addFlag(definition(static_cast<Kind>(type)).name);
         for (const auto& group : {std::pair{"card", 1}, {"span", Columns}, {"style", 7},
                                   {"studs", 8 * StudMaskCount - 1}, {"socket", 8 * SocketCount - 1}, {"clip", 24}})
             for (int i = 0; i < Cells; ++i)
@@ -136,6 +147,35 @@ public:
         addFlag("Next slot");
         addFlag("Has slots");
         addParam(intParam("input_marker", "Selected input marker", 0, OverviewRows * (2 * OverviewColumns + 3), 0));
+        for (int lane = 1; lane <= MacroCount; ++lane) {
+            const auto id = "macro_" + std::to_string(lane);
+            const auto name = "Macro " + std::to_string(lane);
+            addParam(floatParam(id.c_str(), name.c_str(), 0, 1, 0, "", 3));
+        }
+        const auto panel = [&](mpc::Param parameter) {
+            parameter.automatable = false;
+            addParam(parameter);
+        };
+        panel(intParam("macro_mapping_state", "Mapping state", 0, 3, 0));
+        panel(boolParam("macro_mapping_mode", "Macro mapping editor", false));
+        panel(boolParam("macro_mapping_open", "Open macro mapping", false));
+        panel(intParam("macro_mapping_lane", "Mapping lane", 1, MacroCount, 1));
+        panel(floatParam("macro_mapping_a", "Mapping start", 0, 1, 0, "", 3));
+        panel(floatParam("macro_mapping_b", "Mapping end", 0, 1, 1, "", 3));
+        panel(boolParam("macro_mapping_apply", "Apply macro mapping", false));
+        panel(boolParam("macro_mapping_clear", "Clear macro mapping", false));
+        panel(boolParam("macro_mapping_undo", "Undo macro clear", false));
+        panel(boolParam("macro_mapping_cancel", "Close macro mapping", false));
+        panel(boolParam("macro_mapping_can_undo", "Mapping can undo", false));
+        panel(boolParam("macro_mapping_error", "Mapping error", false));
+        panel(intParam("export_slot", "Audio export", 0, ExportCount, 0));
+        panel(boolParam("pad_edit", "Pad editing", false));
+        panel(boolParam("add_macro_source", "Macro", false));
+        for (int lane = 1; lane <= MacroCount; ++lane) {
+            const auto id = "macro_targets_" + std::to_string(lane);
+            const auto name = "Macro targets " + std::to_string(lane);
+            panel(intParam(id.c_str(), name.c_str(), 0, 1, 0));
+        }
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -160,6 +200,7 @@ public:
     {
         for (auto& voice : voices_) voice.prepare(rate);
         allocator_.reset();
+        macroSlew_ = static_cast<float>(1. - std::exp(-1. / (rate * .015)));
         releaseStep_ = static_cast<float>(1.0 / (rate * .008));
         feedbackReady_.store(true, std::memory_order_release);
     }
@@ -168,12 +209,21 @@ public:
     {
         allocator_.reset();
         controls_.fill({});
+        for (int i = 0; i < MacroCount; ++i) {
+            smoothMacro_[i] = get(MacroFirst + i);
+            heardMacro_[i].store(smoothMacro_[i], std::memory_order_relaxed);
+        }
         level_ = mpc::dsp::dbToGain(get(Level));
     }
 
     void process(mpc::ProcessContext& ctx) override
     {
+        const bool playing = ctx.transport.playing || ctx.transport.recording;
+        const bool wasPlaying = padPlaying_.exchange(playing, std::memory_order_release);
+        if (playing && !wasPlaying) padEpoch_.fetch_add(1, std::memory_order_relaxed);
         const auto& program = mailbox_.receive();
+        const bool hasMapping = std::any_of(program.steps.begin(), program.steps.begin() + program.count,
+            [](const auto& step) { return step.mapped || step.node.kind == Kind::Macro; });
         const bool hasEnvelope = std::any_of(program.steps.begin(), program.steps.begin() + program.count,
             [](const auto& step) { return step.node.kind == Kind::Envelope; });
         const float level = mpc::dsp::dbToGain(get(Level));
@@ -188,14 +238,30 @@ public:
         const double span = controlScope ? .8 : .010;
         scope_.begin(token, static_cast<float>(ctx.sampleRate * span / ScopeColumns));
         std::array<float, Capacity> peaks{};
+        std::array<float, MacroCount> targets{};
+        if (hasMapping)
+            for (int i = 0; i < MacroCount; ++i) targets[i] = get(MacroFirst + i);
+        std::array<float, ExportCount> exportPeak{};
+        std::array<double, ExportCount> exportSquares{};
         int event = 0;
         for (int frame = 0; frame < ctx.numFrames; ++frame) {
+            if (hasMapping)
+                for (int i = 0; i < MacroCount; ++i)
+                    smoothMacro_[i] += (targets[i] - smoothMacro_[i]) * macroSlew_;
             bool refresh = frame % 32 == 0;
             while (event < ctx.numMidiEvents && ctx.midi[event].sampleOffset <= frame) {
-                handleMidi(ctx.midi[event++]);
+                const auto& midi = ctx.midi[event++];
+                const int pad = stackPadIndex(midi.note());
+                if (!playing && getBool(PadEdit) && pad >= 0 && midi.isNoteOn()) {
+                    padQueue_.push(static_cast<unsigned>(pad), padEpoch_.load(std::memory_order_relaxed));
+                } else {
+                    handleMidi(midi);
+                }
                 refresh = true;
             }
             float mixed = 0.f, probeSum = 0.f;
+            std::array<float, ExportCount> exportSum{};
+            unsigned exportVoices = 0;
             int probeVoices = 0;
             for (int slot = 0; slot < VoiceCount; ++slot) {
                 if (!allocator_.isActive(slot)) continue;
@@ -205,7 +271,7 @@ public:
                 if (refresh) voice.pitch = 440.f * mpc::dsp::semitonesToRatio(
                     static_cast<float>(note.note % 128 - 69) + control.bend * 2.f);
                 const SampleContext sample{voice.pitch, voice.velocity, control.pressure, tempo,
-                    control.cc.data(), clock ? ctx.transport.ppqPos + frame * beatStep : -1.0};
+                    control.cc.data(), clock ? ctx.transport.ppqPos + frame * beatStep : -1.0, smoothMacro_.data()};
                 if (voice.releasing) {
                     voice.releaseFrames++;
                     if (!hasEnvelope)
@@ -217,10 +283,22 @@ public:
                 }
                 float tapped = 0.f;
                 mixed += voice.runtime.render(program, sample, monitor ? peaks.data() : nullptr, refresh, frame == 0,
-                                              probe, probe >= 0 ? &tapped : nullptr) *
+                                              probe, probe >= 0 ? &tapped : nullptr,
+                                              program.exports ? exportSum.data() : nullptr) *
                     voice.ramp * voice.velocity;
                 probeSum += tapped;
                 if (controlScope) ++probeVoices;
+                if (program.controlExports) ++exportVoices;
+            }
+            for (unsigned active = program.exports; active != 0; active &= active - 1) {
+                const unsigned slot = static_cast<unsigned>(__builtin_ctz(active));
+                if (program.macroExports[slot])
+                    exportSum[slot] = smoothMacro_[program.macroExports[slot] - 1];
+                else if (program.controlExports & (1u << slot))
+                    exportSum[slot] /= std::max(1u, exportVoices);
+                const float amplitude = std::min(1.f, std::abs(exportSum[slot]));
+                exportPeak[slot] = std::max(exportPeak[slot], amplitude);
+                exportSquares[slot] += amplitude * amplitude;
             }
             if (probe >= 0)
                 scope_.sample(controlScope && probeVoices ? probeSum / probeVoices : probeSum);
@@ -229,6 +307,22 @@ public:
             for (int channel = 0; channel < ctx.numOutputs; ++channel)
                 if (ctx.outputs[channel]) ctx.outputs[channel][frame] = output / (1.f + std::abs(output));
         }
+        if (program.exports || hadExports_) {
+            for (unsigned slot = 0; slot < ExportCount; ++slot) {
+                uint32_t packed = 0;
+                if (program.exports & (1u << slot)) {
+                    const auto peak = static_cast<uint32_t>(exportPeak[slot] * 32767.f + .5f);
+                    const auto rms = static_cast<uint32_t>(std::sqrt(exportSquares[slot] / std::max(1, ctx.numFrames)) * 32767. + .5);
+                    packed = (1u << 30) | (rms << 15) | peak;
+                }
+                exportFrame_[slot].store(packed, std::memory_order_relaxed);
+            }
+            exportSequence_.fetch_add(1, std::memory_order_release);
+        }
+        hadExports_ = program.exports != 0;
+        if (hasMapping)
+            for (int i = 0; i < MacroCount; ++i)
+                heardMacro_[i].store(smoothMacro_[i], std::memory_order_relaxed);
         if (monitor) for (int i = 0; i < Capacity; ++i) {
             const int incoming = std::clamp(static_cast<int>(peaks[i] * 1600.f), 0, 1600);
             int current = meterPeak_[i].load(std::memory_order_relaxed);
@@ -238,13 +332,49 @@ public:
 
     void parameterChanged(int index, float value) override
     {
+        if (index == PadEdit) {
+            padEpoch_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        if (index >= MacroFirst) {
+            if (index == MacroChoice) {
+                const std::lock_guard<std::recursive_mutex> lock(editor_);
+                if (!publishing_ && !getBool(MacroMappingMode) && value >= .5f &&
+                    edit_ != Edit::None && edit_ != Edit::Remove) {
+                    publishing_ = true;
+                    action(index);
+                    show(index, 0);
+                    refreshPanel();
+                    publishing_ = false;
+                }
+            }
+            if (index == ExportSlot) {
+                const std::lock_guard<std::recursive_mutex> lock(editor_);
+                if (!publishing_ && !getBool(MacroMappingMode) && edit_ == Edit::None &&
+                    std::isfinite(value) && graph_.setExport(selected_, static_cast<unsigned>(value))) {
+                    mailbox_.publish(graph_.compile());
+                    notifyHostParameterChanged(ExportSlot);
+                }
+            }
+            if (index == MacroMappingOpen || (index >= MacroMappingApply && index <= MacroMappingCancel)) {
+                const std::lock_guard<std::recursive_mutex> lock(editor_);
+                if (!publishing_ && value >= .5f) {
+                    publishing_ = true;
+                    runMacroMapping(index);
+                    show(index, 0);
+                    refreshPanel();
+                    publishing_ = false;
+                }
+            }
+            return;
+        }
         const bool overviewHit = index >= OverviewHitFirst && index < OverviewSpanFirst;
         if (index == Level || (index >= CatalogMode && index < Left) ||
             (index >= SpanFirst && index < CreateTab) || (index >= PropertyCount && index < Zoom) ||
             (index >= ScopeKind && !overviewHit && index != SlotDial && index != NextSlot))
             return;
         const std::lock_guard<std::recursive_mutex> lock(editor_);
-        if (publishing_ || !std::isfinite(value)) return;
+        if (publishing_ || !std::isfinite(value) || getBool(MacroMappingMode)) return;
         publishing_ = true;
         if (index == Zoom) {
             followSelection();
@@ -270,8 +400,42 @@ public:
         publishing_ = false;
     }
 
-    bool formatValue(int index, float, std::string& result) override
+    bool formatValue(int index, float value, std::string& result) override
     {
+        if (index >= MacroTargetsFirst && index < MacroTargetsFirst + MacroCount) {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            const int lane = index - MacroTargetsFirst + 1;
+            int count = 0;
+            for (const auto& node : graph_.nodes) {
+                const auto& type = definition(node.kind);
+                for (int field = 0; field < type.count; ++field) {
+                    if (node.macro[field].lane != lane) continue;
+                    if (++count == 1)
+                        result = std::string(type.name) + " " + type.properties[field].name;
+                }
+            }
+            if (count == 0) result = "No assignments";
+            if (count > 1) result += " +" + std::to_string(count - 1);
+            return true;
+        }
+        if (index == ExportSlot) {
+            result = value == 0 ? "Export off" : "Export " + std::to_string(static_cast<int>(value));
+            return true;
+        }
+        if (index == MacroMappingLane) {
+            result = "Macro " + std::to_string(static_cast<int>(value));
+            return true;
+        }
+        if (index == MacroMappingA || index == MacroMappingB) {
+            const std::lock_guard<std::recursive_mutex> lock(editor_);
+            char text[32]{};
+            if (graph_.contains(selected_) && field_ < definition(graph_.nodes[selected_].kind).count) {
+                const auto& property = definition(graph_.nodes[selected_].kind).properties[field_];
+                std::snprintf(text, sizeof(text), "%.3f", double(property.decode(value)));
+            }
+            result = text;
+            return true;
+        }
         const bool card = index >= CellFirst && index < SpanFirst;
         const bool overviewCard = index >= OverviewHitFirst && index < OverviewSpanFirst;
         const bool cardValue = index >= CardValueFirst && index < SeamFirst;
@@ -288,7 +452,7 @@ public:
             const int node = visible_[offset / 3];
             const int field = offset % 3;
             result = graph_.contains(node) && field < definition(graph_.nodes[node].kind).count
-                ? propertyText(graph_.nodes[node], field) : "";
+                ? displayedProperty(graph_.nodes[node], field) : "";
         } else if (propertyLabel) {
             const int field = index - PropertyLabelFirst;
             const auto& type = definition(selected_ < 0 ? Kind::Empty : graph_.nodes[selected_].kind);
@@ -308,7 +472,9 @@ public:
             const auto& node = graph_.nodes[selected_];
             const auto& type = definition(node.kind);
             if (index == SelectedName) result = type.name;
-            else if (type.count > 0) result = index == FieldName ? type.properties[field_].name : propertyText(node, field_);
+            else if (type.count > 0) {
+                result = index == FieldName ? type.properties[field_].name : displayedProperty(node, field_);
+            }
             else result.clear();
         } else {
             result = index == SelectedName ? "Empty stack" : "";
@@ -326,6 +492,10 @@ public:
     {
         const std::lock_guard<std::recursive_mutex> lock(editor_);
         if (!graph_.decode(bytes, size)) return;
+        show(MacroMappingMode, 0);
+        show(PadEdit, 0);
+        padEpoch_.fetch_add(1, std::memory_order_relaxed);
+        clearUndo_ = {};
         edit_ = Edit::None;
         marked_ = -1;
         message_ = Message::None;
@@ -385,7 +555,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 104;
+        info.version = 107;
         return info;
     }
 
@@ -461,6 +631,7 @@ private:
     void commit(bool follow = true)
     {
         mailbox_.publish(graph_.compile());
+        refreshMacroTargets();
         count_ = 0;
         int deepest = 0;
         columns_ = graph_.root >= 0 ? layout(graph_.root, 0, 0, deepest) : 1;
@@ -531,6 +702,79 @@ private:
         }
     }
 
+    std::string displayedProperty(const Node& node, int field) const
+    {
+        const auto& mapping = node.macro[field];
+        if (mapping.lane == 0) return propertyText(node, field);
+        auto effective = node;
+        effective.value[field] = mapping.map(heardMacro_[mapping.lane - 1].load(std::memory_order_relaxed));
+        return propertyText(effective, field);
+    }
+
+    void refreshMacroTargets()
+    {
+        for (int lane = 0; lane < MacroCount; ++lane)
+            notifyHostParameterChanged(MacroTargetsFirst + lane);
+    }
+
+    void runMacroMapping(int control)
+    {
+        if (!graph_.contains(selected_) || edit_ != Edit::None) return;
+        auto& node = graph_.nodes[selected_];
+        const auto& type = definition(node.kind);
+        if (field_ >= type.count || type.properties[field_].stepped) return;
+        const auto& property = type.properties[field_];
+        auto& mapping = node.macro[field_];
+        const auto normalize = [&](float value) {
+            return (value - property.minimum) / (property.maximum - property.minimum);
+        };
+
+        if (control == MacroMappingOpen) {
+            show(MacroMappingLane, mapping.lane == 0 ? 1 : mapping.lane);
+            show(MacroMappingA, mapping.lane == 0 ? 0 : normalize(mapping.start));
+            show(MacroMappingB, mapping.lane == 0 ? 1 : normalize(mapping.end));
+            show(MacroMappingError, 0);
+            show(MacroMappingMode, 1);
+            return;
+        }
+        if (!getBool(MacroMappingMode)) return;
+        if (control == MacroMappingCancel) {
+            show(MacroMappingMode, 0);
+            return;
+        }
+
+        bool changed = false;
+        if (control == MacroMappingApply) {
+            const auto lane = static_cast<uint8_t>(getInt(MacroMappingLane));
+            changed = graph_.setMacroMapping(selected_, field_,
+                {lane, property.decode(get(MacroMappingA)), property.decode(get(MacroMappingB))});
+            if (changed) clearUndo_ = {};
+        } else if (control == MacroMappingClear && mapping.lane != 0) {
+            clearUndo_ = {selected_, field_, node.generation, node.value[field_], mapping};
+            changed = graph_.clearMacroMapping(selected_, field_,
+                heardMacro_[mapping.lane - 1].load(std::memory_order_relaxed));
+        } else if (control == MacroMappingUndo && canUndoMapping()) {
+            changed = graph_.setMacroMapping(selected_, field_, clearUndo_.mapping);
+            if (changed) {
+                node.value[field_] = clearUndo_.manual;
+                clearUndo_ = {};
+            }
+        }
+        show(MacroMappingError, !changed);
+        if (changed) {
+            show(MacroMappingMode, 0);
+            mailbox_.publish(graph_.compile());
+            positionValue();
+            refreshMacroTargets();
+        }
+    }
+
+    bool canUndoMapping() const
+    {
+        return graph_.contains(selected_) && clearUndo_.node == selected_ && clearUndo_.field == field_ &&
+               clearUndo_.generation == graph_.nodes[selected_].generation;
+    }
+
     void adjust(int index, float value)
     {
         if (index == Scroll) offsetY_ = zone(value, std::max(1, rows_ - view().rows + 1));
@@ -546,7 +790,8 @@ private:
                 positionValue();
             }
         }
-        if (index == Value && type.count) {
+        if (index == Value && type.count && node.macro[field_].lane == 0) {
+            if (canUndoMapping()) clearUndo_ = {};
             node.value[field_] = type.properties[field_].decode(value);
             mailbox_.publish(graph_.compile());
         }
@@ -561,9 +806,9 @@ private:
         } else if (index >= CreateTab && index <= CombineTab) {
             show(Category, static_cast<float>(index - CreateTab));
             show(CatalogCategory, get(Category));
-        } else if (index >= ChoiceFirst && index < ChoiceEnd) {
+        } else if (index == MacroChoice || (index >= ChoiceFirst && index < ChoiceEnd)) {
             if (edit_ != Edit::None && edit_ != Edit::Remove)
-                choose(static_cast<Kind>(index - ChoiceFirst + 1));
+                choose(index == MacroChoice ? Kind::Macro : static_cast<Kind>(index - ChoiceFirst + 1));
         } else if (index == Remove) {
             if (edit_ == Edit::Remove) {
                 if (graph_.erase(selected_)) {
@@ -697,6 +942,11 @@ private:
         show(InputMarker, selected_ >= 0 && type.inputs > 0 ? inputMarker(viewport, children) : 0);
         show(HasSelection, selected_ >= 0);
         show(HasField, type.count > 0);
+        show(ExportSlot, graph_.contains(selected_) ? graph_.nodes[selected_].exportSlot : 0);
+        const bool eligible = type.count > 0 && !type.properties[field_].stepped;
+        const bool mapped = eligible && graph_.nodes[selected_].macro[field_].lane != 0;
+        show(MacroMappingState, mapped ? 2 : eligible ? 1 : 0);
+        show(MacroMappingCanUndo, canUndoMapping());
         show(HasAdd, count_ < Capacity && (selected_ < 0 || inputs < type.inputs));
         show(HasRemove, selected_ >= 0 && inputs <= 1);
         show(CanMark, selected_ >= 0 && selected_ != graph_.root && marked_ < 0);
@@ -719,7 +969,7 @@ private:
     {
         const bool enabled = getBool(Live) && getBool(ScopeEnabled) && selected_ >= 0 && edit_ == Edit::None;
         const auto& node = graph_.nodes[std::max(selected_, 0)];
-        const bool slow = node.kind == Kind::Lfo || node.kind == Kind::Midi;
+        const bool slow = node.kind == Kind::Lfo || node.kind == Kind::Midi || node.kind == Kind::Macro;
         const unsigned selection = enabled ? static_cast<unsigned>(selected_ + 1) | (slow ? 32u : 0u) : 0;
         if (selection != (scopeProbe_.load(std::memory_order_relaxed) & 63u) || scopeGeneration_ != node.generation) {
             scopeGeneration_ = node.generation;
@@ -729,22 +979,94 @@ private:
         show(ScopeKind, enabled ? (slow ? 2.f : 1.f) : 0.f);
     }
 
+    void runPadAction(int pad)
+    {
+        if (getBool(MacroMappingMode)) return;
+        if (edit_ == Edit::Add || edit_ == Edit::Wrap || edit_ == Edit::Exchange) {
+            if (pad >= 12 && pad < 15) {
+                action(CreateTab + pad - 12);
+            } else if (pad < 8) {
+                const auto category = getInt(CatalogCategory);
+                for (int candidate = 1; candidate <= BlockKinds; ++candidate) {
+                    if (definition(static_cast<Kind>(candidate)).category != category) continue;
+                    if (pad-- == 0) {
+                        action(candidate == BlockKinds ? MacroChoice : ChoiceFirst + candidate - 1);
+                        break;
+                    }
+                }
+            }
+        } else if (edit_ == Edit::None) {
+            for (const int node : visible_) {
+                if (node < 0) continue;
+                if (pad-- == 0) {
+                    select(node, true);
+                    break;
+                }
+            }
+        }
+        refreshPanel();
+    }
+
     void runFeedback()
     {
         std::array<int, Capacity> held{};
+#if defined(__linux__) && defined(__arm__)
+        static_assert(ExportCount == GraphExportCount);
+        static std::atomic<uint32_t> instance{};
+        const uint64_t sender = (uint64_t(getpid()) << 32) | (++instance);
+        const int bus = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        std::memcpy(address.sun_path, MeterBusName, sizeof(MeterBusName) - 1);
+        constexpr auto addressSize = offsetof(sockaddr_un, sun_path) + sizeof(MeterBusName) - 1;
+        uint32_t lastExport = 0;
+#endif
         while (!stopped_.load(std::memory_order_relaxed)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
             if (stopped_.load(std::memory_order_relaxed)) break;
             if (!feedbackReady_.load(std::memory_order_acquire)) continue;
+#if defined(__linux__) && defined(__arm__)
+            const auto sequence = exportSequence_.load(std::memory_order_acquire);
+            if (bus >= 0 && lastExport != sequence) {
+                lastExport = sequence;
+                for (unsigned slot = 0; slot < ExportCount; ++slot) {
+                    const uint32_t data = exportFrame_[slot].load(std::memory_order_relaxed);
+                    if (!(data & (1u << 30))) continue;
+                    const MeterPacket packet{static_cast<uint32_t>(TapCount + slot + 1), sender,
+                        (data & 32767u) / 32767.f, ((data >> 15) & 32767u) / 32767.f};
+                    sendto(bus, &packet, sizeof(packet), MSG_DONTWAIT,
+                           reinterpret_cast<const sockaddr*>(&address), addressSize);
+                }
+            }
+#endif
             const bool live = getBool(Live);
             std::array<int, OverviewCells> visible;
             View viewport;
             unsigned probe;
             {
                 const std::lock_guard<std::recursive_mutex> lock(editor_);
+                if (padPlaying_.load(std::memory_order_acquire) && getBool(PadEdit))
+                    show(PadEdit, 0);
+                const auto padEpoch = padEpoch_.load(std::memory_order_relaxed);
+                for (int pad; (pad = padQueue_.take(padEpoch)) >= 0;) {
+                    if (!getBool(PadEdit) || padPlaying_.load(std::memory_order_acquire)) continue;
+                    publishing_ = true;
+                    runPadAction(pad);
+                    publishing_ = false;
+                }
                 visible = visible_;
                 viewport = view();
                 probe = scopeProbe_.load(std::memory_order_relaxed);
+                if (graph_.contains(selected_) && field_ < definition(graph_.nodes[selected_].kind).count) {
+                    const auto lane = graph_.nodes[selected_].macro[field_].lane;
+                    if (lane) {
+                        const auto value = heardMacro_[lane - 1].load(std::memory_order_relaxed);
+                        if (value != lastMacroDisplay_) {
+                            lastMacroDisplay_ = value;
+                            notifyHostParameterChanged(FieldValue);
+                        }
+                    }
+                }
             }
             for (int i = 0; i < Capacity; ++i) {
                 const int peak = meterPeak_[i].exchange(0, std::memory_order_relaxed);
@@ -765,8 +1087,27 @@ private:
                 show(ScopeFirst + i, static_cast<float>(segment.frame));
             }
         }
+#if defined(__linux__) && defined(__arm__)
+        if (bus >= 0) close(bus);
+#endif
     }
 
+    StackPadQueue padQueue_;
+    std::atomic<bool> padPlaying_{false};
+    std::atomic<uint32_t> padEpoch_{0};
+    bool hadExports_ = false;
+    std::array<std::atomic<uint32_t>, ExportCount> exportFrame_{};
+    std::atomic<uint32_t> exportSequence_{};
+    struct MacroUndo {
+        int node = -1, field = 0;
+        uint32_t generation = 0;
+        float manual = 0;
+        MacroMapping mapping{};
+    };
+    MacroUndo clearUndo_{};
+    std::array<float, MacroCount> smoothMacro_{};
+    std::array<std::atomic<float>, MacroCount> heardMacro_{};
+    float macroSlew_ = .0015f, lastMacroDisplay_ = -1.f;
     Graph graph_;
     ProgramMailbox mailbox_;
     std::recursive_mutex editor_;
