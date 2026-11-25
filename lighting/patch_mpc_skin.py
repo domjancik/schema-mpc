@@ -345,6 +345,30 @@ def stack_tab(tab):
 
 
 
+if session_probe:
+    named_slider = deepcopy(entries["sliderWithFocus"])
+    named_slider["key"] = "schemaNamedSlider"
+    parts = named_slider["value"]["componentsData"]
+    parts[1]["bounds"]["bounds"] = "15 53 248 41"
+    parts[1]["componentData"]["data"].update(
+        version=2, sliderType="ColourBar", direction="Horizontal",
+        backgroundColour="ff121b17", outlineColour="ff526e5d", valueColour="ff72dec2", isBipolar=False,
+    )
+    for name, kind, rect, size, color in (
+        ("name", "Name", "15 6 171 41", 21., "ffa0b2a6"),
+        ("value", "Value", "190 6 73 41", 24., "ffe1eae3"),
+    ):
+        label = deepcopy(parts[1])
+        label["bounds"]["bounds"] = rect
+        label["componentData"].update(name=name, type="Label", data={
+            "version": 1, "type": kind, "handleName": "Data",
+            "textStyle": {"version": 1, "case": "Original", "colour": color,
+                          "justification": "left verticallyCentred",
+                          "font": {"version": 1, "name": "Titillium Web", "style": "Regular", "height": size}},
+        })
+        parts.append(label)
+    definitions.append(named_slider)
+
 tabs = tui["pageData"]["tabs"]
 for tab in tabs:
     if session_probe and tab["tabName"] == "Stack":
@@ -361,6 +385,9 @@ for tab in tabs:
     for component in controls:
         control = component["componentData"]
         name = control["name"]
+        if session_probe and tab["tabName"] in ("Session", "Blocks", "Props", "MIDI"):
+            if control["type"] == "sliderWithFocus":
+                control["type"] = "schemaNamedSlider"
         if editor_probe and name in ("Address", "Universe"):
             definition = deepcopy(entries[control["type"]])
             definition["key"] = f"schema{name}Keypad"

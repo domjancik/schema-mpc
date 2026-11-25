@@ -679,7 +679,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 112;
+        info.version = 113;
         return info;
     }
 

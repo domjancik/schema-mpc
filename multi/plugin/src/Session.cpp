@@ -944,7 +944,10 @@ private:
     static constexpr int OverviewColumns = 4, OverviewCells = OverviewColumns * 5, OverviewStudMasks = 34;
     static constexpr int CompactColumns = 6, CompactRows = 7, CompactCells = CompactColumns * CompactRows;
     static constexpr int CompactStudMasks = 233, MaxViewCells = CompactColumns * (CompactRows + 2);
-    static int viewColumns(int level) { return DetailColumns + level; }
+    static constexpr int viewColumns(int level)
+    {
+        return level == 2 ? CompactColumns : level == 1 ? OverviewColumns : DetailColumns;
+    }
     static int viewCells(int level) { return level == 2 ? CompactCells : level == 1 ? OverviewCells : GridCells; }
     static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
     static constexpr int FixtureLimit = 8, PatchBanks = 64, PatchDraftBanks = 16, PatchDraftSize = 32;
@@ -1056,7 +1059,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 146;
+        info.version = 148;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;

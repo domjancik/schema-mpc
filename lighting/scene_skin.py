@@ -44,6 +44,9 @@ def render_art(folder):
     ImageDraw.Draw(drag).rounded_rectangle((2, 2, TILE_W - 3, TILE_H - 3), 8,
                                            fill="#23463a", outline="#72dec2", width=3)
     drag.save(folder / "schema-stage-drag.png")
+    model_row = Image.new("RGBA", (704, 47))
+    ImageDraw.Draw(model_row).rounded_rectangle((1, 1, 702, 45), 7, outline="#72dec2", width=3)
+    model_row.save(folder / "schema-model-row-selected.png")
     touch = Image.new("RGBA", (TILE_W, TILE_H))
     touch.save(folder / "schema-stage-touch.png")
     strip = Image.new("RGBA", (PATCH_W, PATCH_H * 256))
@@ -169,8 +172,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
                   visible=(*placing, (axis, index, 2)), size=22)
     for col, label in enumerate(("Stage X", "Stage Y")):
         stage.add(f"{label} label", (798 + col * 215, 310, 203, 28), role, label, visible=placing, size=19)
-        stage.add(f"{label} value", (798 + col * 215, 338, 203, 45), handles[label],
-                  action="Q-Link", visible=placing, overlay="knob overlay", size=22)
+        stage.numeric(f"{label} value", (798 + col * 215, 338, 203, 45), handles[label],
+                      visible=placing, size=22)
     stage.add("Stage place apply", (798, 405, 213, 54), handles["Apply stage position"], "Apply position",
               "Toggle Switch", visible=placing, size=24)
     stage.add("Stage place cancel", (1020, 405, 218, 54), handles["Cancel stage position"], "Cancel",
@@ -252,8 +255,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
             addresses.add("Patch model picker", (978, y, 260, 47), handles["Choose model"],
                           action="Toggle Switch", visible=editing, size=22, label_source=handles[parameter])
         else:
-            addresses.add(f"Patch control {i}", (978, y, 260, 47), handles[parameter], action="Q-Link",
-                          visible=editing, overlay="knob overlay", size=22)
+            addresses.numeric(f"Patch control {i}", (978, y, 260, 47), handles[parameter],
+                              visible=editing, size=22)
     addresses.add("Patch draft preview", (798, 310, 440, 43), handles["Patch draft"], visible=editing, size=25)
     addresses.add("Patch apply", (798, 360, 216, 51), handles["Set patch"], "Apply patch", "Toggle Switch",
                   visible=editing, size=24)
@@ -266,8 +269,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
                   visible=editing, size=19)
     addresses.add("Patch target readout", (798, 481, 440, 30), handles["Art-Net IP"], visible=editing, size=22)
     for i in range(4):
-        addresses.add(f"Patch IP octet {i}", (798 + i * 111, 514, 105, 34), handles[f"IP {i + 1}"],
-                      action="Q-Link", visible=editing, overlay="knob overlay", size=20)
+        addresses.numeric(f"Patch IP octet {i}", (798 + i * 111, 514, 105, 34), handles[f"IP {i + 1}"],
+                          visible=editing, size=20)
     for i, (caption, parameter) in enumerate((("Apply Art-Net IP", "Apply IP"), ("Use SD default", "Use SD IP"))):
         addresses.add(f"Patch IP button {i}", (798 + i * 225, 553, 216, 42), handles[parameter],
                       caption, "Toggle Switch", visible=editing, size=21)
@@ -306,8 +309,9 @@ def model_panel(editor, handles, role, picker, editing):
             present = (*mode, (handles[f"Model row available {row}"], 1, 2))
             editor.add(f"Select model row {mode[-1][1]} {row}", (26, y, 704, 47), handles[f"Model row {row}"],
                        action="Toggle Switch", visible=present, size=24, background="ff26382e")
-            editor.add(f"Selected model row {mode[-1][1]} {row}", (728, y, 36, 47), role, "‹", size=26,
-                       visible=(*present, (handles["Model selected row"], row + 1, 8)), text_colour="ff72dec2")
+            editor.add(f"Selected model row {mode[-1][1]} {row}", (26, y, 704, 47), role,
+                       visible=(*present, (handles["Model selected row"], row + 1, 8)),
+                       image="schema-model-row-selected.png")
     for mode, label in ((picker, "Back to Patch"), (editing, "Cancel")):
         editor.add(f"Close {label}", (1024, 539, 214, 53), handles["Close model view"], label,
                    "Toggle Switch", visible=mode, size=24)
@@ -331,8 +335,8 @@ def model_panel(editor, handles, role, picker, editing):
                       ("Maximum", "DMX channel maximum", 1027, 202))
         for caption, parameter, x, width in fields:
             editor.add(f"Model {option} {caption}", (x, 245, width, 30), role, caption, visible=show, size=20)
-            editor.add(f"Edit model {option} {caption}", (x, 275, width, 45), handles[parameter],
-                       action="Q-Link", overlay="knob overlay", visible=show, size=22, slider=True)
+            editor.numeric(f"Edit model {option} {caption}", (x, 275, width, 45), handles[parameter],
+                           visible=show, size=22)
     for index, label in enumerate(("Coarse byte", "Fine byte")):
         fine = handles["DMX fine channel"]
         editor.add(f"Model fine byte {index}", (810, 333, 418, 47), fine, label,

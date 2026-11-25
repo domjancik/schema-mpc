@@ -400,6 +400,9 @@ class StackSkin:
                 self.artwork("socket", f"0 {grid.bottom_y} {width} {grid.height - grid.bottom_y}",
                         f"{prefix}-socket.png", "Socket", grid.socket_states * 8),
             ]
+            if grid == COMPACT:
+                label["bounds"]["bounds"] = f"6 14 {width - 12} 25"
+                label["componentData"]["data"]["textStyle"]["colour"] = "ffe1eae3"
             if clipped is not None:
                 for side, x in (("left", 0), ("right", width - EDGE_TILE_WIDTH)):
                     children.insert(-1, self.artwork(f"Clipped {side}", f"{x} 0 {EDGE_TILE_WIDTH} {grid.height}",
@@ -457,6 +460,12 @@ class StackSkin:
             elif slider == "wide":
                 drag["bounds"]["bounds"] = f"4 10 {bounds[2] - 8} 26"
                 children.remove(label)
+            elif slider == "inline":
+                _, _, width, height = bounds
+                label_width = 35 if width < 140 else 55
+                label["bounds"]["bounds"] = f"8 0 {label_width} {height}"
+                track_x = 14 + label_width
+                drag["bounds"]["bounds"] = f"{track_x} 5 {width - track_x - 8} {height - 10}"
             elif slider == "channel":
                 drag["bounds"]["bounds"] = f"131 9 {bounds[2] - 143} 32"
             else:
@@ -505,13 +514,17 @@ class StackSkin:
             "handle remapping": {"version": 1, "map": mapping}, "bounds": geometry,
         })
 
+    def numeric(self, name, bounds, parameter, *, visible=(), size=23):
+        self.add(name, bounds, parameter, action="Q-Link", visible=visible, slider="inline",
+                 overlay="knob overlay", size=size)
+
     def card(self, grid, cell, span, hit, art, visible, *, clipped=None, activity=None, values=None, export_badge=None):
         row, column = divmod(cell, grid.columns)
         x = STACK_LEFT + column * grid.column_pitch
         y = grid.first_y + row * grid.row_pitch
         name = f"{grid.name.title()} cell"
         self.add(f"{name} {cell} {span}", (x, y, grid.width(span), grid.height),
-                 hit, action="Toggle Switch", art=art, size=18.0 if grid == COMPACT else 22.0 if grid == OVERVIEW else 32.0,
+                 hit, action="Toggle Switch", art=art, size=22.0 if grid == COMPACT else 22.0 if grid == OVERVIEW else 32.0,
                  centered=grid != DETAIL, visible=visible, activity=activity, card_grid=grid, span=span,
                  card_values=values, clipped=clipped, export_badge=export_badge)
 

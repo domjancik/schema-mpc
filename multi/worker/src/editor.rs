@@ -1576,6 +1576,26 @@ mod tests {
     }
 
     #[test]
+    fn visible_overview_and_compact_cards_have_their_titles() {
+        let session = Session::new().unwrap();
+        for (view, kind) in [(GridView::Overview, 24), (GridView::Compact, 28)] {
+            let (columns, rows) = view.size();
+            let projected = session.grid_view(0, 0, view, true);
+            let mut titled = 0;
+            for cell in 0..columns * rows {
+                let label = session.label(kind, 0, 0, 0, cell);
+                if let Some(card) = projected[cell + columns] {
+                    assert_eq!(label, grid_name(&card.node.behavior), "cell {cell}");
+                    titled += 1;
+                } else {
+                    assert!(label.is_empty(), "cell {cell}: {label}");
+                }
+            }
+            assert!(titled > 0);
+        }
+    }
+
+    #[test]
     fn grid_feedback_uses_each_cards_actual_output_and_distinguishes_zero() {
         let mut session = Session::new().unwrap();
         let mut doc = session.document().clone();

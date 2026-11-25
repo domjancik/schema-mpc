@@ -5,7 +5,7 @@
     {
       "name": "Session",
       "controls": [
-        {"param": "Role", "widget": "knob"},
+        {"param": "Role", "widget": "slider"},
         {"param": "Output", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Route", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Source", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
@@ -29,12 +29,12 @@
     {
       "name": "Blocks",
       "controls": [
-        {"param": "Fixture", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Fixture", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Previous block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Next block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Category", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block type", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Category", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block type", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Insert", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Reorder", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Remove", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
@@ -45,12 +45,12 @@
     {
       "name": "Props",
       "controls": [
-        {"param": "Fixture", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Property", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Fixture", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Block", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Property", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Range", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "New value", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "New value", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Set property", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Browse", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
       ]
@@ -58,7 +58,7 @@
     {
       "name": "Patch",
       "controls": [
-        {"param": "Fixture", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Fixture", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Current patch", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Model", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
         {"param": "Pixels", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
@@ -93,21 +93,21 @@
       "name": "MIDI",
       "controls": [
           {"param": "Route 1 enabled", "widget": "switch"},
-          {"param": "Route 1 input channel", "widget": "knob"},
-          {"param": "Route 1 transpose", "widget": "knob"},
-          {"param": "Route 1 output channel", "widget": "knob"},
-          {"param": "Route 1 input CC", "widget": "knob"},
-          {"param": "Route 1 output CC", "widget": "knob"},
-          {"param": "Route 1 CC low", "widget": "knob"},
-          {"param": "Route 1 CC high", "widget": "knob"},
+          {"param": "Route 1 input channel", "widget": "slider"},
+          {"param": "Route 1 transpose", "widget": "slider"},
+          {"param": "Route 1 output channel", "widget": "slider"},
+          {"param": "Route 1 input CC", "widget": "slider"},
+          {"param": "Route 1 output CC", "widget": "slider"},
+          {"param": "Route 1 CC low", "widget": "slider"},
+          {"param": "Route 1 CC high", "widget": "slider"},
           {"param": "Route 2 enabled", "widget": "switch"},
-          {"param": "Route 2 input channel", "widget": "knob"},
-          {"param": "Route 2 transpose", "widget": "knob"},
-          {"param": "Route 2 output channel", "widget": "knob"},
-          {"param": "Route 2 input CC", "widget": "knob"},
-          {"param": "Route 2 output CC", "widget": "knob"},
-          {"param": "Route 2 CC low", "widget": "knob"},
-          {"param": "Route 2 CC high", "widget": "knob"}
+          {"param": "Route 2 input channel", "widget": "slider"},
+          {"param": "Route 2 transpose", "widget": "slider"},
+          {"param": "Route 2 output channel", "widget": "slider"},
+          {"param": "Route 2 input CC", "widget": "slider"},
+          {"param": "Route 2 output CC", "widget": "slider"},
+          {"param": "Route 2 CC low", "widget": "slider"},
+          {"param": "Route 2 CC high", "widget": "slider"}
       ]
     }
   ]
