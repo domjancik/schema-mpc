@@ -16,7 +16,7 @@ Select an Audio Stack block and choose **Export 1** through **Export 8**. The as
 
 In Session, add **Audio Stack Peak** or **Audio Stack RMS** from the Audio subcategory and choose the matching export number. Set **Fallback** for an unavailable signal. An active export reporting zero is silence. Scope and Live feedback can stay off in Audio Stack. When Session's Art-Net or USB-DMX output is armed, playback opens the local export receiver. Studio can also open the receiver for preview with lighting output off.
 
-On the hardware test, with Scope off, the oscillator's Art-Net channel reached 255 in both captures. Raising the Gain macro from 0 to 0.971 raised the second channel from about 27 to 115. The two signals came from different nodes of the same preset. The capture used the MPC's loopback address and universe 31001.
+On the hardware test, with Scope off, the oscillator's Art-Net channel reached 255 in both captures. Raising the Gain macro from 0 to 0.971 raised the second-channel median from 41 to 152 across frames with the oscillator channel at 255. The two signals came from different nodes of the same preset. The capture used the MPC's loopback address and universe 31001.
 
 ## MIDI
 
