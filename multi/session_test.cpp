@@ -1,3 +1,4 @@
+#include "scene_drag.h"
 #include "dmx_monitor.h"
 #include "meter_sources.h"
 #include "studio_address.h"
@@ -7,6 +8,24 @@
 
 int main()
 {
+    SceneDragInput drag;
+    drag.position(50, 50, 0);
+    drag.begin();
+    assert(drag.takeStart() == 22);
+    drag.position(0, 50, 100);
+    assert(drag.takeEnd() == SceneDragInput::NoEvent);
+    drag.position(85, 50, 140);
+    assert(drag.previewCell() == 25);
+    drag.position(0, 50, 200);
+    drag.position(0, 0, 201);
+    assert(drag.takeEnd() == 25);
+
+    drag.position(50, 50, 300);
+    drag.begin();
+    drag.position(0, 50, 310);
+    drag.position(0, 6, 330);
+    drag.position(0, 0, 331);
+    assert(drag.takeEnd() == SceneDragInput::Cancelled);
     DmxMonitor monitor;
     std::array<uint8_t, 512> levels{};
     levels[63] = 25;

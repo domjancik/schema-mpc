@@ -40,6 +40,10 @@ def render_art(folder):
     focus = Image.new("RGBA", (TILE_W, TILE_H))
     ImageDraw.Draw(focus).rounded_rectangle((1, 1, TILE_W - 2, TILE_H - 2), 8, outline="#72dec2", width=3)
     focus.save(folder / "schema-stage-focus.png")
+    drag = Image.new("RGBA", (TILE_W, TILE_H))
+    ImageDraw.Draw(drag).rounded_rectangle((2, 2, TILE_W - 3, TILE_H - 3), 8,
+                                           fill="#23463a", outline="#72dec2", width=3)
+    drag.save(folder / "schema-stage-drag.png")
     touch = Image.new("RGBA", (TILE_W, TILE_H))
     touch.save(folder / "schema-stage-touch.png")
     strip = Image.new("RGBA", (PATCH_W, PATCH_H * 256))
@@ -95,6 +99,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
                                 (handles["Fixture"], index, FIXTURES)), size=23)
 
     stage = make_editor(scene, "Scene")
+    place = handles["Place on stage"]
+    idle, placing = (*master, (place, 0, 2)), (*master, (place, 1, 2))
     stage.add("Stage graph preview", (272, 24, 300, 46), role, "Graph preview · universe 31001",
               visible=master, size=20)
     for cell in range(COLS * ROWS):
@@ -103,18 +109,56 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         level, hit = handles[f"Stage level {cell}"], handles[f"Stage tile {cell}"]
         stage.add(f"Stage level artwork {cell}", rect, level, visible=master,
                   strip=("schema-stage-level.png", level, 33))
-        stage.add(f"Stage hit {cell}", rect, hit, action="Toggle Switch", visible=master,
+        stage.add(f"Stage hit {cell}", rect, hit, action="Toggle Switch", visible=placing,
                   image="schema-stage-touch.png")
         stage.add(f"Stage identity {cell}", rect, hit, visible=master, centered=True, size=20)
         stage.add(f"Stage outline {cell}", rect, hit,
                   visible=(*master, (handles["Stage selection"], cell + 1, COLS * ROWS + 1)),
                   image="schema-stage-focus.png")
+    stage_width, stage_height = COLS * 81, ROWS * 76
+    press = handles["Scene drag press"]
+    x, y = handles["Scene drag X"], handles["Scene drag Y"]
+    clear = {"version": 1, "colour": "00000000", "image": ""}
+    definition = "schemaSceneGesture"
+    definitions.append({"key": definition, "value": {
+        "version": 2,
+        "actions": [{"version": 1, "onAction": "Mouse Down", "handler": "Toggle Switch",
+                     "handleName": "Data", "additionalData": ""}],
+        "backgroundData": {"version": 1, "focussed": clear, "unfocussed": clear},
+        "ignoreMousePresses": False, "disableCoarseDataWheel": True,
+        "componentsData": [{
+            "version": 2,
+            "componentData": {"version": 1, "name": "Scene XY pad", "type": "XYPad", "data": {
+                "version": 1, "xPositionHandle": f"ResetOnGestureEnd/Parameter {x}",
+                "yPositionHandle": f"ResetOnGestureEnd/Parameter {y}", "image": "schema-stage-touch.png",
+            }},
+            "bounds": {**bounds, "bounds": f"0 0 {stage_width} {stage_height}"},
+        }],
+    }})
+    stage.controls.append({
+        "version": 2,
+        "componentData": {"version": 1, "name": "Scene drag surface", "type": definition,
+                          "data": {"version": 1, "handleName": "Data"}},
+        "handle remapping": {"version": 1, "map": [{"key": "Data", "value": f"Parameter {press}"}]},
+        "bounds": {**bounds, "bounds": f"30 94 {stage_width} {stage_height}",
+                   "additionalInvalidatingHandles": [
+                       f"IndexedEnabling/{step}/{count}/Parameter {handle}" for handle, step, count in idle
+                   ]},
+    })
+    preview = handles["Scene drag preview"]
+    fixture = handles["Scene drag fixture"]
+    for cell in range(COLS * ROWS):
+        col, row = cell % COLS, cell // COLS
+        rect = (30 + col * 81, 94 + row * 76, TILE_W, TILE_H)
+        hovering = (*idle, (preview, cell + 1, COLS * ROWS + 1))
+        stage.add(f"Drag tile {cell}", rect, fixture, image="schema-stage-drag.png", visible=hovering)
+        stage.add(f"Drag name {cell}", rect, fixture, visible=hovering, size=22, centered=True)
     fixture_rows(stage, "Scene", 482)
-    place = handles["Place on stage"]
-    idle, placing = (*master, (place, 0, 2)), (*master, (place, 1, 2))
     stage.add("Scene fixture caption", (798, 37, 430, 43), role, "Q1   Fixture", size=24, visible=master)
     stage.add("Scene fixture name", (798, 83, 440, 58), handles["Fixture"], size=38, visible=master)
     stage.add("Scene patch readout", (798, 147, 440, 44), handles["Current patch"], visible=master, size=24)
+    stage.add("Stage drag hint", (798, 209, 440, 37), role, "Drag a fixture to rearrange it",
+              visible=idle, size=23)
     stage.add("Stage place open", (798, 246, 440, 56), place, "Move fixture on stage", "Toggle Switch",
               visible=idle, size=25)
     stage.add("Stage place hint", (798, 209, 440, 42), role, "Tap a cell or turn Q3", visible=placing, size=23)

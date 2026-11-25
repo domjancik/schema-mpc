@@ -1,6 +1,7 @@
 #include "mpc_plugin.h"
 #include "../../dmx_monitor.h"
 #include "../../meter_sources.h"
+#include "../../scene_drag.h"
 #include "../../studio_address.h"
 #include "../../stack_navigation.h"
 #include "../../usb_dmx_output.h"
@@ -383,6 +384,11 @@ public:
         addPanelParam(mpc::boolParam("patch_monitor_next", "Next DMX channels", false));
         addPanelParam(mpc::boolParam("patch_monitor_has_frame", "DMX frame available", false));
         addGridParams("patch_monitor_level", "DMX level", DmxMonitor::PageSize, DmxMonitor::Missing);
+        addPanelParam(mpc::intParam("scene_drag_x", "Scene drag X", 0, 100, 0));
+        addPanelParam(mpc::intParam("scene_drag_y", "Scene drag Y", 0, 100, 0));
+        addPanelParam(mpc::boolParam("scene_drag_press", "Scene drag press", false));
+        addPanelParam(mpc::intParam("scene_drag_preview", "Scene drag preview", 0, SceneCells, 0));
+        addPanelParam(mpc::intParam("scene_drag_fixture", "Scene drag fixture", 0, FixtureLimit, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -470,6 +476,9 @@ public:
         resetDials_.store(true, std::memory_order_release);
         enumDrag_.store(-1, std::memory_order_relaxed);
 #ifdef SCHEMA_SESSION_ARM
+        sceneDragInput_.cancel();
+        set(SceneDragPreview, 0);
+        set(SceneDragFixture, 0);
         if (count > 1 && (data[0] == 2 || data[0] == 3) &&
             !schema_session_read_state(graph_, data + 1, count - 1, data[0] == 2))
             mpc::log("Schema Session project graph rejected");
@@ -486,6 +495,16 @@ public:
     void parameterChanged(int index, float value) override
     {
 #ifdef SCHEMA_SESSION_ARM
+        if (index == SceneDragX || index == SceneDragY) {
+            using Clock = std::chrono::steady_clock;
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+            sceneDragInput_.position(getInt(SceneDragX), getInt(SceneDragY), static_cast<uint32_t>(ms));
+            return;
+        }
+        if (index == SceneDragPress) {
+            if (!getBool(ScenePlace) && getInt(Role) == 0) sceneDragInput_.begin();
+            return;
+        }
         if (index == PadEdit) {
             padEpoch_.fetch_add(1, std::memory_order_relaxed);
             return;
@@ -895,7 +914,8 @@ private:
     static int viewCells(int level) { return level == 2 ? CompactCells : level == 1 ? OverviewCells : GridCells; }
     static constexpr int MacroCount = 8, PickerRows = 5, SubcategoryRows = 10, CardValueRows = 3;
     static constexpr int FixtureLimit = 8, PatchBanks = 64, PatchDraftBanks = 16, PatchDraftSize = 32;
-    static constexpr int SceneColumns = 9, SceneRows = 5, SceneCells = SceneColumns * SceneRows;
+    static constexpr int SceneColumns = SceneDragInput::Columns, SceneRows = SceneDragInput::Rows,
+                         SceneCells = SceneColumns * SceneRows;
     static constexpr int ColorEntryKind = 5, ColorChannels = 4;
     static constexpr const char* ColorChannelNames[]{"Red", "Green", "Blue", "Alpha"};
     static constexpr std::array<uint32_t, 8> ColorPresets{
@@ -962,7 +982,8 @@ private:
            StackFixturePicker = PatchPreviewFirst + PatchDraftBanks, FixtureDelete, FixtureDeleteConfirm,
            FixtureDeleteCancel, FixtureDeletePending, FixtureDeleteAvailable,
            PatchMonitor, PatchMonitorPage, PatchMonitorPrevious, PatchMonitorNext, PatchMonitorHasFrame,
-           PatchMonitorLevelFirst };
+           PatchMonitorLevelFirst, SceneDragX = PatchMonitorLevelFirst + DmxMonitor::PageSize,
+           SceneDragY, SceneDragPress, SceneDragPreview, SceneDragFixture };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -995,7 +1016,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 143;
+        info.version = 144;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1892,6 +1913,51 @@ private:
         requestDisplayUpdate();
     }
 
+    void runSceneDrag()
+    {
+        const int start = sceneDragInput_.takeStart();
+        if (start >= 0) {
+            const int fixture = stageFixtures_[start];
+            stageDrag_ = {fixture, start, getInt(Fixture), getBool(SceneZoom), patchRevision_};
+        }
+        if (stageDrag_.fixture < 0 || getBool(ScenePlace) || stageDrag_.zoom != getBool(SceneZoom) ||
+            stageDrag_.viewportFixture != getInt(Fixture) || stageDrag_.revision != patchRevision_) {
+            if (stageDrag_.fixture >= 0) sceneDragInput_.cancel();
+            stageDrag_ = {};
+        }
+        const auto snap = [&](int cell) {
+            if (cell < 0 || !stageDrag_.zoom) return cell;
+            const int x = (cell % SceneColumns + 1) / 2 * 2;
+            const int y = (cell / SceneColumns + 1) / 2 * 2;
+            return y * SceneColumns + x;
+        };
+        const int end = sceneDragInput_.takeEnd();
+        if (stageDrag_.fixture >= 0 && end != SceneDragInput::NoEvent) {
+            const int target = snap(end);
+            if (target == stageDrag_.source) {
+                runSceneEdit(SceneHitFirst + target);
+            } else if (target >= 0) {
+                const auto origin = sceneOrigin();
+                const int scale = stageDrag_.zoom ? 2 : 1;
+                const int x = target % SceneColumns / scale + origin[0];
+                const int y = target / SceneColumns / scale + origin[1];
+                const int fixture = stageDrag_.fixture;
+                const bool moved = schema_session_scene_place(graph_, fixture, x, y, stageDrag_.revision);
+                if (moved) {
+                    if (getInt(Fixture) != fixture) publishPanel(Block, 0);
+                    publishPanel(Fixture, fixture);
+                }
+                refreshFixturePatch(false);
+                patchStatus_.store(moved ? 5 : -6, std::memory_order_relaxed);
+                notifyHostParameterChanged(PatchStatus);
+            }
+            stageDrag_ = {};
+        }
+        const int target = stageDrag_.fixture >= 0 ? snap(sceneDragInput_.previewCell()) : -1;
+        publishPanel(SceneDragFixture, stageDrag_.fixture + 1);
+        publishPanel(SceneDragPreview, target >= 0 && target != stageDrag_.source ? target + 1 : 0);
+    }
+
     void runSceneDials(int64_t now)
     {
         for (const int parameter : {FixtureDial, SceneValueDial}) {
@@ -2523,6 +2589,7 @@ private:
                     refreshFixturePatch();
                 else if (refreshPatchDraft_.exchange(false, std::memory_order_acq_rel))
                     refreshPatchDraft();
+                runSceneDrag();
                 publishPanel(BranchUndoReady, schema_session_grid_branch(graph_, getInt(Fixture), 0, 4, 0));
             }
             if (role == 0 && refreshTarget_.exchange(false, std::memory_order_acq_rel))
@@ -2649,6 +2716,12 @@ private:
     int patchFixture_ = -1;
     uint64_t patchFixtureKey_ = 0, patchRevision_ = 0;
     std::mutex sceneMutex_;
+    SceneDragInput sceneDragInput_;
+    struct StageDrag {
+        int fixture = -1, source = -1, viewportFixture = -1;
+        bool zoom = false;
+        uint64_t revision = 0;
+    } stageDrag_;
     int deleteFixture_ = -1;
     uint64_t deleteRevision_ = 0;
     std::array<SceneFixture, FixtureLimit> sceneFixtures_{};
