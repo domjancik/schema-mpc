@@ -21,6 +21,10 @@ On November 25, 2026, the Key 37 loaded Touch Probe 0.1.0 on MPC OS 3.10.1.12 in
 
 The trace does not expose a release or cancellation event for the XY contact through the viewer. This retest supports a draggable preview with a separate Place action. The viewer trace alone cannot establish how the physical touchscreen delivers release.
 
+## Physical touchscreen retest
+
+A separate run using the physical XY area produced more than 6,900 coordinate updates and 36 Mouse Down toggles in the captured trace. A seam could remain selected after lifting, with **Nothing placed** still visible. No Hold or distinct contact-end event appeared in that capture. The separate Hold button was exercised through the viewer only. Keep placement explicit while using the drag position for the preview.
+
 ## Build
 
 From the repository root, with the SDK, Python/Pillow and Zig installed:
