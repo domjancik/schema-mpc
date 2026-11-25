@@ -12,6 +12,8 @@ The SD package defaults to Art-Net receiver `192.168.1.106` on port-address `310
 
 For USB-DMX, connect one supported FT232R adapter. On the Master’s **Session** page, choose **USB-DMX**, select **Graph**, and set **Output** to **On**. Start playback if **USB-DMX status** says **Waiting for live audio**. Schéma opens the adapter directly and retries if it is unplugged. This also works after an MPC reboot. **Output → Off** sends a dark frame and releases the direct connection. An older relay that is already running can still carry the output until the next reboot.
 
+USB-DMX sends from a separate worker at roughly 30 frames per second. It repeats the last evaluated frame through short editor stalls and sends black if the graph stops updating for half a second. Brief audio callback gaps can be bridged for up to 220 ms. Output Off, a reported transport stop, or a known offline render releases direct output after a dark frame.
+
 One active Master holds the meter receiver and output ownership. Taps publish short-lived levels on the MPC. A duplicate Tap role stays at zero until only one source remains. Both **Studio** and **Output** reopen disarmed.
 
 ## Use Studio from another device

@@ -447,6 +447,7 @@ public:
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
+            usbWorker_ = std::thread(&Session::runUsb, this);
             midiWorker_ = std::thread(&Session::runMidi, this);
         } catch (...) {
             mpc::log("Schema Session worker could not start");
@@ -460,6 +461,8 @@ public:
         if (worker_.joinable())
             worker_.join();
 #ifdef SCHEMA_SESSION_ARM
+        if (usbWorker_.joinable())
+            usbWorker_.join();
         if (midiWorker_.joinable())
             midiWorker_.join();
         schema_session_destroy(graph_);
@@ -1099,7 +1102,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 151;
+        info.version = 152;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -2730,11 +2733,84 @@ private:
         if (lease >= 0) close(lease);
     }
 
+    static constexpr const char* OutputLockPath = "/tmp/schema-lighting-owner";
+    static constexpr unsigned UsbUniverse = 31001;
+
+    void runUsb()
+    {
+        using Clock = std::chrono::steady_clock;
+        using namespace std::chrono_literals;
+        using Status = UsbDmxOutput::Status;
+        const int lock = open(OutputLockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        const int relay = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        sockaddr_in target{};
+        target.sin_family = AF_INET;
+        target.sin_port = htons(6454);
+        target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        UsbDmxOutput output;
+        UsbDmxLiveGate gate;
+        uint32_t generation = 0;
+        bool locked = false;
+        uint8_t sequence = 1;
+        uint32_t previousFrames = frames_.load(std::memory_order_acquire);
+        auto previous = Clock::now();
+        const auto writeDmx = [](int fd, const unsigned char* frame) {
+            if (sendDmx(fd, frame))
+                return true;
+            mpc::log("Schema Session USB-DMX write failed (errno %d)", errno);
+            return false;
+        };
+        const auto release = [](int fd) { close(fd); };
+        const auto disarm = [&] {
+            if (!locked) return;
+            usbOwner_.store(0, std::memory_order_release);
+            output.stop(writeDmx, release);
+            flock(lock, LOCK_UN);
+            locked = false;
+        };
+        while (!stopped_.load(std::memory_order_relaxed)) {
+            const auto now = Clock::now();
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
+            const auto frames = frames_.load(std::memory_order_acquire);
+            const int state = getInt(Output);
+            const bool master = getInt(Role) == 0 && getInt(Route) == 1;
+            const bool live = gate.accept(master && playing_.load(std::memory_order_relaxed),
+                                          processLevel_.load(std::memory_order_relaxed), frames - previousFrames,
+                                          std::chrono::duration<float>(now - previous).count(),
+                                          rate_.load(std::memory_order_relaxed), ms);
+            previousFrames = frames;
+            previous = now;
+            const bool armed = master && state != 0;
+            auto status = !armed ? Status::Off : !live ? Status::Waiting : Status::OwnedElsewhere;
+            if (armed && live) {
+                if (!locked && masterMeterReady_.load(std::memory_order_acquire) &&
+                    lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0) {
+                    locked = true;
+                    do { ++generation; } while (generation == 0);
+                    usbOwner_.store(generation, std::memory_order_release);
+                }
+                if (locked) {
+                    const auto frame = state == 2 ? UsbDmxFrames::Channels{} : usbFrames_.read(generation, ms);
+                    status = output.send(frame.data(), ms, openUsbDmx, writeDmx, release);
+                    if (status == Status::LegacyRelay && relay >= 0 &&
+                        sendFrame(relay, target, UsbUniverse, sequence, frame.data(), frame.size()))
+                        sequence = sequence == 255 ? 1 : sequence + 1;
+                }
+            } else {
+                disarm();
+            }
+            usbStatus_.store(status, std::memory_order_relaxed);
+            std::this_thread::sleep_until(now + (master ? 33ms : 100ms));
+        }
+        disarm();
+        if (relay >= 0) close(relay);
+        if (lock >= 0) close(lock);
+    }
+
     void run()
     {
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
-        constexpr unsigned usbUniverse = 31001;
         constexpr auto& name = MeterBusName;
         sockaddr_un bus{};
         bus.sun_family = AF_UNIX;
@@ -2743,7 +2819,7 @@ private:
         sockaddr_in target{};
         target.sin_family = AF_INET;
         target.sin_port = htons(6454);
-        unsigned universe = usbUniverse;
+        unsigned universe = UsbUniverse;
         const auto path = mpc::contentPath("target.txt");
         if (auto* config = std::fopen(path.c_str(), "r")) {
             char ip[64]{};
@@ -2756,16 +2832,11 @@ private:
             }
             std::fclose(config);
         }
-        sockaddr_in usb = target;
-        usb.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        const int lock = open("/tmp/schema-lighting-owner", O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        const int lock = open(OutputLockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         int meter = -1;
-        bool locked = false;
-        UsbDmxOutput usbOutput;
-        using UsbStatus = UsbDmxOutput::Status;
-        const auto writeDmx = [](int fd, const unsigned char* frame) { return sendDmx(fd, frame); };
-        const auto releaseDmx = [](int fd) { close(fd); };
+        bool artLocked = false;
+        auto previousUsbStatus = UsbDmxOutput::Status::Off;
         bool requestedWeb = false;
         int role = -1;
         uint8_t sequence = 1;
@@ -2817,7 +2888,8 @@ private:
                 meterLease = now + 250ms;
             const bool midiRender = role == 0 && getBool(MidiIo) && live &&
                                     playing_.load(std::memory_order_relaxed);
-            const bool eligible = role != 0 || studio || midiRender || (output != 0 && now < meterLease);
+            const bool eligible = role != 0 || studio || midiRender ||
+                                  (output != 0 && (now < meterLease || usbOwner_.load(std::memory_order_acquire)));
             if (!eligible && meter >= 0) {
                 close(meter);
                 meter = -1;
@@ -2832,6 +2904,7 @@ private:
                     meter = -1;
                 }
             }
+            masterMeterReady_.store(role == 0 && meter >= 0, std::memory_order_release);
             if (role == 0 && meter >= 0) {
                 MeterPacket packet{};
                 for (int i = 0; i < 48; ++i) {
@@ -2938,21 +3011,20 @@ private:
                 refreshArtTarget();
             const auto targetIp = artTarget_.load(std::memory_order_relaxed);
             target.sin_addr.s_addr = htonl(targetIp);
-            const bool armedUsb = role == 0 && useUsb && output != 0;
-            const bool emit = role == 0 && meter >= 0 && live && output != 0 &&
-                              lock >= 0 && (useUsb || (udp >= 0 && targetIp != 0));
-            if (!emit || !useUsb)
-                usbOutput.stop(writeDmx, releaseDmx);
-            auto usbStatus = !armedUsb ? UsbStatus::Off : !live ? UsbStatus::Waiting : UsbStatus::OwnedElsewhere;
-            if (emit && !locked)
-                locked = flock(lock, LOCK_EX | LOCK_NB) == 0;
-            if (!emit && locked) {
+            const bool emitArt = !useUsb && role == 0 && meter >= 0 && live && output != 0 &&
+                                 lock >= 0 && udp >= 0 && targetIp != 0;
+            if (emitArt && !artLocked)
+                artLocked = flock(lock, LOCK_EX | LOCK_NB) == 0;
+            if (!emitArt && artLocked) {
                 flock(lock, LOCK_UN);
-                locked = false;
+                artLocked = false;
             }
+            const uint32_t usbOwner = useUsb && role == 0 && output != 0
+                ? usbOwner_.load(std::memory_order_acquire) : 0;
+            const bool locked = artLocked || usbOwner != 0;
             const int source = getInt(Source);
             const bool activity = role == 0 && getBool(GridActivity);
-            uint8_t values[512]{};
+            UsbDmxFrames::Channels values{};
             const bool renderGraph = locked && source == 3 && output != 2;
             std::array<uint8_t, 512> stageFrame{};
             bool stageFrameReady = false;
@@ -2995,7 +3067,7 @@ private:
                                      tempo_.load(std::memory_order_relaxed),
                                      beatPosition_.load(std::memory_order_relaxed),
                                      playing_.load(std::memory_order_relaxed) && (live || frames != priorClockFrames),
-                                     renderGraph ? values : stageFrame.data(), exports.data(), midiInput.data());
+                                     renderGraph ? values.data() : stageFrame.data(), exports.data(), midiInput.data());
                 if (exportMask != displayedExports_) {
                     displayedExports_ = exportMask;
                     notifyHostParameterChanged(GridValue);
@@ -3011,7 +3083,7 @@ private:
             if (role == 0) {
                 const bool layoutChanged = refreshScene_.exchange(false, std::memory_order_acq_rel);
                 if (layoutChanged || ms - lastStageFrame_ >= 100) {
-                    refreshStage(activity && stageFrameReady ? (renderGraph ? values : stageFrame.data()) : nullptr,
+                    refreshStage(activity && stageFrameReady ? (renderGraph ? values.data() : stageFrame.data()) : nullptr,
                                  layoutChanged);
                     lastStageFrame_ = ms;
                 }
@@ -3026,14 +3098,15 @@ private:
                     const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
                     values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
                 }
-                if (useUsb)
-                    usbStatus = usbOutput.send(values, ms, openUsbDmx, writeDmx, releaseDmx);
-                const std::size_t packetChannels = source == 3 ? 512 : 2;
-                outputChannels = useUsb && usbStatus != UsbStatus::LegacyRelay ? sizeof(values) : packetChannels;
-                if ((!useUsb || usbStatus == UsbStatus::LegacyRelay) &&
-                    sendFrame(udp, useUsb ? usb : target, useUsb ? usbUniverse : universe, sequence,
-                              values, packetChannels))
-                    sequence = sequence == 255 ? 1 : sequence + 1;
+                if (usbOwner) {
+                    if (!renderGraph || stageFrameReady)
+                        usbFrames_.publish(usbOwner, values, ms);
+                    outputChannels = values.size();
+                } else {
+                    outputChannels = source == 3 ? values.size() : 2;
+                    if (sendFrame(udp, target, universe, sequence, values.data(), outputChannels))
+                        sequence = sequence == 255 ? 1 : sequence + 1;
+                }
             }
             if (preview && ms >= nextPatchPreview) {
                 patchPreviewReady = stageFrameReady;
@@ -3043,13 +3116,16 @@ private:
             const int frameKind = outputChannels ? 1 : patchPreviewReady ? 2 : 0;
             if (monitor) publishPanel(PatchMonitorHasFrame, frameKind);
             if (patchMonitor.update(monitor, getInt(PatchMonitorPage), ms,
-                                    frameKind == 2 ? patchPreviewFrame.data() : values,
+                                    frameKind == 2 ? patchPreviewFrame.data() : values.data(),
                                     frameKind == 2 ? patchPreviewFrame.size() : outputChannels)) {
                 for (int cell = 0; cell < DmxMonitor::PageSize; ++cell)
                     publishPanel(PatchMonitorLevelFirst + cell, patchMonitor.levels()[cell]);
             }
-            if (usbStatus_.exchange(usbStatus, std::memory_order_relaxed) != usbStatus)
+            const auto usbStatus = usbStatus_.load(std::memory_order_relaxed);
+            if (usbStatus != previousUsbStatus) {
+                previousUsbStatus = usbStatus;
                 notifyHostParameterChanged(UsbDmxStatus);
+            }
             if ((activity && ms >= nextActivity) || activity != priorActivity) {
                 refreshActivity(activity);
                 nextActivity = ms + 100;
@@ -3057,7 +3133,6 @@ private:
             }
             std::this_thread::sleep_until(now + 33ms);
         }
-        usbOutput.stop(writeDmx, releaseDmx);
         if (meter >= 0)
             close(meter);
         if (lock >= 0)
@@ -3071,6 +3146,10 @@ private:
     std::atomic<AlsaMidiIo::Status> midiIoStatus_{AlsaMidiIo::Status::Off};
     std::atomic<uint32_t> midiProjectEpoch_{0};
     std::atomic<uint32_t> studioIp_{0}, artTarget_{0};
+    UsbDmxFrames usbFrames_;
+    std::atomic<uint32_t> usbOwner_{0};
+    std::atomic<bool> masterMeterReady_{false};
+    std::thread usbWorker_;
     std::atomic<UsbDmxOutput::Status> usbStatus_{UsbDmxOutput::Status::Off};
     uint32_t fileArtTarget_ = 0;
     int patchFixture_ = -1;

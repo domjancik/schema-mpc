@@ -1,7 +1,56 @@
 
 #pragma once
 
+#include "../lighting/plugin/src/live_gate.h"
+#include <array>
 #include <cstdint>
+#include <mutex>
+
+class UsbDmxLiveGate
+{
+public:
+    bool accept(bool playing, int level, uint32_t frames, float elapsed, uint32_t rate, int64_t now)
+    {
+        if (!playing || level == 4) {
+            gate_ = {};
+            validUntil_ = 0;
+            return false;
+        }
+        if (gate_.accept(playing, level, frames, elapsed, rate))
+            validUntil_ = now + 220;
+        return now < validUntil_;
+    }
+
+private:
+    LiveGate gate_;
+    int64_t validUntil_ = 0;
+};
+
+class UsbDmxFrames
+{
+public:
+    using Channels = std::array<uint8_t, 512>;
+
+    void publish(uint32_t owner, const Channels& channels, int64_t now)
+    {
+        const std::scoped_lock lock(mutex_);
+        channels_ = channels;
+        owner_ = owner;
+        validUntil_ = now + 500;
+    }
+
+    Channels read(uint32_t owner, int64_t now)
+    {
+        const std::scoped_lock lock(mutex_);
+        return owner == owner_ && now < validUntil_ ? channels_ : Channels{};
+    }
+
+private:
+    std::mutex mutex_;
+    Channels channels_{};
+    uint32_t owner_ = 0;
+    int64_t validUntil_ = 0;
+};
 
 class UsbDmxOutput
 {

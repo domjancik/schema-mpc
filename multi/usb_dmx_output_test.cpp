@@ -3,6 +3,36 @@
 
 int main()
 {
+    UsbDmxLiveGate gate;
+    assert(!gate.accept(true, 0, 1584, 0.033f, 48000, 33));
+    assert(!gate.accept(true, 0, 1584, 0.033f, 48000, 66));
+    assert(gate.accept(true, 0, 1584, 0.033f, 48000, 99));
+    // A short host stall keeps the open port armed.
+    assert(gate.accept(true, 0, 0, 0.033f, 48000, 132));
+    assert(gate.accept(true, 0, 1584, 0.033f, 48000, 165));
+    assert(gate.accept(true, 0, 1584, 0.033f, 48000, 198));
+    assert(gate.accept(true, 0, 1584, 0.033f, 48000, 231));
+    assert(gate.accept(true, 0, 0, 0.033f, 48000, 430));
+    assert(!gate.accept(true, 0, 0, 0.033f, 48000, 462));
+    assert(!gate.accept(true, 0, 1584, 0.033f, 48000, 495));
+    assert(!gate.accept(true, 0, 1584, 0.033f, 48000, 528));
+    assert(gate.accept(true, 0, 1584, 0.033f, 48000, 561));
+    assert(!gate.accept(false, 0, 1584, 0.033f, 48000, 594));
+    assert(!gate.accept(true, 0, 1584, 0.033f, 48000, 627));
+    assert(!gate.accept(true, 0, 1584, 0.033f, 48000, 660));
+    assert(gate.accept(true, 0, 1584, 0.033f, 48000, 693));
+    assert(!gate.accept(true, 4, 1584, 0.033f, 48000, 726));
+
+    UsbDmxFrames pending;
+    UsbDmxFrames::Channels levels{42};
+    pending.publish(1, levels, 100);
+    assert(pending.read(1, 300)[0] == 42);
+    assert(pending.read(1, 601)[0] == 0);
+    assert(pending.read(2, 300)[0] == 0);
+    levels[0] = 123;
+    pending.publish(2, levels, 310);
+    assert(pending.read(2, 320)[0] == 123);
+
     int attempts = 0;
     int failures = 0;
     int darkFrames = 0;
