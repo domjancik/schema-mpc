@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schéma Live Recorder</title>
+<style>
+:root{color-scheme:dark;--bg:#111716;--card:#1a231f;--line:#35463d;--text:#e4ece7;--muted:#a3b6ac;--mint:#72dec2;--red:#ff927f}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+main{max-width:1040px;padding:54px 24px 35px;margin:auto}
+header{display:flex;justify-content:space-between;align-items:flex-end;gap:18px;margin-bottom:24px}
+h1{font-size:clamp(29px,6vw,48px);font-weight:650;letter-spacing:-.035em;line-height:1.08;margin:0 0 12px}
+h2{font-size:17px;margin:0}.muted,small{color:var(--muted)} code,output{font-family:Consolas,monospace}
+#clock{font-size:clamp(23px,5vw,40px);font-variant-numeric:tabular-nums;letter-spacing:.02em;text-align:right}
+#take{white-space:normal;overflow-wrap:anywhere}.status{display:inline-flex;align-items:center;gap:8px;font-weight:600}
+.dot{width:8px;height:8px;border-radius:100%;background:#80968b;display:inline-block}.live .dot{background:var(--red);box-shadow:0 0 12px #ff927f50}
+.panel,.card{border:1px solid var(--line);border-radius:12px;background:var(--card)}
+.panel{padding:20px;display:flex;justify-content:space-between;align-items:center;gap:18px;flex-wrap:wrap}
+.actions{display:flex;flex-wrap:wrap;gap:9px}
+button{font:inherit;font-weight:650;padding:11px 17px;background:#26352d;color:var(--text);border:1px solid #40574a;border-radius:8px;cursor:pointer}
+button:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+button.primary{background:var(--mint);border-color:var(--mint);color:#10221a}
+button.stop{color:var(--red)}button[disabled]{opacity:.42;cursor:default}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:14px 0}
+.card{padding:17px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.source-state{font-size:13px;font-weight:650;color:var(--muted)}
+.source-state[data-state="Recording"]{color:var(--mint)}.source-state[data-state="Error"]{color:var(--red)}
+.track{height:6px;background:#101815;border-radius:5px;overflow:hidden}
+.fill{height:100%;background:var(--mint);border-radius:5px;width:0;transition:width .1s linear}
+.source-details{font-size:13px;font-variant-numeric:tabular-nums}.error{color:var(--red)}
+footer{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:19px 0}
+footer div{border-top:1px solid var(--line);padding:12px 0}
+footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
+@media(max-width:680px){main{padding-top:28px}.grid,footer{grid-template-columns:1fr}.card{gap:7px}.panel{align-items:flex-start}}
+</style>
+<main>
+<header><div><h1>Live recorder</h1><div class="status" id="activity"><span class="dot"></span><span id="session-state">Connecting…</span></div></div><output id="clock">00:00:00</output></header>
+<section class="panel" aria-label="Take controls">
+<div><strong id="take">E:\Schéma Live Sessions</strong><div class="muted" id="space">&nbsp;</div></div>
+<div class="actions"><button class="primary" id="start" disabled>Start recording</button><button id="mark" disabled>Add marker</button><button class="stop" id="stop" disabled>Stop &amp; save</button></div>
+</section>
+<section class="grid" id="sources" aria-label="Recording sources">
+<article class="card" id="c922"><h2>Logitech C922</h2><div class="source-state"></div><div class="source-details muted"></div></article>
+<article class="card" id="zoom"><h2>Zoom L6max</h2><div class="source-state"></div><div class="track" role="meter" aria-label="Master peak" aria-valuemin="-60" aria-valuemax="6" aria-valuenow="-60"><div class="fill"></div></div><div class="source-details muted"></div></article>
+<article class="card" id="mpc"><h2>MPC screen</h2><div class="source-state"></div><div class="source-details muted"></div></article>
+</section>
+<p id="notice" class="muted" role="status"></p>
+<footer>
+<div><strong>MIDI</strong><span class="muted" id="midi"></span></div>
+<div><strong>OSC</strong><span class="muted" id="osc"></span></div>
+</footer>
+</main>
+<script>
+const element = id => document.getElementById(id);
+const gib = n => (n / 1073741824).toFixed(1) + ' GiB';
+const duration = seconds => [seconds/3600,seconds/60%60,seconds%60].map(n=>String(Math.floor(n)).padStart(2,'0')).join(':');
+async function request(action) {
+  const actionButton = element(action);
+  actionButton.disabled = true;
+  try {
+    const reply = await fetch('/api/'+action,{method:'POST'});
+    if (!reply.ok) throw Error((await reply.json()).error);
+    element('notice').textContent = action==='mark' ? 'Marker added.' : action==='stop' ? 'Saving take…' : 'Starting sources…';
+    await refresh();
+  } catch(error) {element('notice').textContent = error.message;}
+}
+for(const action of ['start','mark','stop']) element(action).onclick=()=>request(action);
+async function refresh() {
+  try {
+    const s = await (await fetch('/api/status',{cache:'no-store'})).json();
+    element('session-state').textContent = s.saving?'Saving':s.recording?'Recording':s.seconds?'Take saved':'Ready';
+    element('activity').classList.toggle('live', s.recording && !s.saving);
+    element('clock').textContent = duration(s.seconds);
+    element('take').textContent=s.folder;
+    element('space').textContent=gib(s.free)+' free on E:  ·  '+s.marks+' '+(s.marks===1?'marker':'markers');
+    element('start').disabled=s.recording||s.saving;
+    element('mark').disabled=!s.recording||s.saving;
+    element('stop').disabled=!s.recording||s.saving;
+    element('midi').textContent=s.midi;
+    element('osc').textContent=s.osc;
+    for(const src of s.sources) {
+      const card=element(src.id), state=card.querySelector('.source-state'), details=card.querySelector('.source-details');
+      state.textContent=src.state;
+      state.dataset.state=src.state;
+      const p=src.progress;
+      const size=src.bytes?(src.bytes/1048576).toFixed(1)+' MiB':'';
+      let format=src.id==='c922'?'1920 × 1080':src.id==='mpc'?'1280 × 800':'Master L/R · 48 kHz · 32-bit float';
+      if(src.id==='zoom') {
+        const db=Math.max(-60,Math.min(6,20*Math.log10(p.peak||0.001)));
+        card.querySelector('.fill').style.width=((db+60)/66*100)+'%';
+        card.querySelector('.track').setAttribute('aria-valuenow',db.toFixed(1));
+        if(p.frames)format+=' · '+db.toFixed(0)+' dBFS';
+        if(p.dropped)format+=' · '+p.dropped+' dropped buffers';
+      }
+      if(p.frame)format+=' · '+p.frame+' frames';
+      details.textContent=src.error||[format,size].filter(Boolean).join(' · ');
+      details.classList.toggle('error',Boolean(src.error||p.dropped));
+    }
+  } catch {
+    element('session-state').textContent='Recorder disconnected';
+    for(const action of ['start','mark','stop']) element(action).disabled=true;
+  }
+}
+refresh();
+setInterval(refresh,600);
+</script>
+</html>
