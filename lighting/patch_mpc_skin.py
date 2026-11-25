@@ -485,7 +485,7 @@ if session_probe:
     scene_assignment = deepcopy(patch_assignment)
     scene_assignment["Tab"] = stage_index
     for entry, names in (
-        (patch_assignment, ("Fixture dial", "Patch model dial", "Pixels", "DMX start")),
+        (patch_assignment, ("Fixture dial", "Patch model dial", "Patch pixels dial", "Patch DMX dial")),
         (scene_assignment, ("Fixture dial", "Stage axis", "Stage value dial", "Stage zoom")),
     ):
         entry["Q-Links"] = {f"Q-Link {number}": -1 for number in range(1, 17)}

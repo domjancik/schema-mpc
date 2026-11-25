@@ -424,6 +424,26 @@ public:
         addPanelParam(mpc::boolParam("model_source_prev", "Previous channel function", false));
         addPanelParam(mpc::boolParam("model_source_next", "Next channel function", false));
         addPanelParam(mpc::intParam("patch_model_dial", "Patch model dial", 0, 2 * StackDial::Center, StackDial::Center));
+        addPanelParam(mpc::intParam("patch_pixels_dial", "Patch pixels dial", 0, 2 * StackDial::Center, StackDial::Center));
+        addPanelParam(mpc::intParam("patch_dmx_dial", "Patch DMX dial", 0, 2 * StackDial::Center, StackDial::Center));
+        addPanelParam(mpc::boolParam("patch_pixels_down", "Step Pixels down", false));
+        addPanelParam(mpc::boolParam("patch_pixels_up", "Step Pixels up", false));
+        addPanelParam(mpc::boolParam("patch_dmx_down", "Step DMX start down", false));
+        addPanelParam(mpc::boolParam("patch_dmx_up", "Step DMX start up", false));
+        addPanelParam(mpc::intParam("patch_number_target", "Patch number target", 0, 6, 0));
+        addPanelParam(mpc::intParam("patch_number_display", "Patch number display", 0, 1, 0));
+        int numberField = 0;
+        for (const auto* field : {"Pixels", "DMX start", "IP 1", "IP 2", "IP 3", "IP 4"}) {
+            const auto id = "patch_number_open_" + std::to_string(numberField++);
+            const auto name = std::string("Enter ") + field;
+            addPanelParam(mpc::boolParam(id.c_str(), name.c_str(), false));
+        }
+        int numberKey = 0;
+        for (const auto* key : {"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "Erase", "Done", "Cancel"}) {
+            const auto id = "patch_number_key_" + std::to_string(numberKey++);
+            const auto name = std::string("Patch number ") + key;
+            addPanelParam(mpc::boolParam(id.c_str(), name.c_str(), false));
+        }
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -492,6 +512,7 @@ public:
         {
             std::scoped_lock lock(entryMutex_);
             entryKeys_.clear();
+            patchNumber_.clear();
         }
         set(GridEntryKind, 0);
         set(ScenePlace, 0);
@@ -509,6 +530,9 @@ public:
         for (int index = GridOpenEntry; index <= GridKeyLast; ++index)
             if (index == GridOpenEntry || index >= GridKeyFirst)
                 set(index, 0);
+        for (int index = PatchStepFirst; index <= PatchNumberKeyLast; ++index)
+            set(index, 0);
+        resetPatchDials_.store(true, std::memory_order_release);
         resetDials_.store(true, std::memory_order_release);
         enumDrag_.store(-1, std::memory_order_relaxed);
 #ifdef SCHEMA_SESSION_ARM
@@ -593,6 +617,8 @@ public:
             fixtureDial_.move(static_cast<int>(value));
         if (index == PatchModelDial && !syncingDials_.load(std::memory_order_relaxed))
             patchModelDial_.move(static_cast<int>(value));
+        if (index >= PatchPixelsDial && index <= PatchDmxDial && !syncingDials_.load(std::memory_order_relaxed))
+            patchDials_[index - PatchPixelsDial].move(static_cast<int>(value));
         if (index >= ModelSource && index <= ModelFine && !syncingModelFields_.load(std::memory_order_relaxed))
             refreshModelFields_.store(true, std::memory_order_release);
         if (index == PatchAddress && !syncingPatchAddress_.load(std::memory_order_relaxed)) {
@@ -607,7 +633,9 @@ public:
             refreshScene_.store(true, std::memory_order_release);
         if (index >= GridColorChannelFirst && index < GridColorSwatch)
             refreshColorDraft_.store(true, std::memory_order_release);
-        if (value >= 0.5f && (index == GridOpenEntry || (index >= GridKeyFirst && index <= GridKeyLast) ||
+        if (value >= 0.5f && ((index >= PatchStepFirst && index <= PatchNumberKeyLast &&
+                               index != PatchNumberTarget && index != PatchNumberDisplay) ||
+                              index == GridOpenEntry || (index >= GridKeyFirst && index <= GridKeyLast) ||
                               (index >= GridColorPresetFirst && index < ColorPresetEnd))) {
             std::scoped_lock lock(entryMutex_);
             if (entryKeys_.size() < 32)
@@ -652,6 +680,15 @@ public:
 
     bool formatValue(int index, [[maybe_unused]] float value, std::string& out) override
     {
+        if (index == PatchNumberDisplay) {
+            std::scoped_lock lock(entryMutex_);
+            out = patchNumber_.empty() ? "Enter digits" : patchNumber_;
+            return true;
+        }
+        if (index == PatchPixelsDial || index == PatchDmxDial) {
+            out = std::to_string(getInt(index == PatchPixelsDial ? PatchPixels : PatchAddress));
+            return true;
+        }
         if (index >= PatchMonitorLevelFirst && index < PatchMonitorLevelFirst + DmxMonitor::PageSize) {
             const int level = static_cast<int>(value);
             out = level == DmxMonitor::Missing ? "—" : std::to_string(level);
@@ -1026,7 +1063,10 @@ private:
            ModelAddSlot, ModelRemoveSlot, ModelMoveUp, ModelMoveDown, ModelRowFirst,
            ModelRowAvailable = ModelRowFirst + ModelRows, ModelSelectedRow = ModelRowAvailable + ModelRows,
            ModelTitle, ModelPage, ModelSource, ModelMinimum, ModelMaximum, ModelConstant, ModelFine,
-           ModelSourcePrev, ModelSourceNext, PatchModelDial };
+           ModelSourcePrev, ModelSourceNext, PatchModelDial, PatchPixelsDial, PatchDmxDial, PatchStepFirst,
+           PatchNumberTarget = PatchStepFirst + 4, PatchNumberDisplay,
+           PatchNumberOpenFirst, PatchNumberKeyFirst = PatchNumberOpenFirst + 6,
+           PatchNumberKeyLast = PatchNumberKeyFirst + 12 };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -1059,7 +1099,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 148;
+        info.version = 150;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -1583,9 +1623,69 @@ private:
         publishPanel(GridInspectorVisible, getInt(GridPicker) == 0 ? 1.0f : 0.0f);
     }
 
+    void runPatchNumber(int control)
+    {
+        if (control < PatchNumberKeyFirst) {
+            if (getInt(ModelMode) || getBool(FixtureDeletePending))
+                return;
+            {
+                std::scoped_lock lock(entryMutex_);
+                patchNumber_.clear();
+            }
+            patchNumberFixture_ = getInt(Fixture);
+            notifyHostParameterChanged(PatchNumberDisplay);
+            publishPanel(PatchNumberTarget, control - PatchNumberOpenFirst + 1);
+            return;
+        }
+        const int target = getInt(PatchNumberTarget);
+        const int key = control - PatchNumberKeyFirst;
+        if (!target)
+            return;
+        if (key == 12 || patchNumberFixture_ != getInt(Fixture)) {
+            publishPanel(PatchNumberTarget, 0);
+            return;
+        }
+        const bool patch = target <= 2;
+        const int minimum = patch ? 1 : 0;
+        const int maximum = patch ? 512 : 255;
+        int accepted = -1;
+        {
+            std::scoped_lock lock(entryMutex_);
+            if (key < 10) {
+                if (patchNumber_.size() < 3)
+                    patchNumber_ += static_cast<char>('0' + key);
+            } else if (key == 10) {
+                if (!patchNumber_.empty())
+                    patchNumber_.pop_back();
+            } else if (!patchNumber_.empty()) {
+                int value = 0;
+                for (char digit : patchNumber_)
+                    value = value * 10 + (digit - '0');
+                if (value >= minimum && value <= maximum)
+                    accepted = value;
+            }
+        }
+        if (accepted >= 0) {
+            const int parameter = target == 1 ? PatchPixels : target == 2 ? PatchAddress : ArtOctetFirst + target - 3;
+            publishPanel(parameter, accepted);
+            publishPanel(PatchNumberTarget, 0);
+        } else {
+            notifyHostParameterChanged(PatchNumberDisplay);
+        }
+    }
+
     void runEntry(int control)
     {
         publishPanel(control, 0);
+        if (control >= PatchStepFirst && control < PatchStepFirst + 4) {
+            const int button = control - PatchStepFirst;
+            stepPatchValue(button / 2, button % 2 ? 1 : -1);
+            return;
+        }
+        if (control >= PatchNumberOpenFirst && control <= PatchNumberKeyLast) {
+            runPatchNumber(control);
+            return;
+        }
         if (control == GridOpenEntry) {
             const int kind = getInt(GridPropertyKind);
             if (kind == 0 || kind == 3 || getInt(GridPicker) != 0 || getInt(MacroMappingState) >= 2)
@@ -2018,6 +2118,29 @@ private:
         const int target = stageDrag_.fixture >= 0 ? snap(sceneDragInput_.previewCell()) : -1;
         publishPanel(SceneDragFixture, stageDrag_.fixture + 1);
         publishPanel(SceneDragPreview, target >= 0 && target != stageDrag_.source ? target + 1 : 0);
+    }
+
+    void stepPatchValue(int lane, int direction)
+    {
+        if (getInt(ModelMode) || getBool(FixtureDeletePending) || getInt(PatchNumberTarget)) return;
+        const int parameter = lane == 0 ? PatchPixels : PatchAddress;
+        publishPanel(parameter, std::clamp(getInt(parameter) + direction, 1, 512));
+    }
+
+    void runPatchDials(int64_t now)
+    {
+        const bool reset = resetPatchDials_.exchange(false, std::memory_order_acq_rel);
+        for (int lane = 0; lane < static_cast<int>(patchDials_.size()); ++lane) {
+            auto& dial = patchDials_[lane];
+            if (reset) dial.clear();
+            const int step = reset ? 0 : dial.take(now);
+            if (!step && !reset) continue;
+            syncingDials_.store(true, std::memory_order_relaxed);
+            dial.recenter();
+            publishPanel(PatchPixelsDial + lane, StackDial::Center);
+            syncingDials_.store(false, std::memory_order_relaxed);
+            if (step) stepPatchValue(lane, step);
+        }
     }
 
     void runSceneDials(int64_t now)
@@ -2797,6 +2920,7 @@ private:
             }
             if (role == 0) {
                 runSceneDials(ms);
+                runPatchDials(ms);
                 if (refreshPatch_.exchange(false, std::memory_order_acq_rel))
                     refreshFixturePatch();
                 else if (refreshPatchDraft_.exchange(false, std::memory_order_acq_rel))
@@ -2995,6 +3119,8 @@ private:
     std::atomic<bool> refreshScene_{true}, refreshPatchDraft_{true}, syncingPatchAddress_{false};
     std::atomic<bool> refreshModelFields_{false}, syncingModelFields_{false};
     StackDial fixtureDial_, sceneDial_, patchModelDial_;
+    std::array<StackDial, 2> patchDials_;
+    std::atomic<bool> resetPatchDials_{true};
     std::atomic<bool> refreshStack_{true}, refreshGridView_{false}, syncingGridProperties_{false};
     std::atomic<unsigned> gridEdits_{0}, gridValueEdit_{0};
 #ifdef SCHEMA_SESSION_ARM
@@ -3017,6 +3143,8 @@ private:
     std::mutex entryMutex_;
     std::deque<int> entryKeys_;
     std::string entryText_;
+    std::string patchNumber_;
+    [[maybe_unused]] int patchNumberFixture_ = -1;
     std::atomic<float> tempo_{std::numeric_limits<float>::quiet_NaN()};
     std::atomic<float> beatPosition_{std::numeric_limits<float>::quiet_NaN()};
     std::thread worker_;

@@ -187,7 +187,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
 
     monitor = handles["Show DMX levels"]
     mode = handles["Fixture model mode"]
-    normal = (*master, (mode, 0, 3))
+    entry = handles["Patch number target"]
+    normal = (*master, (mode, 0, 3), (entry, 0, 7))
     model_picker = (*master, (mode, 1, 3))
     model_edit = (*master, (mode, 2, 3))
     addresses = make_editor(patch, "Patch", normal)
@@ -255,8 +256,15 @@ def fixture_pages(scene, patch, folder, definitions, handles):
             addresses.add("Patch model picker", (978, y, 260, 47), handles["Choose model"],
                           action="Toggle Switch", visible=editing, size=22, label_source=handles[parameter])
         else:
-            addresses.numeric(f"Patch control {i}", (978, y, 260, 47), handles[parameter],
-                              visible=editing, size=22)
+            for label, suffix, x in (("−", "down", 978), ("+", "up", 1085)):
+                addresses.add(f"Patch {parameter} {suffix}", (x, y, 43, 47),
+                              handles[f"Step {parameter} {suffix}"], label, "Toggle Switch",
+                              visible=editing, centered=True, size=25)
+            addresses.add(f"Patch {parameter} number", (1026, y, 54, 47),
+                          handles[f"Enter {parameter}"], action="Toggle Switch", label_source=handles[parameter],
+                          visible=editing, centered=True, size=22)
+            addresses.add(f"Patch {parameter} scrub", (1133, y, 105, 47), handles[parameter],
+                          action="Q-Link", visible=editing, slider="wide")
     addresses.add("Patch draft preview", (798, 310, 440, 43), handles["Patch draft"], visible=editing, size=25)
     addresses.add("Patch apply", (798, 360, 216, 51), handles["Set patch"], "Apply patch", "Toggle Switch",
                   visible=editing, size=24)
@@ -269,8 +277,10 @@ def fixture_pages(scene, patch, folder, definitions, handles):
                   visible=editing, size=19)
     addresses.add("Patch target readout", (798, 481, 440, 30), handles["Art-Net IP"], visible=editing, size=22)
     for i in range(4):
-        addresses.numeric(f"Patch IP octet {i}", (798 + i * 111, 514, 105, 34), handles[f"IP {i + 1}"],
-                          visible=editing, size=20)
+        name = f"IP {i + 1}"
+        addresses.add(f"Patch IP octet {i}", (798 + i * 111, 514, 105, 34),
+                      handles[f"Enter {name}"], action="Toggle Switch", label_source=handles[name],
+                      visible=editing, centered=True, size=22)
     for i, (caption, parameter) in enumerate((("Apply Art-Net IP", "Apply IP"), ("Use SD default", "Use SD IP"))):
         addresses.add(f"Patch IP button {i}", (798 + i * 225, 553, 216, 42), handles[parameter],
                       caption, "Toggle Switch", visible=editing, size=21)
@@ -290,6 +300,23 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     addresses.add("Patch delete confirm", (1022, 235, 216, 54), handles["Confirm fixture deletion"],
                   "Delete fixture", "Toggle Switch", visible=confirming, size=24,
                   background="ff533332", text_colour="ffffd7cf")
+
+    for target, title in enumerate(("Pixel count", "DMX start", "Art-Net IP · Octet 1",
+                                    "Art-Net IP · Octet 2", "Art-Net IP · Octet 3", "Art-Net IP · Octet 4"), 1):
+        show = (*master, (entry, target, 7))
+        addresses.add(f"Patch entry title {target}", (798, 37, 440, 50), role, title, visible=show, size=32)
+        addresses.add(f"Patch entry range {target}", (798, 103, 440, 35), role,
+                      "Enter 1–512" if target <= 2 else "Enter 0–255", visible=show, size=22)
+        addresses.add(f"Patch entry value {target}", (798, 145, 440, 68), handles["Patch number display"],
+                      visible=show, size=38, centered=True, background="ff121b17")
+        for position, key in enumerate(("7", "8", "9", "4", "5", "6", "1", "2", "3", "Cancel", "0", "Erase")):
+            row, col = divmod(position, 3)
+            addresses.add(f"Patch entry {target} {key}", (798 + col * 148, 227 + row * 69, 140, 61),
+                          handles[f"Patch number {key}"], key, "Toggle Switch",
+                          visible=show, centered=True, size=25)
+        addresses.add(f"Patch entry submit {target}", (798, 513, 440, 66), handles["Patch number Done"],
+                      "Done", "Toggle Switch", visible=show, centered=True, size=28,
+                      background="ff23463a", text_colour="ff72dec2")
 
     model_panel(addresses, handles, role, model_picker, model_edit)
 
