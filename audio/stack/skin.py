@@ -113,6 +113,9 @@ def patch(package):
                         (*overview, flag(f"Overview span {cell}", span, OVERVIEW.columns + 1)),
                         activity=handles[f"Overview activity {cell}"], clipped=handles[f"Overview edge {cell}"])
 
+    for grid, view in ((DETAIL, detail), (OVERVIEW, overview)):
+        editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
+
     for edge, (name, command, x, y) in enumerate((
         ("More left", "Pan left", 10, 260), ("More right", "Pan right", 730, 260),
         ("More above", "Pan up", 10, 78), ("More below", "Pan down", 363, 542),

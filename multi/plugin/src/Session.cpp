@@ -52,6 +52,7 @@ extern "C" size_t schema_session_candidate(uint32_t, float);
 extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" int32_t schema_session_stack_row(const GraphHandle*, size_t, size_t, size_t);
 extern "C" void schema_session_grid_view(const GraphHandle*, size_t, size_t, bool, int32_t*);
+extern "C" size_t schema_session_grid_input_marker(const GraphHandle*, size_t, size_t, size_t, bool);
 extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_t, float*);
 extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, bool, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
@@ -278,6 +279,8 @@ public:
             addPanelParam(mpc::boolParam(id.c_str(), name, false));
         }
         addPanelParam(mpc::intParam("usb_dmx_status", "USB-DMX status", 0, 1, 0));
+        addPanelParam(mpc::intParam("input_marker", "Selected input marker", 0,
+            OverviewCells / OverviewColumns * (2 * OverviewColumns + 3), 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -711,7 +714,7 @@ private:
            GridColorChannelFirst = GridSubcategoryAvailable + SubcategoryRows,
            GridColorSwatch = GridColorChannelFirst + ColorChannels, GridColorDraftSwatch, GridColorDraftHex,
            GridColorPresetFirst, ColorPresetEnd = GridColorPresetFirst + ColorPresets.size(),
-           UsbDmxStatus = ColorPresetEnd };
+           UsbDmxStatus = ColorPresetEnd, GridInputMarker };
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -744,7 +747,7 @@ private:
         info.name = "Schema Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 131;
+        info.version = 132;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -856,6 +859,13 @@ private:
             publishPanel(GridEdgeAvailable + edge,
                 schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block), edge, overview) >= 0 ? 1.0f : 0.0f);
         refreshActivity(getBool(GridActivity));
+        refreshInputMarker();
+    }
+
+    void refreshInputMarker()
+    {
+        publishPanel(GridInputMarker, schema_session_grid_input_marker(graph_, getInt(Fixture), getInt(Block),
+            getInt(GridInput), getBool(GridOverview)));
     }
 
     void notifyCardValues(int cell)
@@ -947,6 +957,7 @@ private:
                 notifyHostParameterChanged(GridEnumTitleFirst + choice);
         }
         publishPanel(GridInput, static_cast<float>(input));
+        refreshInputMarker();
         syncingGridProperties_.store(false, std::memory_order_relaxed);
         for (int parameter : {GridField, GridValue, GridInput})
             notifyHostParameterChanged(parameter);

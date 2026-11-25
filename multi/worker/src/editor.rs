@@ -257,6 +257,25 @@ impl Session {
         Some(GridLayout { cards, selection, left, bottom })
     }
 
+    fn input_marker(&self, fixture: usize, selected: usize, slot: usize, view: GridView) -> usize {
+        let Some(GridLayout { cards, selection, left, bottom }) = self.grid_layout(fixture, selected, view) else {
+            return 0;
+        };
+        let (columns, rows) = view.size();
+        let row = bottom + rows - 1 - selection.depth;
+        let gap = if selection.node.children.is_empty() {
+            2 * selection.column + selection.width
+        } else {
+            2 * cards.iter().filter(|card| card.parent == Some(selection.block)).nth(slot)
+                .map_or(selection.column + selection.width, |child| child.column)
+        };
+        let edge = 2 * columns;
+        let position = if gap < 2 * left { edge + 1 }
+            else if gap > 2 * left + edge { edge + 2 }
+            else { gap - 2 * left };
+        1 + row * (edge + 3) + position
+    }
+
     fn grid_neighbor(&self, fixture: usize, selected: usize, edge: usize, view: GridView) -> Option<usize> {
         let (columns, rows) = view.size();
         let GridLayout { cards, selection, left, bottom } = self.grid_layout(fixture, selected, view)?;
@@ -841,6 +860,15 @@ pub unsafe extern "C" fn schema_session_grid_view(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_input_marker(
+    handle: *const Handle, fixture: usize, selected: usize, slot: usize, overview: bool,
+) -> usize {
+    handle.as_ref().map_or(0, |handle| handle.shared.with_session(|session| {
+        session.input_marker(fixture, selected, slot, GridView::from_overview(overview))
+    }))
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_feedback(
     handle: *const Handle, fixture: usize, selected: usize, overview: bool, frames: *mut [u8; MAX_VIEW_CELLS],
 ) {
@@ -1077,6 +1105,22 @@ mod tests {
             beats: Some(2.25), bpm: Some(120.), playing: true
         }).unwrap();
         assert_eq!(output[0], 64);
+    }
+
+    #[test]
+    fn input_marker_tracks_true_gaps_in_both_grid_sizes() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        let fixture = &doc.fixtures[0].id;
+        doc.content.get_mut(fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Gaps\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant\n      - Combine.Add:\n          in:\n            - Create.Value.Constant\n            - Create.Value.Constant\n            - Create.Value.Constant\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        assert_eq!(session.input_marker(0, 0, 0, GridView::Detail), 19);
+        assert_eq!(session.input_marker(0, 0, 1, GridView::Detail), 21);
+        assert_eq!(session.input_marker(0, 0, 2, GridView::Detail), 27); // Beyond right edge.
+        assert_eq!(session.input_marker(0, 0, 2, GridView::Overview), 53);
+        assert_eq!(session.input_marker(0, 1, 0, GridView::Detail), 11); // Empty input row.
     }
 
     #[test]

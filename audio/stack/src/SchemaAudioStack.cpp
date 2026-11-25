@@ -37,7 +37,7 @@ enum Param {
     OverviewActivityFirst = OverviewClipFirst + OverviewCells,
     ScopeFirst = OverviewActivityFirst + OverviewCells,
     ScopeBankFirst = ScopeFirst + ScopeColumns,
-    SlotDial = ScopeBankFirst + ScopeColumns, SlotPosition, NextSlot, HasSlots,
+    SlotDial = ScopeBankFirst + ScopeColumns, SlotPosition, NextSlot, HasSlots, InputMarker,
 };
 
 enum class Edit { None, Add, Wrap, Exchange, Remove };
@@ -135,6 +135,7 @@ public:
         addFlag("Slot position");
         addFlag("Next slot");
         addFlag("Has slots");
+        addParam(intParam("input_marker", "Selected input marker", 0, OverviewRows * (2 * OverviewColumns + 3), 0));
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
         addProgram("Audio Stack", {});
@@ -384,7 +385,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 103;
+        info.version = 104;
         return info;
     }
 
@@ -625,6 +626,20 @@ private:
         commit();
     }
 
+    int inputMarker(const View& viewport, const std::array<int, 4>& inputs) const
+    {
+        const auto& tile = tiles_[selected_];
+        const int row = tile.row - offsetY_;
+        if (row < 0 || row >= viewport.rows || tile.x + tile.width <= offsetX_ ||
+            tile.x >= offsetX_ + viewport.columns) return 0;
+        const int gap = slotLimit_ == 0 ? 2 * tile.x + tile.width :
+            2 * (slot_ == slotLimit_ ? tile.x + tile.width : tiles_[inputs[slot_]].x);
+        const int relative = gap - 2 * offsetX_;
+        const int edge = 2 * viewport.columns;
+        const int position = relative < 0 ? edge + 1 : relative > edge ? edge + 2 : relative;
+        return 1 + row * (edge + 3) + position;
+    }
+
     void refreshPanel()
     {
         const auto viewport = view();
@@ -679,6 +694,7 @@ private:
         }
         slot_ = std::min(slot_, slotLimit_);
         show(HasSlots, type.inputs > 0);
+        show(InputMarker, selected_ >= 0 && type.inputs > 0 ? inputMarker(viewport, children) : 0);
         show(HasSelection, selected_ >= 0);
         show(HasField, type.count > 0);
         show(HasAdd, count_ < Capacity && (selected_ < 0 || inputs < type.inputs));

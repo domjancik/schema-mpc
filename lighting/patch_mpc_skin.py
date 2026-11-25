@@ -197,6 +197,8 @@ def stack_tab(tab):
     add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch")
     add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch")
     pane = ((171, 1, 2),)
+    for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only)):
+        editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
     add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
     add("Host tempo", (1047, 16, 193, 50), 181, visible=pane, size=24.0)

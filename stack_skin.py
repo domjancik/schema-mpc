@@ -162,6 +162,7 @@ def grid_art(folder):
     draw.line((47, 50, 81, 50), fill="#e1eae3", width=4)
     draw.line((64, 33, 64, 67), fill="#e1eae3", width=4)
     seam.resize((64, 50), Image.Resampling.LANCZOS).save(folder / "schema-insert-seam.png")
+    input_marker_art(folder)
 
     frame_width, frame_height = 128, 21
     activity = Image.new("RGBA", (frame_width, frame_height * 38))
@@ -181,6 +182,21 @@ def grid_art(folder):
         draw.ellipse((2, y - 9, 20, y + 9), outline="#a0b2a6")
         draw.line((11, y, 11 + round(7 * sin(angle)), y - round(7 * cos(angle))), fill="#72dec2", width=2)
     activity.save(folder / "schema-activity.png")
+
+def input_marker_art(folder):
+    for direction in ("gap", "left", "right"):
+        image = Image.new("RGBA", (72, 48))
+        draw = ImageDraw.Draw(image)
+        draw.rounded_rectangle((9, 2, 62, 35), radius=10, fill="#72dec2", outline="#111716", width=3)
+        draw.polygon(((27, 33), (44, 33), (36, 46)), fill="#72dec2")
+        if direction == "gap":
+            draw.line((28, 18, 44, 18), fill="#111716", width=3)
+            draw.line((36, 10, 36, 26), fill="#111716", width=3)
+        else:
+            tip, tail = (28, 43) if direction == "left" else (44, 29)
+            draw.line(((tail, 10), (tip, 18), (tail, 26)), fill="#111716", width=4, joint="curve")
+        image.resize((36, 24), Image.Resampling.LANCZOS).save(folder / f"schema-input-{direction}.png")
+
 
 def shell_mask(grid, width, studs=0, socket=0, clip=0):
     # Keep extra width outside the image when a viewport edge cuts the shell.
@@ -468,6 +484,30 @@ class StackSkin:
         for step, caption in enumerate(("Zoom out", "Zoom in")):
             self.add(caption, (352, 18, 172, 50), overview_handle, caption, "Toggle Switch",
                      visible=((overview_handle, step, 2),))
+
+    def input_marker(self, grid, handle, visible):
+        # A row has its boundaries and centres, followed by two offscreen directions.
+        edge = 2 * grid.columns
+        states = 1 + OVERVIEW.rows * (2 * OVERVIEW.columns + 3)
+        for row in range(grid.rows):
+            y = grid.first_y + row * grid.row_pitch + grid.top_height // 2 - 23
+            for position in range(edge + 3):
+                direction = "gap"
+                if position == edge + 1:
+                    x, direction = STACK_LEFT + 9, "left"
+                elif position == edge + 2:
+                    x, direction = STACK_LEFT + grid.columns * grid.column_pitch - 16, "right"
+                else:
+                    x = STACK_LEFT + (position * grid.column_pitch - (grid.column_pitch - grid.card_width)) // 2
+                frame = 1 + row * (edge + 3) + position
+                marker = self.artwork(f"Input marker {grid.name} {row}.{position}",
+                                      f"{x - 18} {y} 36 24", f"schema-input-{direction}.png")
+                marker["bounds"] = {**self.bounds, "bounds": f"{x - 18} {y} 36 24",
+                                    "additionalInvalidatingHandles": [
+                                        f"IndexedEnabling/{step}/{count}/Parameter {parameter}"
+                                        for parameter, step, count in (*visible, (handle, frame, states))
+                                    ]}
+                self.controls.append(marker)
 
     def slot(self, position, next_slot, visible):
         self.add("Slot label", (796, 370, 132, 46), position, "Q4   Slot", visible=visible)

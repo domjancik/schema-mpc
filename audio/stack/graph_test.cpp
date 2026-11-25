@@ -83,11 +83,26 @@ static void testInputSlots()
         assert(plugin.formatValue(CellFirst + cell, 0, label) && label == expected);
     };
 
+    const auto marker = [&] {
+        for (int i = 0; i < instrument.numParams(); ++i)
+            if (instrument.param(i).name == "Selected input marker") return instrument.getInt(i);
+        return -1;
+    };
+    if (marker() != 0) {
+        std::fputs("Expected the marker parameter to be hidden on an oscillator\n", stderr);
+        std::exit(1);
+    }
     instrument.set(Wrap, 1);
     choose(Kind::Multiply);
     slotLabel("After inputs");
+    assert(marker() == 12); // Detail row two, after the first column.
     instrument.set(NextSlot, 1);
     slotLabel("Before input 1");
+    assert(marker() == 10); // Same row, before the first column.
+    instrument.set(Zoom, 1);
+    assert(marker() > 0);
+    instrument.set(Zoom, 0);
+    assert(marker() == 10);
     instrument.set(AddInput, 1);
     choose(Kind::Lfo);
     cardLabel(instrument, 0, "LFO");
