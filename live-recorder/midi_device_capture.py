@@ -54,25 +54,25 @@ class UsbMidi:
                 yield cable, message
 
 
-def endpoint_address(inventory, name):
+def readable_ports(inventory):
     client = None
-    matches = []
     for line in inventory.splitlines():
         found = re.match(r'^Client\s+(\d+)\s*:\s*"([^"]+)"', line)
         if found:
             client = found.groups()
         found = re.match(r'^\s+Port\s+(\d+)\s*:\s*"([^"]+)"\s*\(([^)]*)\)', line)
-        if found and client and f"{client[1]} / {found[2]}" == name and found[3].startswith("R"):
-            matches.append(f"{client[0]}:{found[1]}")
+        if found and client and found[3].startswith("R"):
+            yield f"{client[1]} / {found[2]}", f"{client[0]}:{found[1]}"
+
+
+def endpoint_address(inventory, name):
+    matches = [address for label, address in readable_ports(inventory) if name == label]
     if len(matches) != 1:
         raise ValueError(f"Expected one readable ALSA source named {name}")
     return matches[0]
 
 
-USB_INVENTORY = """
-set -eu
-d=/sys/bus/usb/devices/DEVICE
-test "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = EXPECTED
+USB_ENDPOINTS = """
 for iface in "$d":*; do
     [ -f "$iface/bInterfaceSubClass" ] || continue
     [ "$(cat "$iface/bInterfaceClass"):$(cat "$iface/bInterfaceSubClass"):$(cat "$iface/bInterfaceProtocol")" = 01:03:00 ] || continue
@@ -81,8 +81,73 @@ for iface in "$d":*; do
         [ "$(cat "$ep/type")" = Bulk ] && cat "$ep/bEndpointAddress"
     done
 done
+"""
+
+USB_INVENTORY = """
+set -eu
+d=/sys/bus/usb/devices/DEVICE
+test "$(cat "$d/idVendor"):$(cat "$d/idProduct")" = EXPECTED
+""" + USB_ENDPOINTS + """
 cat "$d/busnum" "$d/devnum"
 """
+
+DEVICE_INVENTORY = """
+for d in /sys/bus/usb/devices/*; do
+    [ -r "$d/idVendor" ] || continue
+    endpoints=$(ENDPOINTS)
+    [ -n "$endpoints" ] || continue
+    label=$(cat "$d/product" 2>/dev/null | tr '\\t\\n' '  ')
+    printf 'USB\\t%s\\t%s:%s\\t%s\\t%s\\n' "${d##*/}" "$(cat "$d/idVendor")" "$(cat "$d/idProduct")" "$label" "$(echo "$endpoints" | tr '\\n' ' ')"
+done
+for card in /sys/class/sound/card[0-9]*; do
+    device=$(readlink "$card/device") || continue
+    device=${device##*/}
+    case "$device" in *:*) printf 'ALSA_CARD\\t%s\\t%s\\n' "${card##*card}" "${device%%:*}";; esac
+done
+cat /proc/asound/seq/clients
+""".replace("ENDPOINTS", USB_ENDPOINTS)
+
+
+def discovered_devices(inventory):
+    devices = []
+    covered = set()
+    cards = []
+    for line in inventory.splitlines():
+        fields = line.split("\t")
+        if fields[0] == "USB" and len(fields) == 5:
+            _, path, identity, label, endpoints = fields
+            try:
+                resolve_usb(endpoints.split() + ["0", "0"])
+            except ValueError:
+                continue
+            devices.append({"name": f"{label.strip() or identity} (USB {path})", "transport": "usb",
+                            "path": path, "id": identity})
+            covered.add(path)
+        elif fields[0] == "ALSA_CARD" and len(fields) == 3 and fields[1].isdecimal():
+            cards.append((int(fields[1]), fields[2]))
+    # Legacy kernel raw MIDI reserves four client IDs per card, starting at 16.
+    mirrored_clients = {16+4*card for card, path in cards if path in covered and card < 28}
+    ports = list(readable_ports(inventory))
+    label_counts = Counter(label for label, _ in ports)
+    for label, address in ports:
+        client = int(address.split(":")[0])
+        if client != 0 and client not in mirrored_clients and label_counts[label] == 1:
+            devices.append({"name": label, "transport": "alsa", "U": label})
+    return devices
+
+
+def ssh_command(config, config_path):
+    known_hosts = config_path.parent / config["known_hosts"]
+    return ["ssh", "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+            "-o", f'HostKeyAlias={config["host_key_alias"]}', "-o",
+            f'UserKnownHostsFile={known_hosts}', "-o", "ConnectTimeout=4", f'root@{config["host"]}']
+
+
+def discover(config_path):
+    config = json.loads(config_path.read_text(encoding="utf-8-sig"))
+    inventory = subprocess.check_output([*ssh_command(config, config_path), DEVICE_INVENTORY],
+                                        encoding="utf-8", errors="replace", timeout=6)
+    return discovered_devices(inventory)
 
 
 def resolve_usb(lines):
@@ -187,17 +252,15 @@ def main():
     parser.add_argument("--take-start-ns", type=int, required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--device-index", type=int, action="append")
+    parser.add_argument("--device-profile", type=json.loads, action="append")
     args = parser.parse_args()
-    capture(args.folder, args.take_start_ns, args.config, args.device_index)
+    capture(args.folder, args.take_start_ns, args.config, args.device_index, args.device_profile)
 
 
-def capture(folder, take_start_ns, config_path, indices):
+def capture(folder, take_start_ns, config_path, indices, profiles):
     config = json.loads(config_path.read_text(encoding="utf-8-sig"))
-    known_hosts = config_path.parent / config["known_hosts"]
-    ssh = ["ssh", "-F", "none", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
-           "-o", f'HostKeyAlias={config["host_key_alias"]}', "-o",
-           f'UserKnownHostsFile={known_hosts}', "-o", "ConnectTimeout=4", f'root@{config["host"]}']
-    devices = config["devices"]
+    ssh = ssh_command(config, config_path)
+    devices = profiles if profiles is not None else config.get("devices", [])
     if not 0 < len(devices) <= 8 or len({item["name"] for item in devices}) != len(devices):
         raise ValueError("Choose one to eight uniquely labeled devices")
     for device in devices:

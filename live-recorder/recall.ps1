@@ -13,7 +13,7 @@ if (!$status -and $Action -in 'Page','Start') {
     $python = (Get-Command python -CommandType Application | Select-Object -First 1).Source
     $arguments = @(('"' + (Join-Path $PSScriptRoot 'recorder.py') + '"'),
                    '--midi', '"MPC Key 37 MIDI"', '--osc-bind', '0.0.0.0',
-                   '--osc-peer', '192.168.1.245', '--archive-midi', '--multitrack',
+                   '--osc-peer', '192.168.1.245', '--multitrack',
                    '--dmx-listen', '0.0.0.0:19110', '--dmx-peer', '192.168.1.245')
     $remoteToken = Join-Path $PSScriptRoot 'recorder-remote-token.txt'
     $midiDevices = Join-Path $PSScriptRoot 'midi-devices.json'

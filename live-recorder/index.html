@@ -27,6 +27,8 @@ button.stop{color:var(--red)}button[disabled]{opacity:.42;cursor:default}
 .track{height:6px;background:#101815;border-radius:5px;overflow:hidden}
 .fill{height:100%;background:var(--mint);border-radius:5px;width:0;transition:width .1s linear}
 .source-details{font-size:13px;font-variant-numeric:tabular-nums}.error{color:var(--red)}
+#midi-device-picker{margin:16px 0;border:1px solid var(--line);border-radius:8px;padding:12px}
+#midi-device-options label:not([hidden]){display:block;margin-bottom:6px}
 footer{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:19px 0}
 footer div{border-top:1px solid var(--line);padding:12px 0}
 footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
@@ -38,7 +40,12 @@ footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
 <div><strong id="take">E:\Schéma Live Sessions</strong><div class="muted" id="space">&nbsp;</div><small id="next-audio"></small></div>
 <div class="actions"><button class="primary" id="start" disabled>Start recording</button><button id="mark" disabled>Add marker</button><button class="stop" id="stop" disabled>Stop &amp; save</button></div>
 </section>
-<fieldset id="midi-device-picker" hidden><legend>MPC MIDI devices for next take</legend><div id="midi-device-options"></div></fieldset>
+<fieldset id="midi-device-picker" hidden>
+<legend>Record MPC MIDI devices (optional)</legend>
+<div id="midi-device-options"></div>
+<button type="button" id="refresh-midi-devices">Refresh devices</button>
+<span id="midi-device-notice" class="muted" role="status"></span>
+</fieldset>
 <section class="grid" id="sources" aria-label="Recording sources">
 <article class="card" id="c922"><h2>Logitech C922</h2><div class="source-state"></div><div class="source-details muted"></div></article>
 <article class="card" id="zoom"><h2>Zoom L6max</h2><div class="source-state"></div><div class="track" role="meter" aria-label="Master peak" aria-valuemin="-60" aria-valuemax="6" aria-valuenow="-60"><div class="fill"></div></div><div class="source-details muted"></div></article>
@@ -65,13 +72,31 @@ async function request(action) {
   } catch(error) {element('notice').textContent = error.message;}
 }
 for(const action of ['start','mark','stop']) element(action).onclick=()=>request(action);
-function updateMidiDevices(devices, busy){
-  element('midi-device-picker').hidden=!devices.length;
-  for(const [index,device] of devices.entries()){
+element('refresh-midi-devices').onclick=async()=>{
+  const button=element('refresh-midi-devices');
+  button.dataset.pending='yes';
+  button.disabled=true;
+  element('midi-device-notice').textContent='Looking for MIDI devices…';
+  try {
+    const reply=await fetch('/api/midi-devices/refresh',{method:'POST'});
+    if(!reply.ok)throw Error((await reply.json()).error);
+  }catch(error){element('notice').textContent=error.message;}
+  delete button.dataset.pending;
+  await refresh();
+};
+function updateMidiDevices(devices, busy, available, notice){
+  element('midi-device-picker').hidden=!available;
+  const button=element('refresh-midi-devices');
+  button.disabled=busy||Boolean(button.dataset.pending);
+  if(!button.dataset.pending)element('midi-device-notice').textContent=notice;
+  const ids=new Set(devices.map(device=>String(device.id)));
+  for(const label of element('midi-device-options').children) label.hidden=!ids.has(label.dataset.device);
+  for(const device of devices){
+    const index=device.id;
     let option=element('midi-device-'+index);
     if(!option){
       const label=document.createElement('label');
-      label.style.display='block';
+      label.dataset.device=index;
       option=document.createElement('input');
       option.type='checkbox';
       option.id='midi-device-'+index;
@@ -110,7 +135,7 @@ async function refresh() {
     element('next-audio').textContent = 'Next take audio · ' + s.next_audio;
     element('midi').textContent=s.midi;
     element('osc').textContent=s.osc;
-    updateMidiDevices(s.midi_devices||[],s.recording||s.saving);
+    updateMidiDevices(s.midi_devices||[],s.recording||s.saving,s.midi_discovery,s.midi_device_notice);
     const sourceIds = new Set(s.sources.map(source => source.id));
     for(const existing of element('sources').children) existing.hidden = !sourceIds.has(existing.id);
     for(const src of s.sources) {

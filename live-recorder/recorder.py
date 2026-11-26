@@ -16,6 +16,7 @@ import threading
 import time
 
 from midi_archive import MidiArchive
+from midi_device_capture import discover
 from remote_control import RecorderRemote
 
 HERE = Path(__file__).resolve().parent
@@ -87,10 +88,13 @@ class Recorder:
         self.dmx_listen, self.dmx_peer = dmx_listen, dmx_peer
         self.preview_fps = preview_fps
         self.midi_devices_config = midi_devices_config
-        self.midi_devices = (json.loads(midi_devices_config.read_text(encoding="utf-8-sig"))["devices"]
-                             if midi_devices_config else [])
-        self.midi_device_indices = {index for index, device in enumerate(self.midi_devices)
-                                    if device.get("enabled", True)}
+        self.configured_midi_devices = (json.loads(midi_devices_config.read_text(encoding="utf-8-sig")).get("devices", [])
+                                        if midi_devices_config else [])
+        self.midi_device_ids = {}
+        self.midi_device_indices = set()
+        self.midi_device_notice = ""
+        self.midi_device_scan = threading.Lock()
+        self.set_midi_devices([])
         self.adopted = folder is not None
         self.lock = threading.RLock()
         self.started = folder.stat().st_ctime if folder else None
@@ -115,8 +119,6 @@ class Recorder:
             self.start_midi_archive()
             if self.dmx_listen and not (folder/"dmx-artnet.jsonl").exists():
                 self.launch_source("dmx")
-            if self.midi_device_indices and not (folder/"midi-devices-live.pid").exists():
-                self.launch_source("midi-devices")
 
     def set_take_clock(self):
         path = self.folder/"take-clock.json"
@@ -145,13 +147,44 @@ class Recorder:
         if archive is not None:
             archive.capture(port, data)
 
+    def set_midi_devices(self, discovered):
+        devices = {}
+        for device in (*self.configured_midi_devices, *discovered):
+            if device["transport"] == "usb":
+                key = ("usb", device["path"], device["id"])
+            else:
+                key = ("alsa", device.get("U") or device.get("D"))
+            index = self.midi_device_ids.setdefault(key, len(self.midi_device_ids))
+            devices.setdefault(index, device)
+        self.midi_devices = devices
+        self.midi_device_indices.intersection_update(devices)
+
+    def refresh_midi_devices(self):
+        if not self.midi_devices_config or not self.midi_device_scan.acquire(blocking=False):
+            return
+        try:
+            devices = discover(self.midi_devices_config)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+            with self.lock:
+                self.midi_device_notice = "Could not read MIDI devices from the MPC."
+            return
+        else:
+            with self.lock:
+                if not self.stopping and not (self.started and not self.stopped):
+                    self.set_midi_devices(devices)
+                    self.midi_device_notice = "" if self.midi_devices else "No supported MIDI devices found."
+        finally:
+            self.midi_device_scan.release()
+
     def select_midi_device(self, index, enabled):
         with self.lock:
-            if not 0 <= index < len(self.midi_devices):
+            if index not in self.midi_devices:
                 return 404
             if self.stopping or (self.started and not self.stopped):
                 return 409
             if enabled:
+                if index not in self.midi_device_indices and len(self.midi_device_indices) >= 8:
+                    return 422
                 self.midi_device_indices.add(index)
             else:
                 self.midi_device_indices.discard(index)
@@ -173,7 +206,7 @@ class Recorder:
                         "--take-start-ns", str(self.take_start_ns),
                         "--config", str(self.midi_devices_config)]
             for index in sorted(self.midi_device_indices):
-                command += ["--device-index", str(index)]
+                command += ["--device-profile", json.dumps(self.midi_devices[index])]
         else:
             command += [str(HERE/"video.py"), name, str(self.folder), "--grabber", str(self.grabber),
                         "--preview-fps", str(self.preview_fps)]
@@ -343,10 +376,11 @@ class Recorder:
                     "seconds": max(0, at-self.started) if self.started else 0, "marks": self.marks,
                     "folder": str(self.folder or self.root), "free": shutil.disk_usage(available).free,
                     "sources": rows, "midi": self.midi, "osc": self.osc,
-                    "midi_devices": [{"name": device["name"], "enabled": index in self.midi_device_indices,
+                    "midi_discovery": bool(self.midi_devices_config), "midi_device_notice": self.midi_device_notice,
+                    "midi_devices": [{"id": index, "name": device["name"], "enabled": index in self.midi_device_indices,
                                       "two_way": device["transport"] == "usb" or all(key in device for key in ("U", "D")),
                                       "send_only": device["transport"] == "alsa" and "U" not in device}
-                                     for index, device in enumerate(self.midi_devices)],
+                                     for index, device in self.midi_devices.items()],
                     "next_audio": "All native Zoom inputs" if self.multitrack else "Zoom Master L/R"}
 
 
@@ -448,9 +482,13 @@ def serve(recorder, port):
             action = self.path.removeprefix("/api/")
             if self.headers.get("Origin") != origin or self.headers.get("Host") != f"127.0.0.1:{port}":
                 self.reply({"error": "Open and control the recorder from its local page"}, status=403)
-            elif (device := re.fullmatch(r"midi-device/([0-7])/(on|off)", action)) and self.path.startswith("/api/"):
+            elif self.path == "/api/midi-devices/refresh":
+                recorder.refresh_midi_devices()
+                self.reply({"accepted": True})
+            elif (device := re.fullmatch(r"midi-device/([0-9]{1,8})/(on|off)", action)) and self.path.startswith("/api/"):
                 status = recorder.select_midi_device(int(device[1]), device[2] == "on")
-                messages = {404: "Unknown MIDI device", 409: "Select devices between takes"}
+                messages = {404: "Unknown MIDI device", 409: "Select devices between takes",
+                            422: "Choose up to eight MIDI devices"}
                 self.reply({"error": messages[status]} if status != 200 else {"accepted": True}, status=status)
             elif action not in ACTIONS or self.path != f"/api/{action}":
                 self.reply({"error": "Unknown command"}, status=404)
@@ -474,6 +512,8 @@ def serve(recorder, port):
             except (OSError, RuntimeError, subprocess.SubprocessError) as error:
                 recorder.errors["c922"] = str(error)
 
+    if recorder.midi_devices_config:
+        threading.Thread(target=recorder.refresh_midi_devices, daemon=True).start()
     if settings.remote_token_file:
         token = bytes.fromhex(settings.remote_token_file.read_text(encoding="ascii").strip())
         remote = RecorderRemote(recorder, commands, token, {"127.0.0.1", *settings.remote_peer})

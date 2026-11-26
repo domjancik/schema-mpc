@@ -5,6 +5,7 @@ import unittest
 
 from midi_archive import MidiArchive
 from midi_device_capture import UsbMidi, directions, endpoint_address, parse_tap_record, resolve_usb
+import midi_device_capture
 from recorder import Recorder
 
 
@@ -60,17 +61,46 @@ class MidiDeviceTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             folder = Path(temporary)
             config = folder/"devices.json"
-            config.write_text(json.dumps({"devices": [{"name": "USB"}, {"name": "BT", "enabled": False}]}))
+            config.write_text(json.dumps({"devices": [
+                {"name": "USB", "transport": "usb", "path": "2-1", "id": "1234:abcd", "enabled": True},
+                {"name": "BT", "transport": "alsa", "U": "Pad / MIDI"}
+            ]}))
             recorder = Recorder(folder, None, None, midi_devices_config=config)
-            self.assertEqual(recorder.midi_device_indices, {0})
+            self.assertEqual(recorder.midi_device_indices, set())
             self.assertEqual(recorder.select_midi_device(1, True), 200)
             self.assertEqual(recorder.select_midi_device(0, False), 200)
             self.assertEqual(recorder.select_midi_device(2, True), 404)
             recorder.folder = folder
             recorder.take_start_ns = 1
-            self.assertEqual(recorder.source_command("midi-devices")[-2:], ["--device-index", "1"])
+            option, selected = recorder.source_command("midi-devices")[-2:]
+            self.assertEqual(option, "--device-profile")
+            self.assertEqual(json.loads(selected)["U"], "Pad / MIDI")
             recorder.started = 1
             self.assertEqual(recorder.select_midi_device(0, True), 409)
+
+    def test_discovery_lists_usb_and_readable_alsa_without_duplicates(self):
+        inventory = ('USB\t2-1.3\t1234:abcd\tKeyboard X\t81 02\n'
+                     'ALSA_CARD\t1\t2-1.3\n'
+                     'Client 20 : "Keyboard X" [Kernel Legacy]\n'
+                     '  Port 0 : "Keys" (RWeX) [In/Out]\n'
+                     'Client 133 : "Pad Y" [User Legacy]\n'
+                     '  Port 0 : "Bluetooth MIDI" (RWe-) [In/Out]\n'
+                     '  Port 1 : "Private" (r-e-) [In]\n')
+        devices = midi_device_capture.discovered_devices(inventory)
+        self.assertEqual([(d["transport"], d["name"]) for d in devices],
+                         [("usb", "Keyboard X (USB 2-1.3)"), ("alsa", "Pad Y / Bluetooth MIDI")])
+
+    def test_unplugged_device_cannot_redirect_selection(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            recorder = Recorder(Path(temporary), None, None)
+            first = {"name": "Keys", "transport": "alsa", "U": "Keys / MIDI"}
+            second = {"name": "Pads", "transport": "alsa", "U": "Pads / MIDI"}
+            recorder.set_midi_devices([first])
+            self.assertEqual(recorder.select_midi_device(0, True), 200)
+            recorder.set_midi_devices([second])
+            self.assertEqual(recorder.midi_device_indices, set())
+            self.assertEqual(recorder.select_midi_device(0, True), 404)
+            self.assertEqual(recorder.midi_devices[1], second)
 
 
 if __name__ == "__main__":

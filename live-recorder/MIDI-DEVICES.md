@@ -1,6 +1,6 @@
 # MPC device MIDI in the live recorder
 
-In the local recorder page, use **MPC MIDI devices for next take** to choose from the configured profiles. The selection applies when you start from the page, the Recorder insert, MIDI or OSC. Changes are available between takes. Restarting the recorder restores the defaults in its profile file.
+In the local recorder page, use **Record MPC MIDI devices (optional)** to choose from the detected devices. Everything starts unchecked. Use **Refresh devices** after connecting or disconnecting hardware. Choices carry over between takes until you change them or restart the recorder. The selection applies to starts from the page, the Recorder insert, MIDI or OSC.
 
 Each take includes `midi-devices.jsonl` and `midi-devices.mid` when at least one profile is selected. The MIDI export splits channel messages by device, direction, USB virtual cable where applicable, and MIDI channel. SysEx has its own track and realtime messages remain in the JSONL. Each JSONL record has its position on the take clock, the desktop receipt time, and the raw source timestamp. Source timestamp clock domains depend on the capture method.
 
@@ -10,17 +10,13 @@ The ALSA profile subscribes to shareable named sequencer sources. Use `U` for th
 
 ## Set up profiles
 
-Build `midi_device_tap.cpp` for the Key 37 and install it as an executable on the MPC SD volume. The recorder uses pinned SSH to launch it only during a take. Supply a profile file using `recorder.py --midi-devices-config PATH`, or save it as `midi-devices.json` next to `recall.ps1`. The `known_hosts` path is relative to that file unless given as an absolute path.
+Build `midi_device_tap.cpp` for the Key 37 and install it as an executable on the MPC SD volume. The recorder reads the device inventory over pinned SSH and launches the tap only for selected devices during a take. Supply the connection file using `recorder.py --midi-devices-config PATH`, or save it as `midi-devices.json` next to `recall.ps1`. The `known_hosts` path is relative to that file unless given as an absolute path. Add an optional `devices` array for custom capture profiles, such as an ALSA return source exported by a separate service.
 
 ```json
 {
   "host": "192.0.2.37",
   "host_key_alias": "key37",
   "known_hosts": "mpc-midi-known-hosts",
-  "helper": "/media/MPC-KEYS-37/.schema-tools/schema-midi-device-tap",
-  "devices": [
-    {"name": "MiniLab 3", "transport": "usb", "path": "2-1.2", "id": "1c75:020b"},
-    {"name": "SMC-PAD Pocket", "transport": "alsa", "U": "SMC-PAD Pocket / SMC-PAD Pocket Bluetooth", "enabled": false}
-  ]
+  "helper": "/media/MPC-KEYS-37/.schema-tools/schema-midi-device-tap"
 }
 ```
