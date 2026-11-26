@@ -29,6 +29,11 @@ button.stop{color:var(--red)}button[disabled]{opacity:.42;cursor:default}
 .source-details{font-size:13px;font-variant-numeric:tabular-nums}.error{color:var(--red)}
 #midi-device-picker{margin:16px 0;border:1px solid var(--line);border-radius:8px;padding:12px}
 #midi-device-options label:not([hidden]){display:block;margin-bottom:6px}
+#zoom-input-picker{margin:16px 0;border:1px solid var(--line);border-radius:8px;padding:12px}
+#zoom-input-options{display:grid;grid-template-columns:repeat(auto-fit,minmax(136px,1fr));gap:8px;margin-top:8px}
+#zoom-input-options label{display:flex;gap:6px;align-items:center;padding:7px;background:var(--card);border-radius:6px}
+#zoom-input-options small{margin-left:auto;font-size:11px}
+#zoom-input-options small[data-state="recording"]{color:var(--mint)}
 footer{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:19px 0}
 footer div{border-top:1px solid var(--line);padding:12px 0}
 footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
@@ -40,6 +45,11 @@ footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
 <div><strong id="take">E:\Schéma Live Sessions</strong><div class="muted" id="space">&nbsp;</div><small id="next-audio"></small></div>
 <div class="actions"><button class="primary" id="start" disabled>Start recording</button><button id="mark" disabled>Add marker</button><button class="stop" id="stop" disabled>Stop &amp; save</button></div>
 </section>
+<fieldset id="zoom-input-picker" hidden>
+<legend>Zoom L6max recording inputs</legend>
+<div class="muted">Enabled inputs start when they detect signal and keep recording until switched off or the take ends.</div>
+<div id="zoom-input-options"></div>
+</fieldset>
 <fieldset id="midi-device-picker" hidden>
 <legend>Record MPC MIDI devices (optional)</legend>
 <div id="midi-device-options"></div>
@@ -48,7 +58,7 @@ footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
 </fieldset>
 <section class="grid" id="sources" aria-label="Recording sources">
 <article class="card" id="c922"><h2>Logitech C922</h2><div class="source-state"></div><div class="source-details muted"></div></article>
-<article class="card" id="zoom"><h2>Zoom L6max</h2><div class="source-state"></div><div class="track" role="meter" aria-label="Master peak" aria-valuemin="-60" aria-valuemax="6" aria-valuenow="-60"><div class="fill"></div></div><div class="source-details muted"></div></article>
+<article class="card" id="zoom"><h2>Zoom L6max</h2><div class="source-state"></div><div class="track" role="meter" aria-label="Capture input peak" aria-valuemin="-60" aria-valuemax="6" aria-valuenow="-60"><div class="fill"></div></div><div class="source-details muted"></div></article>
 <article class="card" id="mpc"><h2>MPC screen</h2><div class="source-state"></div><div class="source-details muted"></div></article>
 </section>
 <p id="notice" class="muted" role="status"></p>
@@ -121,6 +131,42 @@ function updateMidiDevices(devices, busy, available, notice){
     }
   }
 }
+function updateZoomInputs(inputs, progress, recording, saving){
+  element('zoom-input-picker').hidden=!inputs.length;
+  const tracks=new Map((progress?.tracks||[]).map(track=>[track.index,track]));
+  for(const input of inputs){
+    let option=element('zoom-input-'+input.index);
+    if(!option){
+      const label=document.createElement('label');
+      option=document.createElement('input');
+      option.type='checkbox';
+      option.id='zoom-input-'+input.index;
+      const state=document.createElement('small');
+      label.append(option, document.createTextNode(input.name), state);
+      element('zoom-input-options').append(label);
+      option.onchange=async()=>{
+        option.dataset.pending='yes';
+        option.disabled=true;
+        element('start').disabled=true;
+        try {
+          const reply=await fetch('/api/zoom-channel/'+input.index+'/'+(option.checked?'on':'off'),{method:'POST'});
+          if(!reply.ok)throw Error((await reply.json()).error);
+        }catch(error){element('notice').textContent=error.message;}
+        delete option.dataset.pending;
+        await refresh();
+      };
+    }
+    if(!option.dataset.pending){
+      option.checked=input.enabled;
+      option.disabled=saving;
+    }
+    const state=option.parentElement.querySelector('small');
+    const track=tracks.get(input.index);
+    const capturing=recording&&!saving&&input.enabled&&track?.state==='recording';
+    state.dataset.state=capturing?'recording':'';
+    state.textContent=!input.enabled?'Off':capturing?'Recording':recording?'Waiting':'Ready';
+  }
+}
 async function refresh() {
   try {
     const s = await (await fetch('/api/status',{cache:'no-store'})).json();
@@ -129,13 +175,14 @@ async function refresh() {
     element('clock').textContent = duration(s.seconds);
     element('take').textContent=s.folder;
     element('space').textContent=gib(s.free)+' free on E:  ·  '+s.marks+' '+(s.marks===1?'marker':'markers');
-    element('start').disabled=s.recording||s.saving||Boolean(element('midi-device-options').querySelector('[data-pending]'));
+    element('start').disabled=s.recording||s.saving||Boolean(document.querySelector(':is(#midi-device-options,#zoom-input-options) [data-pending]'));
     element('mark').disabled=!s.recording||s.saving;
     element('stop').disabled=!s.recording||s.saving;
     element('next-audio').textContent = 'Next take audio · ' + s.next_audio;
     element('midi').textContent=s.midi;
     element('osc').textContent=s.osc;
     updateMidiDevices(s.midi_devices||[],s.recording||s.saving,s.midi_discovery,s.midi_device_notice);
+    updateZoomInputs(s.zoom_inputs||[],s.sources.find(source=>source.id==='zoom')?.progress,s.recording,s.saving);
     const sourceIds = new Set(s.sources.map(source => source.id));
     for(const existing of element('sources').children) existing.hidden = !sourceIds.has(existing.id);
     for(const src of s.sources) {
@@ -171,7 +218,8 @@ async function refresh() {
       if(src.id==='dmx')format=(p.frames||0)+' frames · '+(p.universes||[]).length+' universes';
       if(src.id==='zoom') {
         const layout = p.channel_names?.length > 2 ? p.channel_names.length+' inputs' : 'Master L/R';
-        format=layout+' · 48 kHz · 32-bit float';
+        const active=(p.tracks||[]).filter(track=>track.segments.length>0).length;
+        format=p.mode==='activity'?active+' inputs captured · 48 kHz · 32-bit float':layout+' · 48 kHz · 32-bit float';
         const db=Math.max(-60,Math.min(6,20*Math.log10(p.peak||0.001)));
         card.querySelector('.fill').style.width=((db+60)/66*100)+'%';
         card.querySelector('.track').setAttribute('aria-valuenow',db.toFixed(1));

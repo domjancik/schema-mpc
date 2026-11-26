@@ -32,6 +32,22 @@ class RecorderTests(unittest.TestCase):
             self.assertIn("--multitrack", command)
             self.assertEqual(command[command.index("--take-start-ns")+1], "12345")
 
+    def test_activity_channel_selection_updates_live_take_and_next_take(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            recorder = Recorder(folder, None, Path("unused"), zoom_activity=True, zoom_disabled={1, 2})
+            self.assertIn("--activity", recorder.source_command("zoom"))
+            self.assertEqual(recorder.select_zoom_channel(0, True), 404)
+            self.assertEqual(recorder.select_zoom_channel(3, False), 200)
+            recorder.folder = folder
+            recorder.started = 1
+            recorder.write_zoom_selection(recorder.zoom_disabled)
+            self.assertEqual(recorder.select_zoom_channel(2, True), 200)
+            self.assertEqual(json.loads((folder/"zoom-channels.json").read_text()), {"disabled": [1, 3]})
+            self.assertEqual(recorder.zoom_disabled, {1, 3})
+            recorder.stopping = True
+            self.assertEqual(recorder.select_zoom_channel(4, False), 409)
+
 
 if __name__ == "__main__":
     unittest.main()

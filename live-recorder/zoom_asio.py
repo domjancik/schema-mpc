@@ -11,6 +11,7 @@ import winreg
 
 import numpy as np
 import soundfile as sf
+from zoom_activity import ActivityTracks
 
 L, D, P = c.c_long, c.c_double, c.c_void_p
 CALL = c.WINFUNCTYPE
@@ -105,10 +106,14 @@ def main():
     routing = parser.add_mutually_exclusive_group()
     routing.add_argument("--channels", default="", help="Comma-separated native input indices")
     routing.add_argument("--multitrack", action="store_true", help="Record all native inputs in one RF64 WAV")
+    routing.add_argument("--activity", action="store_true", help="Write each active input to its own RF64 WAV")
+    parser.add_argument("--trigger-dbfs", type=float, default=-55)
     parser.add_argument("--take-start-ns", type=int, help="Shared Windows perf-counter timestamp at take start")
     args = parser.parse_args()
     if not args.probe and args.folder is None:
         parser.error("--folder is required when recording")
+    if not -120 <= args.trigger_dbfs <= 0:
+        parser.error("--trigger-dbfs must be between -120 and 0")
 
     with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\ASIO\{args.driver}") as key:
         driver_id = uuid.UUID(winreg.QueryValueEx(key, "CLSID")[0]).bytes_le
@@ -148,7 +153,7 @@ def main():
         print(json.dumps({"driver": args.driver, "sample_rate": rate.value, "channels": channels}), flush=True)
         if args.probe:
             return
-        selected = selected_channels(channels, args.channels, args.multitrack)
+        selected = selected_channels(channels, args.channels, args.multitrack or args.activity)
         channel_names = [channels[index - 1]["name"] for index in selected]
         minimum, maximum, preferred, step = L(), L(), L(), L()
         check(11, (P, P, P, P), c.byref(minimum), c.byref(maximum), c.byref(preferred), c.byref(step))
@@ -194,10 +199,29 @@ def main():
         try:
             filename = "zoom-l6-multitrack-float32.wav" if args.multitrack else "zoom-l6-float32.wav"
             progress = args.folder / "zoom-progress.json"
+            control = args.folder / "zoom-channels.json"
+            last_control = None
+            sample_rate = round(rate.value)
             started = time.time()
-            with sf.SoundFile(args.folder / filename, mode="x", samplerate=round(rate.value),
-                              channels=len(selected), format="RF64", subtype="FLOAT") as wav:
+            if args.activity:
+                filename = progress.name
+                output = ActivityTracks(args.folder, sample_rate, dict(zip(selected, channel_names)),
+                                        threshold=10**(args.trigger_dbfs/20), preroll_frames=sample_rate//4)
+            else:
+                output = sf.SoundFile(args.folder / filename, mode="x", samplerate=sample_rate,
+                                      channels=len(selected), format="RF64", subtype="FLOAT")
+            with output as wav:
                 timeline = AudioTimeline(wav, count, len(selected))
+
+                def update_channels():
+                    nonlocal last_control
+                    try:
+                        mtime = control.stat().st_mtime_ns
+                        if mtime != last_control:
+                            wav.set_disabled(set(json.loads(control.read_text(encoding="utf-8"))["disabled"]))
+                            last_control = mtime
+                    except (OSError, ValueError):
+                        pass
 
                 def report():
                     wav.flush()
@@ -208,6 +232,13 @@ def main():
                              "started": started, "file": filename, "first_sample_ns": timeline.first_sample_ns,
                              "take_offset_ns": None if args.take_start_ns is None or timeline.first_sample_ns is None
                              else timeline.first_sample_ns - args.take_start_ns}
+                    if args.activity:
+                        tracks = wav.snapshot()
+                        stats.update(mode="activity", tracks=tracks, trigger_dbfs=args.trigger_dbfs,
+                                     preroll_frames=wav.preroll_frames,
+                                     peak=max((peak for track, peak in zip(tracks, peaks)
+                                               if track["state"] != "disabled"), default=0),
+                                     bytes=4*sum(s["frames"] for track in tracks for s in track["segments"]))
                     part = progress.with_suffix(".tmp")
                     part.write_text(json.dumps(stats), encoding="utf-8")
                     try:
@@ -216,10 +247,16 @@ def main():
                         pass
                     timeline.peaks.fill(0)
 
+                if args.activity:
+                    update_channels()
                 check(7)
                 next_report = time.monotonic()
+                next_control = next_report
                 try:
                     while True:
+                        if args.activity and time.monotonic() >= next_control:
+                            update_channels()
+                            next_control = time.monotonic() + .1
                         try:
                             blocks = [pending.get(timeout=0.25)]
                             while len(blocks) < 16:

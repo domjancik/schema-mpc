@@ -32,6 +32,8 @@ AUXILIARY_SOURCES = {
 }
 CC = {110: "start", 111: "stop", 112: "mark"}
 ACTIONS = {"start", "stop", "mark"}
+ZOOM_INPUTS = ("In 1", "In 2", "In 3", "In 4", "In 5 L", "In 5 R", "In 6 L", "In 6 R",
+               "In 7 L", "In 7 R", "In 8 L", "In 8 R", "Master L", "Master R")
 
 
 def pid_from(folder, name):
@@ -82,11 +84,14 @@ def recent_progress(folder, name):
 
 class Recorder:
     def __init__(self, root, folder, grabber, *, multitrack=False, archive_midi=False,
-                 dmx_listen=None, dmx_peer=None, preview_fps=0, midi_devices_config=None):
+                 dmx_listen=None, dmx_peer=None, preview_fps=0, midi_devices_config=None,
+                 zoom_activity=False, zoom_disabled=()):
         self.root, self.folder, self.grabber = root, folder, grabber
         self.multitrack, self.archive_midi_enabled = multitrack, archive_midi
         self.dmx_listen, self.dmx_peer = dmx_listen, dmx_peer
         self.preview_fps = preview_fps
+        self.zoom_activity = zoom_activity
+        self.zoom_disabled = set(zoom_disabled)
         self.midi_devices_config = midi_devices_config
         self.configured_midi_devices = (json.loads(midi_devices_config.read_text(encoding="utf-8-sig")).get("devices", [])
                                         if midi_devices_config else [])
@@ -109,6 +114,8 @@ class Recorder:
         self.osc = "Starting OSC"
         if self.adopted:
             self.set_take_clock()
+            if self.zoom_activity and (folder/"zoom-channels.json").exists():
+                self.zoom_disabled = set(json.loads((folder/"zoom-channels.json").read_text())["disabled"])
             markers = folder/"markers.jsonl"
             if markers.is_file():
                 for line in markers.read_text(encoding="utf-8").splitlines():
@@ -190,12 +197,33 @@ class Recorder:
                 self.midi_device_indices.discard(index)
             return 200
 
+    def write_zoom_selection(self, disabled):
+        part = self.folder/"zoom-channels.tmp"
+        part.write_text(json.dumps({"disabled": sorted(disabled)}), encoding="utf-8")
+        part.replace(self.folder/"zoom-channels.json")
+
+    def select_zoom_channel(self, index, enabled):
+        with self.lock:
+            if not self.zoom_activity or not 1 <= index <= len(ZOOM_INPUTS):
+                return 404
+            if self.stopping:
+                return 409
+            disabled = self.zoom_disabled - {index} if enabled else self.zoom_disabled | {index}
+            if self.started and not self.stopped:
+                if not (self.folder/"zoom-channels.json").is_file():
+                    return 409
+                self.write_zoom_selection(disabled)
+            self.zoom_disabled = disabled
+            return 200
+
     def source_command(self, name):
         command = [sys.executable]
         if name == "zoom":
             command += [str(HERE/"zoom_asio.py"), "--folder", str(self.folder),
                         "--take-start-ns", str(self.take_start_ns)]
-            if self.multitrack:
+            if self.zoom_activity:
+                command.append("--activity")
+            elif self.multitrack:
                 command.append("--multitrack")
         elif name == "dmx":
             command += [str(HERE/"dmx.py"), "--folder", str(self.folder), "--listen", self.dmx_listen]
@@ -238,6 +266,8 @@ class Recorder:
             self.midi_archive = None
             self.set_take_clock()
             self.start_midi_archive()
+            if self.zoom_activity:
+                self.write_zoom_selection(self.zoom_disabled)
             for name in SOURCES:
                 self.launch_source(name)
             if self.dmx_listen:
@@ -321,6 +351,9 @@ class Recorder:
                     if name == "zoom" and progress.get("file") == "zoom-l6-multitrack-float32.wav":
                         filename = progress["file"]
                         label = "Zoom L6max · multitrack"
+                    if name == "zoom" and progress.get("mode") == "activity":
+                        filename = "zoom-progress.json"
+                        label = "Zoom L6max · signal-triggered"
                     path = self.folder/filename
                     if self.errors.get(name):
                         state = "Error"
@@ -335,6 +368,8 @@ class Recorder:
                         elif name in AUXILIARY_SOURCES:
                             last = progress.get("last_frame")
                             state = "Recording" if last and time.time() - last < 4 else "Waiting for frames"
+                        elif name == "zoom" and age < 4 and progress.get("mode") == "activity":
+                            state = "Recording" if any(t["state"] == "recording" for t in progress["tracks"]) else "Listening"
                         else:
                             state = "Recording" if age < 4 else "Waiting for data"
                     elif path.exists() and self.stopped:
@@ -381,7 +416,10 @@ class Recorder:
                                       "two_way": device["transport"] == "usb" or all(key in device for key in ("U", "D")),
                                       "send_only": device["transport"] == "alsa" and "U" not in device}
                                      for index, device in self.midi_devices.items()],
-                    "next_audio": "All native Zoom inputs" if self.multitrack else "Zoom Master L/R"}
+                    "zoom_inputs": [{"index": index, "name": name, "enabled": index not in self.zoom_disabled}
+                                    for index, name in enumerate(ZOOM_INPUTS, 1)] if self.zoom_activity else [],
+                    "next_audio": ("Signal-triggered Zoom inputs" if self.zoom_activity else
+                                   "All native Zoom inputs" if self.multitrack else "Zoom Master L/R")}
 
 
 class MidiCaps(ctypes.Structure):
@@ -485,6 +523,15 @@ def serve(recorder, port):
             elif self.path == "/api/midi-devices/refresh":
                 recorder.refresh_midi_devices()
                 self.reply({"accepted": True})
+            elif re.fullmatch(r"/api/zoom-channel/[0-9]{1,2}/(on|off)", self.path):
+                _, _, _, index, enabled = self.path.split("/")
+                try:
+                    status = recorder.select_zoom_channel(int(index), enabled == "on")
+                except OSError:
+                    status = 503
+                messages = {404: "Unknown Zoom input", 409: "Channel selection is unavailable for this take",
+                            503: "Could not save the channel selection. Try again."}
+                self.reply({"error": messages[status]} if status != 200 else {"accepted": True}, status=status)
             elif (device := re.fullmatch(r"midi-device/([0-9]{1,8})/(on|off)", action)) and self.path.startswith("/api/"):
                 status = recorder.select_midi_device(int(device[1]), device[2] == "on")
                 messages = {404: "Unknown MIDI device", 409: "Select devices between takes",
@@ -537,7 +584,10 @@ if __name__ == "__main__":
     parser.add_argument("--osc-port", type=int, default=19109)
     parser.add_argument("--osc-peer", action="append", default=[])
     parser.add_argument("--midi")
-    parser.add_argument("--multitrack", action="store_true", help="Record all native Zoom inputs on new takes")
+    zoom = parser.add_mutually_exclusive_group()
+    zoom.add_argument("--multitrack", action="store_true", help="Record all native Zoom inputs on new takes")
+    zoom.add_argument("--zoom-activity", action="store_true", help="Record Zoom inputs only after signal")
+    parser.add_argument("--zoom-disabled", default="", help="Comma-separated Zoom input indices to disable initially")
     parser.add_argument("--archive-midi", action="store_true", help="Record all short messages from the selected input")
     parser.add_argument("--midi-devices-config", type=Path, help="Record selected Key 37 MIDI devices")
     parser.add_argument("--dmx-listen", help="Optional archival Art-Net listener, e.g. 127.0.0.1:19110")
@@ -548,7 +598,14 @@ if __name__ == "__main__":
     parser.add_argument("--remote-port", type=int, default=19111)
     parser.add_argument("--remote-peer", action="append", default=[])
     settings = parser.parse_args()
+    try:
+        zoom_disabled = {int(index) for index in settings.zoom_disabled.split(",")} if settings.zoom_disabled else set()
+        if any(not 1 <= index <= len(ZOOM_INPUTS) for index in zoom_disabled):
+            raise ValueError
+    except ValueError:
+        parser.error("--zoom-disabled must contain Zoom input indices 1–14")
     serve(Recorder(settings.root, settings.adopt, settings.grabber, multitrack=settings.multitrack,
                    archive_midi=settings.archive_midi, dmx_listen=settings.dmx_listen,
                    dmx_peer=settings.dmx_peer, preview_fps=settings.preview_fps,
-                   midi_devices_config=settings.midi_devices_config), settings.port)
+                   midi_devices_config=settings.midi_devices_config, zoom_activity=settings.zoom_activity,
+                   zoom_disabled=zoom_disabled), settings.port)
