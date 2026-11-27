@@ -147,10 +147,13 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False):
                    strip=(asset, handles[f"Pocket color {suffix}"], len(POCKET_COLORS)),
                    visible=visible, centered=True)
         label = "full" if full else "short"
-        editor.add(f"{prefix} action {suffix}", (x - 2, y + (height - 22 if full else 0), width + 4,
+        editor.add(f"{prefix} action {suffix}", (x, y + (height - 22 if full else 0), width,
                                                   19 if full else height),
                    handles[f"Pocket {label} label {suffix}"], visible=visible, centered=True,
-                   size=17 if full else 10.5, text_colour="ffe1eae3")
+                   size=17 if full else 15 if width >= 24 else 13.5, text_colour="ffe1eae3")
+        if not full:
+            label_control = definitions[-1]["value"]["componentsData"][0]
+            label_control["bounds"]["bounds"] = f"0 0 {width} {height}"
 
 
 def pocket_cursor(editor, handles):
@@ -589,7 +592,7 @@ if session_probe:
     tabs.insert(tabs.index(patch) + 1, scene)
     fixture_pages(scene, patch, folder, definitions, handles)
     if "Pocket connected" in handles:
-        for view, rect in ((scene, (650, 4, 19, 19, 3)), (patch, (650, 516, 24, 24, 3))):
+        for view, rect in ((scene, (650, 2, 21, 21, 2)), (patch, (650, 516, 24, 24, 3))):
             controls = view["componentDefinition"]["componentsData"]
             pocket_grid(StackSkin(controls, definitions, bounds), handles, rect, view["tabName"])
 skin_json = (json.dumps(tui, ensure_ascii=False, separators=(",", ":")) if session_probe

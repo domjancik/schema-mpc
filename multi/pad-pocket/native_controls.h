@@ -20,6 +20,14 @@ constexpr int directSlot(int pad)
     return pad >= 0 && pad < 12 && pad % 4 < 3 ? (pad / 4) * 3 + pad % 4 : -1;
 }
 
+constexpr int navigationSlot(PanelMode mode, int page, int slot, int fixtureCount)
+{
+    if (slot < 0 || slot >= 9 || page < 0 || page > 7) return -1;
+    if (mode == PanelMode::Fixtures) return slot < fixtureCount ? slot : -1;
+    const auto block = page * 9 + slot;
+    return mode == PanelMode::Stack && block < 64 ? block : -1;
+}
+
 constexpr PickerAction pickerPad(int pad)
 {
     if (pad >= 0 && pad < 4) return static_cast<PickerAction>(pad);

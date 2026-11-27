@@ -23,6 +23,7 @@
 #include "../../alsa_midi_io.h"
 #include "../../dmx_mirror.h"
 #include "../../pad-pocket/editor_socket_linux.h"
+#include "../../pad-pocket/autostart_linux.h"
 #include "../../pad-pocket/native_controls.h"
 #include "../../../audio/transport/session_sender_linux.h"
 #include "../../../stack_pad_input.h"
@@ -597,13 +598,13 @@ public:
 
     void parameterChanged(int index, float value) override
     {
-        if (index == Block || index == Fixture || index == StackBlockDial || index == StackInputDial ||
+        if (!pocketWorkerUpdate_ && (index == Block || index == Fixture || index == StackBlockDial || index == StackInputDial ||
             index == StackFieldDial || index == GridFieldProgress ||
             index == GridValue || index == GridEnumScrub ||
             (value >= .5f && (gridCellControl(index) >= 0 ||
                 (index >= OverviewHitFirst && index < OverviewWidthFirst) ||
                 (index >= CompactHitFirst && index < CompactWidthFirst) ||
-                index == GridAdd || index == GridInsert || index == GridExchange || index == GridDelete))) {
+                index == GridAdd || index == GridInsert || index == GridExchange || index == GridDelete)))) {
             pocketClear_.store(true, std::memory_order_release);
         }
 #ifdef SCHEMA_SESSION_ARM
@@ -2610,6 +2611,7 @@ private:
         return sample;
     }
 
+    inline static thread_local bool pocketWorkerUpdate_ = false;
     std::atomic<bool> pocketClear_{false};
 #ifdef SCHEMA_SESSION_ARM
     static constexpr size_t GraphBytes = 256 * 1024;
@@ -2708,6 +2710,7 @@ private:
     int pocketPage_ = 0;
     int pocketLastPad_ = -1;
     std::chrono::steady_clock::time_point pocketLastPress_{};
+    bool pocketAuthorNeedsStop_ = false;
     bool pocketProperties_ = false;
     bool pocketReturn_ = false;
     bool pocketOwnsPicker_ = false;
@@ -2715,6 +2718,7 @@ private:
     bool pocketRecorderConfigured_ = false;
     std::string pocketRecorderStatus_;
     pocket::EditorSender pocketRecorder_{pocket::Editor::Recorder};
+    pocket::EditorSender pocketLights_{pocket::LightSocket};
     size_t pocketSubcategoryPage_ = 0;
     uint8_t pocketFixtureMask_ = 0;
     bool pocketCapturePreset_ = false;
@@ -2927,6 +2931,7 @@ private:
         }
         pocketLastPad_ = pad;
         pocketLastPress_ = std::chrono::steady_clock::now();
+        pocketAuthorNeedsStop_ = false;
         if (pad == 12 || !getBool(PocketArm)) return;
         if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) || getInt(ModelMode)) return;
         if (pocketOwnsPicker_) {runPocketPicker(pad); return;}
@@ -2934,7 +2939,9 @@ private:
         const bool shift = pocketDown_[12];
         const auto next = pocket::modeForPad(pad, shift);
         if (next != Mode::None) {
-            if (next != Mode::Author || !playing_.load(std::memory_order_relaxed)) enterPocketMode(next);
+            if (next == Mode::Author && playing_.load(std::memory_order_relaxed))
+                pocketAuthorNeedsStop_ = true;
+            else enterPocketMode(next);
             return;
         }
         if (pocketMode_ == Mode::Author) {
@@ -2984,9 +2991,8 @@ private:
                 pocketFixtureMask_ = 0;
             else if (pocketMode_ == Mode::Fixtures && shift && slot >= 0 && slot < fixtureCount_)
                 pocketFixtureMask_ ^= static_cast<uint8_t>(1 << slot);
-            else if (slot >= 0 && (pocketMode_ == Mode::Fixtures || pocketPage_*9 + slot < 64))
-                selectFromPocket({pocketMode_ == Mode::Fixtures ? Kind::Fixture : Kind::Block,
-                    static_cast<unsigned char>((pocketMode_ == Mode::Stack ? pocketPage_*9 : 0) + slot)});
+            else if (const auto selected = pocket::navigationSlot(pocketMode_, pocketPage_, slot, fixtureCount_); selected >= 0)
+                selectPocketNavigation(pocketMode_ == Mode::Fixtures, selected);
         }
     }
 
@@ -3122,7 +3128,8 @@ private:
                     pocketRecorderStatus_.empty() ? "Record or stop" : pocketRecorderStatus_) :
                 pocketMode_ == Mode::Looks ? (pocketLookStatus_.empty() ? "Shift + slot to capture" : pocketLookStatus_) :
                 pocketMode_ == Mode::Fixtures && shift ? "Select recall targets" :
-                pocketMode_ == Mode::Author && pocketProperties_ ? "Center · Map to pad" : lastAction;
+                pocketMode_ == Mode::Author && pocketProperties_ ? "Center · Map to pad" :
+                pocketAuthorNeedsStop_ && pocketLastPad_ >= 0 && !lastAction.empty() ? "Stop to author" : lastAction;
             actionChanged = action != pocketActionLabel_;
             pocketActionLabel_ = action;
         }
@@ -3139,6 +3146,11 @@ private:
                 notifyHostParameterChanged(parameter+1);
                 notifyHostParameterChanged(parameter+2);
             }
+        }
+        if (getBool(PocketArm)) {
+            pocket::LightFrame frame{};
+            std::copy(colors.begin(), colors.end(), frame.begin());
+            pocketLights_.sendLights(frame);
         }
     }
 
@@ -3236,18 +3248,25 @@ private:
         if (getBool(PocketMode)) leavePocketParameters();
         if (!getBool(PadEdit) || playing_.load(std::memory_order_relaxed) ||
             recording_.load(std::memory_order_relaxed)) return;
-        if (selection.kind == pocket::SelectionKind::Fixture) {
-            if (selection.slot < fixtureCount_)
-                runSceneEdit(FixtureRowFirst + selection.slot);
+        selectPocketNavigation(selection.kind == Kind::Fixture, selection.slot);
+    }
+
+    void selectPocketNavigation(bool fixtures, int selected)
+    {
+        if (fixtures) {
+            if (selected < fixtureCount_)
+                runSceneEdit(FixtureRowFirst + selected);
             return;
         }
-
         const auto fixture = getInt(Fixture);
         const auto first = schema_session_grid_step(graph_, fixture, getInt(Block), -64);
-        const int target = pocket::unclampedSelection(selection.slot, [&](int slot) {
+        const int target = pocket::unclampedSelection(selected, [&](int slot) {
             return static_cast<int>(schema_session_grid_step(graph_, fixture, first, slot));
         });
-        if (target >= 0) publishPanel(Block, static_cast<float>(target));
+        if (target >= 0 && target != getInt(Block)) {
+            publishPanel(Block, static_cast<float>(target));
+            refreshBlockLabels();
+        }
     }
 
     void runMidi()
@@ -3444,6 +3463,8 @@ private:
 
     void run()
     {
+        // SDK set() invokes parameterChanged synchronously for worker updates as well as host gestures.
+        pocketWorkerUpdate_ = true;
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
         constexpr auto& name = MeterBusName;
@@ -3499,6 +3520,7 @@ private:
             std::fclose(config);
         }
         pocket::EditorReceiver pocketSelection(pocket::Editor::Session);
+        pocket::Autostart pocketBridge(mpc::contentPath("run-pocket.sh"), mpc::contentPath("schema-pad-pocket"));
         bool pcmStarted = false;
         auto nextPcmStart = Clock::time_point{};
         float sentGain = -1;
@@ -3694,6 +3716,7 @@ private:
             pocketSelection.poll(role == 0, now, [&](pocket::Selection event) { selectFromPocket(event); });
             const bool pocketConnected = role == 0 && pocketLastSeen_ != Clock::time_point{} &&
                 now - pocketLastSeen_ < std::chrono::seconds(2);
+            pocketBridge.tick(pocketSelection.bound(), pocketConnected, now);
             if (pocketConnected != getBool(PocketConnected)) {
                 if (!pocketConnected) {
                     pocketDown_.fill(false);

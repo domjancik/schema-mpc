@@ -5,6 +5,10 @@ using namespace pocket;
 
 int main()
 {
+    assert(pocket::navigationSlot(pocket::PanelMode::Stack, 3, 2, 0) == 29);
+    assert(pocket::navigationSlot(pocket::PanelMode::Fixtures, 3, 2, 4) == 2);
+    assert(pocket::navigationSlot(pocket::PanelMode::Fixtures, 0, 4, 4) == -1);
+    assert(pocket::navigationSlot(pocket::PanelMode::Stack, 7, 2, 0) == -1);
     assert(modeForPad(3, false) == PanelMode::Stack);
     assert(modeForPad(3, true) == PanelMode::Author);
     assert(modeForPad(7, true) == PanelMode::Looks);

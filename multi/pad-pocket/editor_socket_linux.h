@@ -15,6 +15,10 @@ struct EditorAddress {
     explicit EditorAddress(Editor editor) {
         const char* name = editor == Editor::Session ? "schema.pocket.session.v1" :
             editor == Editor::Audio ? "schema.pocket.audio.v1" : "schema.pocket.recorder.v1";
+        assign(name);
+    }
+    explicit EditorAddress(const char* name) { assign(name); }
+    void assign(const char* name) {
         const auto size = std::strlen(name);
         value.sun_family = AF_UNIX;
         std::memcpy(value.sun_path + 1, name, size);
@@ -24,12 +28,17 @@ struct EditorAddress {
     const sockaddr* get() const { return reinterpret_cast<const sockaddr*>(&value); }
 };
 
+using LightFrame = std::array<unsigned char, 16>;
+inline constexpr char LightSocket[] = "schema.pocket.lights.v1";
+
 class EditorSender {
     EditorAddress address_;
     int socket_;
 public:
     explicit EditorSender(Editor editor)
         : address_(editor), socket_(socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) {}
+    explicit EditorSender(const char* name)
+        : address_(name), socket_(socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) {}
     EditorSender(const EditorSender&) = delete;
     EditorSender& operator=(const EditorSender&) = delete;
     ~EditorSender() { if (socket_ >= 0) close(socket_); }
@@ -42,6 +51,13 @@ public:
                           address_.get(), address_.length) == static_cast<ssize_t>(bytes.size());
         }
         const auto bytes = event.encode();
+        return sendto(socket_, bytes.data(), bytes.size(), MSG_DONTWAIT,
+                      address_.get(), address_.length) == static_cast<ssize_t>(bytes.size());
+    }
+    bool sendLights(const LightFrame& frame) const {
+        if (socket_ < 0) return false;
+        std::array<unsigned char, 20> bytes{'P', 'L', 'E', 'D'};
+        std::memcpy(bytes.data() + 4, frame.data(), frame.size());
         return sendto(socket_, bytes.data(), bytes.size(), MSG_DONTWAIT,
                       address_.get(), address_.length) == static_cast<ssize_t>(bytes.size());
     }
@@ -77,17 +93,38 @@ class EditorReceiver {
 
 public:
     explicit EditorReceiver(Editor editor) : address_(editor) {}
+    explicit EditorReceiver(const char* name) : address_(name) {}
     EditorReceiver(const EditorReceiver&) = delete;
     EditorReceiver& operator=(const EditorReceiver&) = delete;
     ~EditorReceiver() { if (socket_ >= 0) close(socket_); }
+    bool bound() const { return socket_ >= 0; }
 
     template<class Select>
     void poll(bool active, Clock::time_point now, Select select) {
+        pollBytes<8>(active, now, [&](const auto& bytes, auto size) {
+            if (const auto event = Selection::decode(bytes.data(), size)) select(*event);
+        });
+    }
+
+    template<class Receive>
+    void pollLights(Clock::time_point now, Receive receive) {
+        pollBytes<20>(true, now, [&](const auto& bytes, auto size) {
+            if (size != 20 || std::memcmp(bytes.data(), "PLED", 4) != 0) return;
+            LightFrame frame{};
+            std::memcpy(frame.data(), bytes.data() + 4, frame.size());
+            for (auto color : frame) if (color > 9) return;
+            receive(frame);
+        });
+    }
+
+private:
+    template<std::size_t Size, class Receive>
+    void pollBytes(bool active, Clock::time_point now, Receive receive) {
         setActive(active, now);
         if (socket_ < 0) return;
         constexpr int WorkPerTick = 4;
         for (int i = 0; i < WorkPerTick; ++i) {
-            std::array<unsigned char, 8> bytes{};
+            std::array<unsigned char, Size> bytes{};
             alignas(cmsghdr) std::array<char, CMSG_SPACE(sizeof(ucred))> control{};
             iovec buffer{bytes.data(), bytes.size()};
             msghdr message{};
@@ -104,8 +141,7 @@ public:
             ucred sender{};
             std::memcpy(&sender, CMSG_DATA(header), sizeof(sender));
             if (sender.uid != geteuid()) continue;
-            if (const auto event = Selection::decode(bytes.data(), static_cast<std::size_t>(size)))
-                select(*event);
+            receive(bytes, static_cast<std::size_t>(size));
         }
     }
 };

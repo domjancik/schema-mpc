@@ -2,9 +2,11 @@
 
 This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON lines. It accepts one explicit ALSA source, independent of MPC MIDI track routing. It can send navigation to a stopped Session Master or Audio Stack over a local socket. Recorder commands can optionally go straight to the Schéma desktop recorder.
 
-## Session 0.1.57 native controls
+## Native Session controls
 
 Open the Session Master, press its Session soft key again for **Pocket**, and enable **Pocket control**. The Pocket page shows the sixteen actions in physical order. Connected Session, Stack, Scene and Patch views show a smaller 4×4 guide. The Stack cursor appears while the controller is in Author and disappears on touch authoring, transport start, or controller disconnect.
+
+Starting with 0.1.58, the Session Master starts the packaged Pocket bridge automatically. Pair the Pocket using the MPC's Bluetooth MIDI settings. The Master reconnects when the Pocket's ALSA address changes. **Pocket control** arms native navigation, mappings and the hardware colors. The separate **Pads** switch controls the legacy MPC pad path.
 
 | Right-column key | Tap | Hold Shift while tapping |
 | --- | --- | --- |
@@ -16,7 +18,7 @@ Hold PAD 1 for Shift. In Author, use the directional cross to traverse the nativ
 
 In Fixtures, Shift-tap fixtures to mark multiple capture or apply destinations. Shift + PAD 3 clears those marks. In Looks, PAD 2 switches between Look and Stack preset capture. Shift + a slot saves it, twice for a replacement. An ordinary slot press recalls it. PAD 3 undoes the last recall while its graph revision is current. Native slots store layer-one content and the captured source Tap values. Native saves retain both slots and parameter bindings in the MPC project.
 
-Launch the bridge with `SCHEMA_POCKET_MINILAB=1 sh run-pocket.sh ./schema-pad-pocket --editor session --native-pads`. Add the existing recorder IP and token-file flags to expose Record, Stop and Shift + Record for markers. The native guide reflects the active controller mode. The Windows USB demo can drive the controller LEDs. The Key 37 bridge currently uses MIDI input without hardware LED writes.
+For standalone debugging, launch the MIDI bridge with `SCHEMA_POCKET_MINILAB=1 sh run-pocket.sh ./schema-pad-pocket --editor session --native-pads`. The packaged launcher reads the Recorder insert's configured destination if present. The native guide and Bluetooth hardware feedback use the same mode and selection state. Bluetooth lighting uses a separate BlueZ GATT connection to the Pocket's editor service. It matches the device's saved pad note layout before writing, uses the volatile RGB fields and restores the previous colors on a normal stop. The Windows USB demo continues to support USB lighting. [Pocket Bluetooth protocol](https://github.com/SageSchiller/thump#how-the-pad-lights-work)
 
 ## Legacy pad map
 
@@ -112,4 +114,4 @@ From Author, **PAD 7** opens Properties. Use left or right to choose one. Press 
 
 **Shift + PAD 12** opens Looks. Tap a saved slot to recall it or Shift-tap an empty slot to capture. For an occupied slot, repeat the Shift-tap to confirm replacement. A Stack preset can be previewed and applied to checked fixtures, with a destination layer and Tap policy. **Assign to pad** saves those destinations with the shortcut. **PAD 2** undoes the last Apply. The library and assignments persist locally in the demo browser.
 
-`--feedback-json` publishes the legacy listener's desired 16 pad colors. The Windows USB demo uses the Pocket SK16 live editor protocol and restores its original RGB values. Key 37 Bluetooth hardware output remains open. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)
+`--feedback-json` publishes the legacy listener's desired 16 pad colors. The Windows USB demo uses the Pocket SK16 live editor protocol and restores its original RGB values. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)

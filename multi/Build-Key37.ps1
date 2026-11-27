@@ -23,14 +23,19 @@ try {
     & multi/session_test.exe
     & $zig c++ -std=c++17 multi/usb_dmx_output_test.cpp -o .build/usb-dmx-output-test.exe
     & .build/usb-dmx-output-test.exe
-    foreach ($test in @('native_controls_test', 'editor_selection_test')) {
+    foreach ($test in @('native_controls_test', 'editor_selection_test', 'ble_packet_test')) {
         & $zig c++ -std=c++17 -UNDEBUG "multi/pad-pocket/$test.cpp" -o ".build/$test.exe"
         & ".build/$test.exe"
     }
     & $zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 '-std=c++17' -O2 multi/pad-pocket/main.cpp -ldl -o .build/schema-pad-pocket
+    & $zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 '-std=c++17' -O2 multi/pad-pocket/ble_lights.cpp -ldl -o .build/schema-pocket-lights
     & $Python sdk/tools/build.py multi/plugin --target arm32 --no-validate --zig $zig
     $package = Get-ChildItem multi/plugin/build -Directory -Filter 'Schema Lab*' |
         Select-Object -First 1 -ExpandProperty FullName
+    Copy-Item .build/schema-pad-pocket (Join-Path $package 'Content/schema-pad-pocket')
+    Copy-Item .build/schema-pocket-lights (Join-Path $package 'Content/schema-pocket-lights')
+    $launcher = (Get-Content -Raw multi/pad-pocket/run-pocket.sh).Replace("`r`n", "`n")
+    [System.IO.File]::WriteAllText((Join-Path $package 'Content/run-pocket.sh'), $launcher)
     & $Python lighting/patch_mpc_skin.py $package --session
     $library = Join-Path $package 'VST/schema-session-arm32.so'
     & $zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 '-std=c++17' -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -DSCHEMA_SESSION_ARM -Isdk/framework '-Wl,--version-script=sdk/tools/exports.map' '-Wl,-s' '-Wl,-z,defs' '-Wl,-z,nodelete' multi/plugin/src/Session.cpp .build/rust/armv7-unknown-linux-gnueabihf/release/libschema_session_worker.a -ldl -lpthread -lm -o $library
