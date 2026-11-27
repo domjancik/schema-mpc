@@ -144,6 +144,8 @@ function setMode(mode) {
 }
 
 const directions = {1:'up',4:'left',5:'center',6:'right',9:'down'};
+const pickerCategories = [0,1,2];
+const pickerChoices = [4,5,6,8,9,10];
 const directionLabels = {up:'↑',left:'←',center:'●',right:'→',down:'↓'};
 const operation = {up:'input',down:'wrap',left:'before',right:'after',center:'exchange'};
 const operationNames = {input:'Add input',wrap:'Insert below',before:'Insert left',after:'Insert right',exchange:'Exchange block'};
@@ -236,6 +238,20 @@ function backAuthor() {
 
 function authorPad(index) {
   if (index===13) {undoAuthor();return;}
+  if (state.author==='picker') {
+    if (index===14) {backAuthor();return;}
+    const category = pickerCategories.indexOf(index);
+    if (category>=0) {
+      Object.assign(state.picker,{category,item:0});
+      return;
+    }
+    const item = pickerChoices.indexOf(index);
+    if (item>=0&&catalog[state.picker.category].blocks[item]) {
+      state.picker.item = item;
+      applyBlock();
+    }
+    return;
+  }
   if (index===2||index===14) {backAuthor();return;}
   if (index===10) {
     if (state.author==='properties') {backAuthor();return;}
@@ -250,15 +266,6 @@ function authorPad(index) {
   }
   const direction = directions[index];
   if (!direction) return;
-  if (state.author==='picker') {
-    const picker = state.picker;
-    if (direction==='center') applyBlock();
-    else if (direction==='left'||direction==='right') {
-      picker.category = (picker.category+(direction==='right'?1:-1)+catalog.length)%catalog.length;
-      picker.item = 0;
-    } else picker.item = clampIndex(picker.item+(direction==='down'?1:-1),catalog[picker.category].blocks.length);
-    return;
-  }
   if (state.author==='properties') {
     const id = activeProperty();
     if (direction==='center') {
@@ -397,6 +404,15 @@ function padInfo(index) {
 }
 
 function authorPadInfo(index) {
+  if (state.author==='picker') {
+    const category = pickerCategories.indexOf(index);
+    if (category>=0) {
+      const active = category===state.picker.category;
+      return [catalog[category].name,active?'Selected':'Category',active?colors.mint:colors.green,active,'slot'];
+    }
+    const block = catalog[state.picker.category].blocks[pickerChoices.indexOf(index)];
+    return block?[block[0],'Add',colors.violet,false,'slot']:['—','',colors.dim,false,'empty'];
+  }
   if (index===2) return ['Back','',colors.green,false,'control'];
   if (index===10) return ['Properties','',state.author==='properties'?colors.mint:colors.violet,state.author==='properties','control'];
   if (index===0||index===8) {
@@ -407,8 +423,7 @@ function authorPadInfo(index) {
   }
   const direction = directions[index];
   let label;
-  if (state.author==='picker') label = {up:'Previous block',down:'Next block',left:'Prev category',right:'Next category',center:'Insert'}[direction];
-  else if (state.author==='properties') label = {left:'Prev property',right:'Next property',up:'Increase',down:'Decrease',center:'Map to pad'}[direction];
+  if (state.author==='properties') label = {left:'Prev property',right:'Next property',up:'Increase',down:'Decrease',center:'Map to pad'}[direction];
   else if (state.modifier==='edit') label = operationNames[operation[direction]];
   else if (state.modifier==='remove') label = direction==='center'?'Remove block':'—';
   else label = {up:'Input',down:'Parent',left:'Left sibling',right:'Right sibling',center:state.node.name}[direction];
@@ -429,7 +444,9 @@ function renderAuthor() {
   const list = $('author-list');
   const picker = state.picker;
   const rows = state.author==='picker'
-    ? catalog[picker.category].blocks.map(([name],index)=>[name,index===picker.item,0,()=>{picker.item=index;render();}])
+    ? catalog[picker.category].blocks.map(([name],index)=>[
+      'PAD '+printed[pickerChoices[index]]+' · '+name,false,0,()=>{picker.item=index;applyBlock();render();}
+    ])
     : state.author==='properties'
       ? state.node.props.map((id,index)=>[properties[id].name+' · '+formatted(properties[id]),index===state.property,0,()=>{state.property=index;render();}])
       : flatten().map(({node,depth})=>[node.name,node===state.node,depth,()=>{chooseNode(node);render();}]);
@@ -482,7 +499,7 @@ function render() {
   $('selection').textContent = params ? (prop?prop.label:'Choose a mapped pad') :
     author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:'Transport controls';
   $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
-    author ? ({graph:'Use the cross to navigate. Hold Edit and press a direction or the center. On screen, tap Edit to latch it.',picker:'Left and right browse categories. Up and down browse blocks. Press the center to choose.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
+    author ? ({graph:'Use the cross to navigate. Hold Edit and press a direction or the center. On screen, tap Edit to latch it.',picker:'Choose a category on the top row. Tap a lit block pad to confirm. PAD 3 cancels.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
     state.mode==='stack'?'Select a block. Tap PAD 16 to author.':state.mode==='fixtures'?'Select the active fixture.':'Record starts a demo take. Shift + Record adds a marker.';
   $('parameter-panel').hidden = !params;
   $('author-panel').hidden = !author;
