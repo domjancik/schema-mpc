@@ -42,6 +42,10 @@ class CardGrid:
     def socket_states(self):
         return 2 * self.columns
 
+    @property
+    def body_top(self):
+        return 12 if self.name == "detail" else 8
+
     def width(self, span):
         return self.card_width + (span - 1) * self.column_pitch
 
@@ -222,7 +226,7 @@ def shell_mask(grid, width, studs=0, socket=0, clip=0):
     overview = grid != DETAIL
     radius = 16 if overview else 24
     tab = 16 if overview else 24
-    mask.rounded_rectangle((padding + (-padding if clip & 1 else 4), 16 if overview else 24,
+    mask.rounded_rectangle((padding + (-padding if clip & 1 else 4), 2 * grid.body_top,
                             padding + width * 2 + (padding - 1 if clip & 2 else -5),
                             grid.height * 2 - 4), radius=radius, fill=255)
     for position in range(2 * grid.columns - 1):
@@ -576,14 +580,9 @@ class StackSkin:
                 else:
                     x = STACK_LEFT + (position * grid.column_pitch - (grid.column_pitch - grid.card_width)) // 2
                 frame = 1 + row * (edge + 3) + position
-                marker = self.artwork(f"Input marker {grid.name} {row}.{position}",
-                                      f"{x - 18} {y} 36 24", f"schema-input-{direction}.png")
-                marker["bounds"] = {**self.bounds, "bounds": f"{x - 18} {y} 36 24",
-                                    "additionalInvalidatingHandles": [
-                                        f"IndexedEnabling/{step}/{count}/Parameter {parameter}"
-                                        for parameter, step, count in (*visible, (handle, frame, states))
-                                    ]}
-                self.controls.append(marker)
+                self.add(f"Input marker {grid.name} {row} {position}", (x - 18, y, 36, 24), handle,
+                         image=f"schema-input-{direction}.png",
+                         visible=(*visible, (handle, frame, states)))
 
     def slot(self, position, next_slot, visible):
         self.add("Slot label", (796, 370, 132, 46), position, "Q4   Slot", visible=visible)

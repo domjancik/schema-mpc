@@ -485,6 +485,8 @@ public:
         }
         addPanelParam(mpc::intParam("pocket_picker_target", "Pocket picker target", 0, 5, 0));
         addPanelParam(mpc::boolParam("pocket_picker_open", "Pocket picker open", false));
+        addPanelParam(mpc::intParam("pocket_seam_row", "Pocket seam row", 0, CompactRows, 0));
+        addPanelParam(mpc::intParam("pocket_seam_position", "Pocket seam position", 0, 2 * CompactColumns + 2, 0));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -581,6 +583,8 @@ public:
         set(PocketGuideDetail, 0);
         set(PocketPickerTarget, 0);
         set(PocketPickerOpen, 0);
+        set(PocketSeamRow, 0);
+        set(PocketSeamPosition, 0);
         for (int topic = 0; topic < 7; ++topic) set(PocketGuidePickFirst + topic, 0);
         for (int pad = 0; pad < 16; ++pad)
             for (int field = 0; field < 3; ++field)
@@ -1172,7 +1176,7 @@ private:
            PocketArm = PocketFirst + 12, PocketLearn, PocketConnected, PocketCursorCell, PocketAccessoryMode,
            PocketActionText, PocketControls, PocketGuideSelection = PocketControls + 48,
            PocketGuideTopic, PocketGuideDetail, PocketGuidePickFirst,
-           PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen };
+           PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen, PocketSeamRow, PocketSeamPosition };
     static constexpr int PocketPads = 12;
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
@@ -1330,8 +1334,16 @@ private:
 
     void refreshInputMarker()
     {
-        publishPanel(GridInputMarker, schema_session_grid_input_marker(graph_, getInt(Fixture), getInt(Block),
-            getInt(GridInput), getInt(GridOverview)));
+        const int level = getInt(GridOverview);
+        const int cell = schema_session_grid_input_marker(graph_, getInt(Fixture), getInt(Block), getInt(GridInput), level);
+        publishPanel(GridInputMarker, cell);
+        if (cell > 0 && getInt(PocketPickerTarget) == 1) {
+            const int stride = 2 * viewColumns(level) + 3;
+            publishPanel(PocketSeamPosition, (cell - 1) % stride);
+            publishPanel(PocketSeamRow, 1 + (cell - 1) / stride);
+        } else {
+            publishPanel(PocketSeamRow, 0);
+        }
     }
 
     void notifyCardValues(int cell)
@@ -1573,6 +1585,7 @@ private:
             publishPanel(GridSubcategoryMenu, 0);
             publishPanel(PocketPickerOpen, 0);
             publishPanel(PocketPickerTarget, 0);
+            publishPanel(PocketSeamRow, 0);
             pocketOwnsPicker_ = false;
         }
         const bool choosingSubcategory = getBool(GridSubcategoryMenu);
@@ -2937,7 +2950,6 @@ private:
             if (direction == Direction::Up) {
                 publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
                 runPicker(GridAdd);
-                refreshInputMarker();
                 target = 1;
             } else if (direction == Direction::Down) {
                 if (pocketCursor_[3] != SIZE_MAX) {
@@ -2959,6 +2971,7 @@ private:
                 pocketOwnsPicker_ = true;
                 refreshPocketLegend();
                 publishPanel(PocketPickerTarget, target);
+                refreshInputMarker();
                 publishPanel(PocketPickerOpen, 1);
             }
         } else if (direction != Direction::Center) {

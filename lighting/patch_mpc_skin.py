@@ -178,12 +178,12 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False, *, visible=()
 
 def pocket_cursor(editor, handles):
     for level, grid in enumerate((DETAIL, OVERVIEW, COMPACT)):
-        width, height = grid.card_width, grid.row_pitch
+        width, height = grid.card_width, grid.height
         asset = f"schema-pocket-cursor-{level}.png"
         image = Image.new("RGBA", (width, height))
         draw = ImageDraw.Draw(image)
         for x, dx in ((7, 1), (width - 8, -1)):
-            for y, dy in ((16 if grid == DETAIL else 12, 1), (grid.bottom_y - 4, -1)):
+            for y, dy in ((grid.body_top + 7, 1), (height - 2 - 7, -1)):
                 draw.line([(x, y + 10 * dy), (x, y), (x + 10 * dx, y)], fill="#e4c9ff", width=3)
         image.save(folder / asset)
         for row in range(grid.rows):
@@ -195,6 +195,35 @@ def pocket_cursor(editor, handles):
                            handles["Pocket cursor cell"], "", image=asset,
                            visible=((handles["Overview"], level, 3),
                                     (handles["Pocket cursor cell"], cell, 43)))
+
+
+def pocket_input_seams(editor, handles):
+    width, height = 777, 24
+    frames = 2 * COMPACT.columns + 3
+    row_handle, position_handle = handles["Pocket seam row"], handles["Pocket seam position"]
+    images = {}
+    for direction in ("gap", "left", "right"):
+        with Image.open(folder / f"schema-input-{direction}.png") as image:
+            images[direction] = image.convert("RGBA")
+    for level, grid in enumerate((DETAIL, OVERVIEW, COMPACT)):
+        edge = 2 * grid.columns
+        asset = f"schema-pocket-seam-{level}.png"
+        strip = Image.new("RGBA", (width, frames * height))
+        for position in range(edge + 3):
+            if position == edge + 1:
+                x, direction = STACK_LEFT + 9, "left"
+            elif position == edge + 2:
+                x, direction = STACK_LEFT + grid.columns * grid.column_pitch - 16, "right"
+            else:
+                x = STACK_LEFT + (position * grid.column_pitch - (grid.column_pitch - grid.card_width)) // 2
+                direction = "gap"
+            strip.paste(images[direction], (x - 18, position * height))
+        strip.save(folder / asset)
+        for row in range(grid.rows):
+            y = grid.first_y + row * grid.row_pitch + grid.body_top - height
+            editor.add(f"Pocket seam row {level} {row + 1}", (0, y, width, height), row_handle,
+                       strip=(asset, position_handle, frames),
+                       visible=((handles["Overview"], level, 3), (row_handle, row + 1, COMPACT.rows + 1)))
 
 
 def pocket_page(session, handles, bounds):
@@ -422,19 +451,22 @@ def stack_tab(tab):
     pocket_target = handles["Pocket picker target"]
     pocket_open = handles["Pocket picker open"]
     no_pocket_picker = (pocket_open, 0, 2)
-    add("Pocket mini action", (419, 594, 214, 32), handles["Pocket action"],
-        visible=((connected, 1, 2), no_pocket_picker), size=17)
-    pocket_grid(editor, handles, (644, 521, 24, 24, 3), visible=(no_pocket_picker,))
     pocket_cursor(editor, handles)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))
+    pocket_guide = (*pane, (connected, 1, 2))
+    add("Pocket mini action", (950, 19, 184, 34), handles["Pocket action"],
+        visible=pocket_guide, size=20)
+    pocket_grid(editor, handles, (1144, 14, 24, 24, 3), visible=pane)
     editor.fold_control(handles, (*pane, (90, 0, 2), (94, 0, 2)), (796, 552, 162, 50))
     for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only), (COMPACT, compact_only)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
     add("Selection heading", (796, 18, 444, 50), 62, "Selected block", visible=pane)
-    add("Selection", (796, 70, 444, 60), 62, visible=pane, size=48.0)
-    add("Host tempo", (1047, 16, 193, 50), 181, visible=pane, size=24.0)
+    add("Selection", (796, 70, 444, 60), 62, visible=(*pane, (connected, 0, 2)), size=48.0)
+    add("Selection with Pocket", (796, 62, 348, 60), 62, visible=pocket_guide, size=43)
+    add("Host tempo", (1047, 16, 193, 50), 181, visible=(*pane, (connected, 0, 2)), size=24.0)
+    add("Host tempo with Pocket", (526, 594, 215, 32), 181, visible=pocket_guide, size=21)
     editable = (*pane, (83, 1, 2))
     moving = (*pane, (90, 1, 2))
     add("Property caption", (796, 134, 160, 46), 81, "Q2   Property", visible=pane)
@@ -550,21 +582,20 @@ def stack_tab(tab):
     pocket_picker = ((172, 1, 2), (pocket_open, 1, 2), (connected, 1, 2))
     for target, title in enumerate(("Add input", "Insert below", "Exchange block", "Add on left", "Add on right"), 1):
         visible = (*pocket_picker, (pocket_target, target, 6))
-        add(f"Pocket picker {title}", (796, 14, 444, 51), 63, title, visible=visible, size=38,
+        add(f"Pocket picker {title}", (796, 12, 223, 44), 63, title, visible=visible, size=34,
             text_colour="ffc4a6f3")
-    add("Pocket picker block", (796, 67, 444, 43), 62, visible=pocket_picker, size=31)
-    add("Pocket picker page", (1047, 116, 193, 34), handles["Pocket guide detail"],
+    add("Pocket picker block", (1019, 12, 229, 44), 62, visible=pocket_picker, size=28)
+    add("Pocket picker page", (1047, 55, 193, 34), handles["Pocket guide detail"],
         visible=pocket_picker, size=23)
     for filtering, prompt in enumerate(("Press a pad to choose a block", "Choose a subcategory")):
-        add(f"Pocket picker prompt {filtering}", (796, 116, 268, 34), 63, prompt,
+        add(f"Pocket picker prompt {filtering}", (796, 55, 268, 34), 63, prompt,
             visible=(*pocket_picker, (subcategories, filtering, 2)), size=19)
-    pocket_grid(editor, handles, (796, 158, 106, 97, 6), "Choose", full=True,
+    pocket_grid(editor, handles, (805, 96, 106, 97, 6), "Choose", full=True,
                 visible=pocket_picker, center_labels=True)
     for filtering, label in enumerate(("Cancel", "Back")):
-        add(f"Pocket picker {label}", (1091, 571, 149, 37), 66, label, "Toggle Switch",
+        add(f"Pocket picker {label}", (1099, 510, 149, 37), 66, label, "Toggle Switch",
             visible=(*pocket_picker, (subcategories, filtering, 2)), size=21, centered=True)
-    for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only), (COMPACT, compact_only)):
-        editor.input_marker(grid, handles["Selected input marker"], (*pocket_picker, (pocket_target, 1, 6), *view))
+    pocket_input_seams(editor, handles)
 
     # Replace the inspector while choosing a fixture and keep the graph in view.
     for control in controls:
