@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 
+from camera_finalize import finalize_camera
 from midi_archive import MidiArchive
 from midi_device_capture import discover
 from remote_control import RecorderRemote
@@ -323,13 +324,17 @@ class Recorder:
 
     def stop_adopted_camera(self):
         pid = pid_from(self.folder, "c922")
-        if not alive(pid):
+        if pid is None:
             return
-        script = HERE/"stop_adopted_camera.ps1"
-        result = subprocess.run(["powershell.exe", "-NoProfile", "-File", str(script), "-CapturePid", str(pid),
-                                 "-Folder", str(self.folder)], capture_output=True, text=True, timeout=35)
-        if result.returncode:
-            self.errors["c922"] = result.stderr.strip() or "Existing camera recording needs manual stop"
+        try:
+            if alive(pid):
+                script = HERE/"stop_adopted_camera.ps1"
+                subprocess.run(["powershell.exe", "-NoProfile", "-File", str(script), "-CapturePid", str(pid),
+                                "-Folder", str(self.folder)], capture_output=True, text=True, timeout=35, check=True)
+            finalize_camera(self.folder)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            detail = getattr(error, "stderr", "") or str(error)
+            self.errors["c922"] = detail.strip()
 
     def status(self):
         with self.lock:
@@ -346,6 +351,8 @@ class Recorder:
                     progress, age = recent_progress(self.folder, name)
                     process = self.processes.get(name)
                     running = process.poll() is None if process else alive(pid_from(self.folder, name))
+                    if name == "c922" and not (self.folder/filename).exists() and (self.folder/"c922-finalized.mkv").is_file():
+                        filename = "c922-finalized.mkv"
                     if name == "mpc" and (self.folder/"mpc-timed-progress.txt").exists():
                         filename = "mpc-screen-timed.mkv"
                     if name == "zoom" and progress.get("file") == "zoom-l6-multitrack-float32.wav":
@@ -382,8 +389,12 @@ class Recorder:
                             if details:
                                 self.errors[name] = details[-1][:200]
                     size = int(progress.get("total_size") or progress.get("bytes") or 0)
-                    if path.exists():
-                        size = max(size, path.stat().st_size)
+                    try:
+                        file_size = path.stat().st_size
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        size = file_size if filename == "c922-finalized.mkv" else max(size, file_size)
                 else:
                     progress, size, state = {}, 0, "Ready"
                 rows.append({"id": name, "label": label, "file": filename, "state": state, "bytes": size,

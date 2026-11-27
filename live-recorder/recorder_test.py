@@ -8,6 +8,16 @@ from recorder import Recorder
 
 
 class RecorderTests(unittest.TestCase):
+    def test_camera_status_reports_the_finalized_path_after_cleanup(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder/"c922-finalized.mkv").write_bytes(b"saved")
+            recorder = Recorder(folder, folder, Path("unused"))
+            recorder.stopped = 1
+            source = next(row for row in recorder.status()["sources"] if row["id"] == "c922")
+            self.assertEqual((source["file"], source["state"], source["bytes"]),
+                             ("c922-finalized.mkv", "Saved", 5))
+
     def test_adopt_keeps_markers_and_uses_the_take_clock_for_late_midi(self):
         with tempfile.TemporaryDirectory() as root:
             folder = Path(root)
