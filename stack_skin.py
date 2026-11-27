@@ -689,6 +689,10 @@ class StackSkin:
                 strip=("schema-field-position.png", cursor, 65), scrub=True)
 
 
+def stack_qlinks(bank):
+    return {f"Q-Link {knob}": handle for knob, handle in enumerate((*bank, *([-1] * 12)), 1)}
+
+
 def macro_tab(tab, folder, definitions, handles):
     controls = tab["componentDefinition"]["componentsData"]
     width, height = 280, 146

@@ -5,7 +5,7 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lighting.scene_skin import fixture_pages
-from stack_skin import COMPACT, StackSkin
+from stack_skin import COMPACT, StackSkin, stack_qlinks
 
 
 class Handles(dict):
@@ -15,6 +15,12 @@ class Handles(dict):
 
 
 class NativeSkinTest(unittest.TestCase):
+    def test_session_stack_assigns_only_the_first_qlink_page(self):
+        bank = (174, 134, 82, 176)
+        mapping = stack_qlinks(bank)
+        self.assertEqual(list(mapping.values()), [*bank, *([-1] * 12)])
+        self.assertEqual(list(mapping), [f"Q-Link {index}" for index in range(1, 17)])
+
     def test_grouped_ruler_has_one_visibility_gate_per_count_and_keeps_each_label(self):
         controls, definitions = [], []
         skin = StackSkin(controls, definitions, {"version": 2})

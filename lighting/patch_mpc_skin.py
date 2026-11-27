@@ -8,7 +8,7 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from stack_skin import (macro_tab, CATEGORIES, COMPACT, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
+from stack_skin import (macro_tab, stack_qlinks, CATEGORIES, COMPACT, DETAIL, OVERVIEW, PROPERTY_RULER_HEIGHT, PROPERTY_RULER_WIDTH,
                         STACK_LEFT, StackSkin, card_grid_art, grid_art, stack_controls_art)
 from scene_skin import fixture_pages
 
@@ -335,7 +335,7 @@ def stack_tab(tab):
     controls = tab["componentDefinition"]["componentsData"]
     master_bounds = controls[0]["bounds"]
     controls.clear()
-    tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["786 8 464 600"]
+    tab["qlinkBoundsData"] = ["786 8 464 600"]
     grid_art(folder)
     card_grid_art(folder, fonts, DETAIL)
     card_grid_art(folder, fonts, OVERVIEW)
@@ -759,8 +759,8 @@ if session_probe:
     stack_index = next(tab["fnKeyIndex"] + 1 for tab in tabs if tab["tabName"] == "Stack")
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
-            entry["Q-Links"] = {f"Q-Link {index}": -1 for index in range(1, 17)}
-            entry["Q-Links"].update({"Q-Link 13": 174, "Q-Link 14": 134, "Q-Link 15": 82, "Q-Link 16": 176})
+            entry["Bank Direction"] = "Row"
+            entry["Q-Links"] = stack_qlinks((174, 134, 82, 176))
         elif entry["Tab"] == props["fnKeyIndex"] + 1:
             entry["SubTab"] = 2
         elif entry["Tab"] == macro_original_key + 1:
