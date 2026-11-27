@@ -146,6 +146,7 @@ const $ = id => document.getElementById(id);
 const grid = SchemaStackLayout;
 const printed = [13,14,15,16,9,10,11,12,5,6,7,8,1,2,3,4];
 const modeLabels = {stack:'Stack', author:'Author', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder', looks:'Looks'};
+const modeKeys = {3:['stack','author'],7:['fixtures','looks'],11:['parameters','recorder']};
 const fixtures = ['Key dimmer','Back pixels','Wash','Desk RGB','Fill'];
 const properties = [
   {label:'Dim · Amount',name:'Amount',min:0,max:1,value:.35},
@@ -568,8 +569,8 @@ function press(index, physical=false) {
     state.page = (state.page+(shifted()?-1:1)+pages())%pages();
     if (state.mode==='looks') {looks.page=state.page;looks.replacement=null;}
     if (pages()>1) report(modeLabels[state.mode]+' page '+(state.page+1)+' of '+pages()+'.');
-  } else if (index%4 === 3) {
-    setMode(index === 3 ? (shifted()?'looks':state.mode==='stack'?'author':'stack') : index === 7 ? 'fixtures' : shifted() ? 'recorder' : 'parameters');
+  } else if (modeKeys[index]) {
+    setMode(modeKeys[index][Number(shifted())]);
   } else if (state.mode==='author') {
     authorPad(index);
   } else if (state.mode==='looks') {
@@ -619,16 +620,15 @@ function padInfo(index) {
   if (index === 13) return [shifted()?'Marker':'Record','',shifted()?colors.amber:colors.red,state.recording!==null,'control'];
   if (index === 14) return ['Stop','',state.recording!==null?colors.white:colors.dim,false,state.recording!==null?'control':'empty'];
   if (index === 15) return [pages()>1?(shifted()?'Page back':'Page'):'—','',pages()>1?colors.violet:colors.dim,false,pages()>1?'control':'empty'];
-  if (index%4 === 3) {
-    const mode = index===3?(shifted()?'looks':state.mode==='stack'?'author':'stack'):index===7?'fixtures':shifted()?'recorder':'parameters';
-    const sharesKey = index===3 ? ['stack','author','looks'].includes(state.mode) :
-      index===11 ? ['parameters','recorder'].includes(state.mode) : state.mode==='fixtures';
-    const active = sharesKey && (index!==11 || !shifted() || state.mode===mode);
-    const shownMode = active ? state.mode : mode;
-    const visibleMode = index===3 && shifted() ? 'looks':shownMode;
-    const hint = active && visibleMode!==mode ? 'Tap for '+modeLabels[mode] :
-      index===11&&shownMode==='parameters'&&!shifted() ? 'Shift · Recorder' : '';
-    return [modeLabels[visibleMode],hint,active?modeColors[visibleMode]:blend(modeColors[mode],colors.dim,.5),active,'mode'];
+  if (modeKeys[index]) {
+    const [base,alternate] = modeKeys[index];
+    const shiftHeld = shifted();
+    const shownMode = shiftHeld || state.mode===alternate ? alternate : base;
+    const active = shownMode===state.mode;
+    const hint = shownMode===base ? 'Shift · '+modeLabels[alternate] :
+      shiftHeld ? '' : 'Tap · '+modeLabels[base];
+    const color = modeColors[shownMode];
+    return [modeLabels[shownMode],hint,active?color:blend(color,colors.dim,.5),active,'mode'];
   }
   if (state.mode==='author') return authorPadInfo(index);
   if (state.mode==='looks') {
@@ -865,7 +865,7 @@ function render() {
     author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:showingLooks?'Capture and recall':'Transport controls';
   $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
     author ? ({graph:'The cross moves one grid cell. Hold Edit + Up to insert at the highlighted input.',picker:'Choose a category on the top row. Tap a lit block pad to confirm. PAD 3 cancels.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
-    state.mode==='stack'?'Select a block. Tap PAD 16 to author. Shift + PAD 16 opens Looks.':state.mode==='fixtures'?'Select the active fixture.':
+    state.mode==='stack'?'Select a block. Shift + PAD 16 opens Author.':state.mode==='fixtures'?'Select the active fixture. Shift + PAD 12 opens Looks.':
     showingLooks?'Tap a slot to recall. Hold Shift and tap an empty slot to capture.':'Record starts a demo take. Shift + Record adds a marker.';
   $('parameter-panel').hidden = !params;
   $('back-to-properties').hidden = !state.returnToProperties;

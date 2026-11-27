@@ -49,13 +49,13 @@ Use copies for the first release. A later **Link stack** action can let a group 
 
 | Gesture | Result |
 | --- | --- |
-| Shift + PAD 16 | Open Looks. PAD 16 alone still opens Stack |
+| Shift + PAD 12 | Open Looks. PAD 12 alone opens Fixtures |
 | Tap an occupied slot | Recall its assigned Look or apply its assigned Stack preset to the fixed destinations |
 | Shift + an empty slot | Capture the Look or Stack preset shown in the capture settings and assign it to that slot |
 | Shift + an occupied slot | Preview replacement. Repeat the same modified tap to confirm |
 | PAD 4 / Shift + PAD 4 | Next / previous slot page |
 
-Use the nine existing slots in physical order: 13–15, 9–11, 5–7. Keep PAD 12 for Fixtures, PAD 8 for Parameters, and the bottom row for Shift, Record, Stop and Page. The screen shows the capture kind, scope and assigned names. Default quick capture to Look and display its exact scope. The next available default name is editable on the MPC or in Studio.
+Use the nine existing slots in physical order: 13–15, 9–11, 5–7. The three right-side keys pair Stack with Author, Fixtures with Looks, and Parameters with Recorder. The bottom row handles Shift, Undo, and Page in Looks. The screen shows the capture kind, scope and assigned names. Default quick capture to Look and display its exact scope. The next available default name is editable on the MPC or in Studio.
 
 Use dim gray for empty, violet for saved, mint for the last successful recall, slow amber for pending replacement, and a short red flash for a rejected action. Show the reason on screen. Cancel pending replacement on timeout, mode change, or another slot press. Pad RGB reflects Schéma slot state. Verified USB updates preserve the Pocket’s note mapping. MPC USB host access and Bluetooth RGB still need hardware verification.
 
