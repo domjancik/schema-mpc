@@ -6,6 +6,7 @@
 <style>
   :root{color-scheme:dark;--page:#111716;--panel:#19211e;--field:#121b17;--line:#35463d;--text:#e1eae3;--muted:#a0b2a6;--mint:#72dec2;--violet:#b79ef3;--amber:#ffc078}
   *{box-sizing:border-box}
+  [hidden]{display:none!important}
   body{margin:0;background:var(--page);color:var(--text);font:16px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
   main{max-width:1120px;margin:auto;padding:44px 24px}
   header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
@@ -65,6 +66,12 @@
   .stack-cursor{fill:#70adff22;stroke:#70adff;stroke-width:3;stroke-dasharray:7 4}
   .stack-input{fill:#ffc07855}
   .stack-insert{stroke:#ffc078;stroke-width:6;stroke-linecap:round}
+  .look-fields{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:9px 0}
+  .look-fields label{display:grid;gap:4px;font-size:13px}
+  .look-fields input{min-width:0;border:1px solid var(--line);border-radius:7px;background:var(--field);color:var(--text);padding:8px 10px}
+  .look-fixtures{margin:10px 0;display:grid;gap:4px}
+  .look-fixtures label{display:flex;align-items:center;gap:8px;font-size:13px}
+  .look-fixtures small{margin-left:auto;max-width:45%;text-align:right}
   .usb{display:grid;justify-items:end;gap:5px;text-align:right}
   @media(max-width:760px){main{padding:23px 12px}.layout{grid-template-columns:1fr;gap:12px}.deck,.inspector{padding:12px}.pad{min-height:67px}.pads{gap:6px}.pad-label{font-size:12px}}
   @media(prefers-reduced-motion:no-preference){.pad{transition:background .10s,border-color .10s,transform .08s}}
@@ -83,6 +90,32 @@
       <div class="inspector-header"><h2 id="mode-name"></h2><span class="badge" id="fixture"></span></div>
       <p class="readout" id="selection"></p>
       <p class="muted" id="hint"></p>
+      <div class="section" id="looks-panel" hidden>
+        <h2>Capture</h2>
+        <div class="look-fields">
+          <label>Type<select id="look-kind"><option value="look">Look</option><option value="stack">Stack preset</option></select></label>
+          <label>Name<input id="look-title" maxlength="32" placeholder="Automatic name"></label>
+        </div>
+        <p class="muted" id="look-capture-scope"></p>
+        <div class="assign">
+          <button class="action" id="look-capture">Save to library</button>
+          <button class="action" id="look-front">Front lights</button>
+          <button class="action" id="look-all">All fixtures</button>
+        </div>
+        <div class="look-fixtures" id="look-fixtures"></div>
+        <div class="section">
+          <label class="field">Saved looks and presets<select id="look-library"></select></label>
+          <div class="look-fields" id="look-preset-options" hidden>
+            <label>Destination layer<select id="look-layer"><option value="0">Layer 1</option><option value="1">Layer 2</option></select></label>
+            <label>Tap source<select id="look-tap"><option value="fixture">Keep each fixture’s Tap</option><option value="preset">Use preset’s Tap</option></select></label>
+          </div>
+          <p class="muted" id="look-preview"></p>
+          <div class="assign">
+            <button class="action" id="look-apply">Apply</button>
+            <button class="action" id="look-assign" aria-pressed="false">Assign to pad</button>
+          </div>
+        </div>
+      </div>
       <div class="section" id="author-panel" hidden>
         <div class="row"><h2 id="author-title"></h2><small id="author-scope"></small></div>
         <div id="stack-viewport"><svg id="stack-grid" aria-label="Schéma stack grid"></svg></div>
@@ -112,7 +145,7 @@
 const $ = id => document.getElementById(id);
 const grid = SchemaStackLayout;
 const printed = [13,14,15,16,9,10,11,12,5,6,7,8,1,2,3,4];
-const modeLabels = {stack:'Stack', author:'Author', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder'};
+const modeLabels = {stack:'Stack', author:'Author', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder', looks:'Looks'};
 const fixtures = ['Key dimmer','Back pixels','Wash','Desk RGB','Fill'];
 const properties = [
   {label:'Dim · Amount',name:'Amount',min:0,max:1,value:.35},
@@ -138,7 +171,7 @@ const sample = () => children('Dim',[
   children('Clamp',[children('Add')])
 ],[0]);
 const colors = {mint:'#72dec2',violet:'#b79ef3',amber:'#ffc078',dim:'#0c110f',green:'#4c907b',red:'#e36162',white:'#dce8e2'};
-const modeColors = {stack:colors.mint,author:'#70adff',fixtures:'#eac064',parameters:colors.violet,recorder:colors.red};
+const modeColors = {stack:colors.mint,author:'#70adff',fixtures:'#eac064',parameters:colors.violet,recorder:colors.red,looks:'#f08fce'};
 const state = {
   mode:'stack', page:0, fixture:0, mapNext:false, focus:0, held:null,
   latched:null, shift:false, keyboardShift:false, hardwareShift:false, bindings:new Map([[0,0],[1,1],[3,3]]),
@@ -147,6 +180,15 @@ const state = {
 };
 state.root = state.node = sample();
 state.cursor = grid.forNode(state.root,state.node.id);
+const rig = fixtures.map((name,index)=>({name,tap:index+1,layers:[]}));
+rig[0].layers[0] = state.root;
+for (const [index,name] of ['Gain','Color','Dim','AttackDecay'].entries()) rig[index+1].layers[0] = children(name);
+const looks = {library:[],slots:{},targets:new Set([0,1,2]),page:0,last:null,
+  replacement:null,assigning:null,undo:null};
+try {
+  const saved = JSON.parse(localStorage.getItem('pocket-demo-looks-v1')||'null');
+  if (saved) Object.assign(looks,{library:saved.library,slots:saved.slots});
+} catch {}
 const shifted = () => state.shift || state.keyboardShift || state.hardwareShift;
 const activeSlot = () => state.held ?? state.latched;
 const slotFor = index => Math.floor(index/4)*3+index%4;
@@ -158,12 +200,157 @@ const padForSlot = slot => printed[Math.floor(slot/3)*4+slot%3];
 const flatten = (node=state.root,depth=0,parent=null) => [
   {node, depth, parent}, ...node.children.flatMap(child=>flatten(child,depth+1,node))
 ];
-const pages = () => state.mode === 'stack' ? Math.ceil(flatten().length/9) : 1;
+const pages = () => state.mode === 'stack' ? Math.ceil(flatten().length/9) : state.mode==='looks'?2:1;
 
 function setMode(mode) {
   Object.assign(state, {mode,page:0,held:null,latched:null,mapNext:false,modifier:null,picker:null,
     author:'graph',returnToProperties:false});
+  if (mode==='looks') {
+    state.page = looks.page;
+    saveFocusedStack();
+  }
+  looks.replacement = looks.assigning = null;
   report(modeLabels[mode]+' selected.');
+}
+
+function saveFocusedStack() {
+  rig[state.fixture].layers[0] = state.root;
+}
+
+function focusFixture(index) {
+  state.fixture = index;
+  state.root = rig[index].layers[0] || children('Dim',[],[newProperty({label:'Dim · Amount',name:'Amount',min:0,max:1,value:.35})]);
+  chooseNode(state.root,0);
+  state.undo = [];
+}
+
+function newProperty(property) {
+  properties.push(structuredClone(property));
+  return properties.length-1;
+}
+
+function stackSnapshot(node) {
+  return node && {name:node.name,props:node.props.map(id=>structuredClone(properties[id])),
+    children:node.children.map(stackSnapshot),tap:node.tap};
+}
+
+function restoreStack(node) {
+  return node && Object.assign(children(node.name,node.children.map(restoreStack),node.props.map(newProperty)),{tap:node.tap});
+}
+
+function saveLooks() {
+  try {localStorage.setItem('pocket-demo-looks-v1',JSON.stringify({library:looks.library,slots:looks.slots}));} catch {}
+}
+
+const selectedTargets = () => [...looks.targets].sort((a,b)=>a-b);
+const savedLook = () => looks.library.find(item=>item.id===$('look-library').value);
+const layerIndex = () => Number($('look-layer').value);
+const slotAt = index => state.page*9+slotFor(index);
+
+function capturePlan(item) {
+  if (item.type==='look') return {id:item.id,targets:[...new Set(item.entries.map(entry=>entry.fixture))]};
+  return {id:item.id,targets:selectedTargets(),layer:layerIndex(),tap:$('look-tap').value};
+}
+
+function captureLook() {
+  saveFocusedStack();
+  const type = $('look-kind').value;
+  const targets = selectedTargets();
+  if (type==='look'&&!targets.length) {report('Select at least one fixture.');return null;}
+  const serial = looks.library.filter(item=>item.type===type).length+1;
+  const item = {id:crypto.randomUUID(),type,
+    name:$('look-title').value.trim()||(type==='look'?'Look ':'Stack ')+serial};
+  if (type==='look') {
+    item.entries = targets.flatMap(fixture=>[0,1].map(layer=>({
+      fixture,layer,stack:stackSnapshot(rig[fixture].layers[layer])
+    })));
+  } else {
+    item.stack = stackSnapshot(state.root);
+    item.tap = state.root.tap ?? rig[state.fixture].tap;
+  }
+  looks.library.push(item);
+  saveLooks();
+  $('look-title').value = '';
+  renderLookLibrary(item.id);
+  return item;
+}
+
+function applyLook(plan,slot=null) {
+  const item = looks.library.find(entry=>entry.id===plan.id);
+  if (!item||!plan.targets.length||plan.targets.some(index=>!rig[index])) {
+    report('Apply rejected. Check the selected fixtures and saved item.');
+    return;
+  }
+  saveFocusedStack();
+  const entries = item.type==='look'?item.entries:plan.targets.map(fixture=>({
+    fixture,layer:plan.layer,stack:item.stack,tap:plan.tap==='fixture'?rig[fixture].tap:item.tap
+  }));
+  const prepared = entries.map(entry=>{
+    const stack = restoreStack(entry.stack);
+    if (stack&&entry.tap!==undefined) stack.tap = entry.tap;
+    return {...entry,stack};
+  });
+  looks.undo = {bindings:[...state.bindings],
+    entries:entries.map(({fixture,layer})=>({fixture,layer,stack:rig[fixture].layers[layer]}))};
+  for (const {stack} of looks.undo.entries) {
+    if (stack) for (const {node} of flatten(stack)) clearNodeBindings(node);
+  }
+  for (const {fixture,layer,stack} of prepared) rig[fixture].layers[layer] = stack;
+  if (entries.some(entry=>entry.fixture===state.fixture&&entry.layer===0)) focusFixture(state.fixture);
+  looks.last = slot;
+  report(item.name+' applied to '+plan.targets.length+' fixture'+(plan.targets.length===1?'':'s')+'.');
+}
+
+function undoLooks() {
+  if (!looks.undo) return;
+  state.bindings = new Map(looks.undo.bindings);
+  for (const {fixture,layer,stack} of looks.undo.entries) rig[fixture].layers[layer] = stack;
+  if (looks.undo.entries.some(entry=>entry.fixture===state.fixture&&entry.layer===0)) focusFixture(state.fixture);
+  looks.undo = null;
+  looks.last = null;
+  report('Previous fixture stacks restored.');
+}
+
+function lookPad(slot) {
+  const assigned = looks.slots[slot];
+  if (looks.replacement?.slot!==slot) looks.replacement = null;
+  if (looks.assigning) {
+    const plan = looks.assigning;
+    if (assigned && !confirmReplacement(slot)) return;
+    looks.slots[slot] = plan;
+    looks.assigning = null;
+    saveLooks();
+    report('Assigned '+looks.library.find(item=>item.id===plan.id).name+'.');
+  } else if (shifted()) {
+    if (!looks.targets.size) {report('Select at least one fixture for this slot.');return;}
+    if (assigned && !confirmReplacement(slot)) return;
+    const item = captureLook();
+    if (!item) return;
+    looks.slots[slot] = capturePlan(item);
+    saveLooks();
+    report(item.name+' captured and assigned.');
+  } else if (assigned) {
+    looks.replacement = null;
+    applyLook(assigned,slot);
+  } else report('Hold Shift and tap this empty slot to capture.');
+}
+
+function confirmReplacement(slot) {
+  if (looks.replacement?.slot===slot) {
+    looks.replacement = null;
+    return true;
+  }
+  const pending = {slot};
+  looks.replacement = pending;
+  report('Tap this slot again to replace its assignment.');
+  setTimeout(()=>{
+    if (looks.replacement===pending) {
+      looks.replacement = null;
+      report('Replacement canceled.');
+      render();
+    }
+  },4000);
+  return false;
 }
 
 function backToProperties() {
@@ -242,7 +429,7 @@ function applyBlock() {
     next.children = type==='wrap'?[old]:old.children;
     if (type==='exchange') clearNodeBindings(old);
     if (parent) parent.children[position] = next;
-    else state.root = next;
+    else {next.tap = old.tap;state.root = next;}
   }
   chooseNode(next);
   Object.assign(state,{author:'graph',modifier:null,picker:null});
@@ -263,6 +450,7 @@ function removeBlock() {
     chooseNode(parent);
   } else {
     state.root = node.children[0];
+    state.root.tap = node.tap ?? state.root.tap;
     chooseNode(state.root);
   }
   state.modifier = null;
@@ -374,14 +562,18 @@ function press(index, physical=false) {
   } else if (index === 13 || index === 14) {
     if (state.mode==='author') authorPad(index);
     if (state.mode==='recorder') index===13?record():stop();
+    if (state.mode==='looks' && index===13) undoLooks();
     if (index===14 && state.returnToProperties) backToProperties();
   } else if (index === 15) {
     state.page = (state.page+(shifted()?-1:1)+pages())%pages();
-    if (pages()>1) report('Stack page '+(state.page+1)+' of '+pages()+'.');
+    if (state.mode==='looks') {looks.page=state.page;looks.replacement=null;}
+    if (pages()>1) report(modeLabels[state.mode]+' page '+(state.page+1)+' of '+pages()+'.');
   } else if (index%4 === 3) {
-    setMode(index === 3 ? (state.mode==='stack'?'author':'stack') : index === 7 ? 'fixtures' : shifted() ? 'recorder' : 'parameters');
+    setMode(index === 3 ? (shifted()?'looks':state.mode==='stack'?'author':'stack') : index === 7 ? 'fixtures' : shifted() ? 'recorder' : 'parameters');
   } else if (state.mode==='author') {
     authorPad(index);
+  } else if (state.mode==='looks') {
+    lookPad(slotAt(index));
   } else {
     const slot = slotFor(index);
     const item = state.page*9+slot;
@@ -402,7 +594,7 @@ function press(index, physical=false) {
       if (!shifted()) chooseNode(node);
       report(shifted() ? 'Alternate selection · '+node.name : 'Selected '+node.name+'.');
     } else if (state.mode === 'fixtures' && fixtures[item]) {
-      if (!shifted()) {state.fixture=item;chooseNode(state.root);}
+      if (!shifted()) {saveFocusedStack();focusFixture(item);}
       report(shifted() ? 'Alternate selection · '+fixtures[item] : 'Selected '+fixtures[item]+'.');
     }
   }
@@ -422,21 +614,31 @@ function padInfo(index) {
   if (state.mode==='author' && index===13) return ['Undo','',state.undo.length?colors.amber:colors.dim,false,state.undo.length?'control':'empty'];
   if (state.mode==='author' && index===14) return ['Back','',colors.green,false,'control'];
   if (state.returnToProperties && index===14) return ['Back','Properties',modeColors.author,false,'control'];
+  if (state.mode==='looks' && index===13 && looks.undo) return ['Undo','Last Apply',colors.amber,false,'control'];
   if (state.mode!=='recorder' && (index===13||index===14)) return ['—','',colors.dim,false,'empty'];
   if (index === 13) return [shifted()?'Marker':'Record','',shifted()?colors.amber:colors.red,state.recording!==null,'control'];
   if (index === 14) return ['Stop','',state.recording!==null?colors.white:colors.dim,false,state.recording!==null?'control':'empty'];
   if (index === 15) return [pages()>1?(shifted()?'Page back':'Page'):'—','',pages()>1?colors.violet:colors.dim,false,pages()>1?'control':'empty'];
   if (index%4 === 3) {
-    const mode = index===3?(state.mode==='stack'?'author':'stack'):index===7?'fixtures':shifted()?'recorder':'parameters';
-    const sharesKey = index===3 ? ['stack','author'].includes(state.mode) :
+    const mode = index===3?(shifted()?'looks':state.mode==='stack'?'author':'stack'):index===7?'fixtures':shifted()?'recorder':'parameters';
+    const sharesKey = index===3 ? ['stack','author','looks'].includes(state.mode) :
       index===11 ? ['parameters','recorder'].includes(state.mode) : state.mode==='fixtures';
     const active = sharesKey && (index!==11 || !shifted() || state.mode===mode);
     const shownMode = active ? state.mode : mode;
-    const hint = active && shownMode!==mode ? 'Tap for '+modeLabels[mode] :
+    const visibleMode = index===3 && shifted() ? 'looks':shownMode;
+    const hint = active && visibleMode!==mode ? 'Tap for '+modeLabels[mode] :
       index===11&&shownMode==='parameters'&&!shifted() ? 'Shift · Recorder' : '';
-    return [modeLabels[shownMode],hint,active?modeColors[shownMode]:blend(modeColors[mode],colors.dim,.5),active,'mode'];
+    return [modeLabels[visibleMode],hint,active?modeColors[visibleMode]:blend(modeColors[mode],colors.dim,.5),active,'mode'];
   }
   if (state.mode==='author') return authorPadInfo(index);
+  if (state.mode==='looks') {
+    const slot = slotAt(index);
+    const item = looks.library.find(entry=>entry.id===looks.slots[slot]?.id);
+    const pending = looks.replacement?.slot===slot;
+    const last = looks.last===slot;
+    return [item?.name||'Empty',pending?'Tap again':last?'Recalled':item?.type==='stack'?'Stack preset':item?'Look':'Shift · Capture',
+      pending?colors.amber:last?colors.mint:item?colors.violet:colors.dim,pending||last,item?'slot':'empty'];
+  }
   const slot = slotFor(index);
   if (state.mode === 'parameters') {
     const prop = mapped(slot);
@@ -607,6 +809,40 @@ function renderTake() {
   $('markers').textContent = state.markers+(state.markers===1?' marker':' markers');
 }
 
+function renderLookLibrary(id=$('look-library').value) {
+  const select = $('look-library');
+  select.replaceChildren(new Option('Choose saved content…',''),
+    ...looks.library.map(item=>new Option(item.name+' · '+(item.type==='stack'?'Stack preset':'Look'),item.id)));
+  select.value = id;
+}
+
+function renderLooks() {
+  const item = savedLook();
+  const plan = item && capturePlan(item);
+  const targets = plan?.targets || selectedTargets();
+  const isPreset = item?.type==='stack';
+  $('look-preset-options').hidden = !isPreset;
+  $('look-capture-scope').textContent = $('look-kind').value==='stack'
+    ? 'Capture the focused stack on '+rig[state.fixture].name+'.'
+    : 'Capture both layers of '+looks.targets.size+' selected fixtures.';
+  for (const input of $('look-fixtures').querySelectorAll('input')) {
+    const index = Number(input.value);
+    input.checked = looks.targets.has(index);
+    const fixture = rig[index];
+    const graph = index===state.fixture&&layerIndex()===0?state.root:fixture.layers[layerIndex()];
+    input.parentElement.querySelector('small').textContent = (graph?.name||'Empty')+' · Tap '+(graph?.tap??fixture.tap);
+  }
+  const existing = isPreset ? targets.filter(index=>rig[index].layers[plan.layer]).length : 0;
+  const summary = targets.map(index=>rig[index].name).join(', ');
+  $('look-preview').textContent = !item?'Save a Look or Stack preset to preview its targets.':
+    isPreset ? 'Layer '+(plan.layer+1)+' · '+existing+' replaced · '+(targets.length-existing)+' empty · '+summary :
+      'Saved fixture targets · '+summary;
+  $('look-apply').disabled = $('look-assign').disabled = !plan||!targets.length;
+  $('look-apply').textContent = 'Apply'+(plan?' to '+targets.length:'');
+  $('look-assign').textContent = looks.assigning?'Cancel assignment':'Assign to pad';
+  $('look-assign').setAttribute('aria-pressed',Boolean(looks.assigning));
+}
+
 function render() {
   for (const [index,button] of Array.from($('pads').children).entries()) {
     const [name,detail,led,active,role] = padInfo(index);
@@ -619,20 +855,24 @@ function render() {
   }
   const params = state.mode==='parameters';
   const author = state.mode==='author';
+  const showingLooks = state.mode==='looks';
   const prop = mapped(activeSlot()??state.focus);
   $('mode-name').textContent = modeLabels[state.mode];
   $('mode-name').style.setProperty('--mode-color',modeColors[state.mode]);
   $('fixture').textContent = fixtures[state.fixture];
-  $('page').textContent = state.mode==='stack'?'Page '+(state.page+1)+' / '+pages():'';
+  $('page').textContent = state.mode==='stack'||showingLooks?'Page '+(state.page+1)+' / '+pages():'';
   $('selection').textContent = params ? (prop?prop.label:'Choose a mapped pad') :
-    author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:'Transport controls';
+    author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:showingLooks?'Capture and recall':'Transport controls';
   $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
     author ? ({graph:'The cross moves one grid cell. Hold Edit + Up to insert at the highlighted input.',picker:'Choose a category on the top row. Tap a lit block pad to confirm. PAD 3 cancels.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
-    state.mode==='stack'?'Select a block. Tap PAD 16 to author.':state.mode==='fixtures'?'Select the active fixture.':'Record starts a demo take. Shift + Record adds a marker.';
+    state.mode==='stack'?'Select a block. Tap PAD 16 to author. Shift + PAD 16 opens Looks.':state.mode==='fixtures'?'Select the active fixture.':
+    showingLooks?'Tap a slot to recall. Hold Shift and tap an empty slot to capture.':'Record starts a demo take. Shift + Record adds a marker.';
   $('parameter-panel').hidden = !params;
   $('back-to-properties').hidden = !state.returnToProperties;
   $('author-panel').hidden = !author;
+  $('looks-panel').hidden = !showingLooks;
   if (author) renderAuthor();
+  if (showingLooks) renderLooks();
   if (params) refreshTargets();
   $('map').setAttribute('aria-pressed',state.mapNext);
   $('map').textContent = state.mapNext?'Cancel mapping':'Map next pad';
@@ -643,7 +883,9 @@ function render() {
   $('expression').disabled = $('pitch').disabled = activeSlot()===null || !prop;
   $('value').textContent = prop?formatted(prop):'';
   if (prop) $('expression').value = Math.round(pct(prop)*127);
-  $('legend').innerHTML = author ? '' : params
+  $('legend').innerHTML = author ? '' : showingLooks
+    ? '<span style="--key:#b79ef3">Saved</span><span style="--key:#72dec2">Recalled</span><span style="--key:#ffc078">Confirm replacement</span>'
+    : params
     ? '<span style="--key:#35463d">Unmapped</span><span style="--key:#b79ef3">Mapped · brightness follows value</span><span style="--key:#72dec2">Held</span>'
     : '<span style="--key:'+modeColors[state.mode]+'">Selected</span><span style="--key:'+blend(modeColors[state.mode],colors.dim,.54)+'">Available</span><span style="--key:#35463d">Empty</span>';
   renderTake();
@@ -678,6 +920,38 @@ for (const [index,number] of printed.entries()) {
 refreshTargets();
 $('map').onclick = () => {state.mapNext=!state.mapNext; report(state.mapNext?'Choose the destination Pocket pad.':'Mapping canceled.'); render();};
 $('back-to-properties').onclick = () => {backToProperties(); render();};
+for (const [index,fixture] of rig.entries()) {
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  input.type = 'checkbox';
+  input.value = index;
+  input.setAttribute('aria-label',fixture.name+' target');
+  input.onchange = () => {if (input.checked) looks.targets.add(index); else looks.targets.delete(index); render();};
+  label.append(input,fixture.name,document.createElement('small'));
+  $('look-fixtures').append(label);
+}
+renderLookLibrary();
+for (const [button,indices] of [['look-front',[0,1,2]],['look-all',rig.map((_,index)=>index)]]) {
+  $(button).onclick = () => {looks.targets=new Set(indices); render();};
+}
+for (const id of ['look-kind','look-library','look-layer','look-tap']) $(id).onchange = ()=>{looks.assigning=null; render();};
+$('look-capture').onclick = () => {
+  const item = captureLook();
+  if (item) report(item.name+' saved to the library.');
+  render();
+};
+$('look-apply').onclick = () => {
+  const item = savedLook();
+  if (item) applyLook(capturePlan(item));
+  render();
+};
+$('look-assign').onclick = () => {
+  const item = savedLook();
+  looks.assigning = looks.assigning||!item?null:capturePlan(item);
+  looks.replacement = null;
+  report(looks.assigning?'Tap the destination Pocket slot.':'Assignment canceled.');
+  render();
+};
 $('hold').onclick = () => {state.latched=state.latched===null?state.focus:null; render();};
 $('clear').onclick = () => {state.bindings.delete(state.focus); state.latched=null; report('Mapping cleared.'); render();};
 $('expression').oninput = event => setValue(Number(event.target.value)/127);
