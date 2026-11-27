@@ -88,6 +88,8 @@ Run `python multi/pad-pocket/demo_usb.py --probe C:/Users/magne/dev/scnq-schema/
 
 **PAD 16**, **PAD 12** and **PAD 8** open Stack, Fixtures and Parameters. Hold Shift for Author, Looks and Recorder on those same three pads.
 
+The small Pocket guide below the inspector mirrors all 16 pad colors and printed numbers. It shows the current mode and next action, briefly names the last pad pressed, and follows Shift and picker changes. In the USB demo, it disappears when the Pocket disconnects.
+
 Press **Shift + PAD 16** to open Author. The demo uses Schéma's shared stack layout and cursor. PAD 14, 6, 9 and 11 move one grid cell up, down, left and right, including between branches. PAD 10 shows the block under the cursor. On a wide block, the highlighted column identifies the input. Hold **PAD 13** and press Up to insert before that input, or press the center to exchange the block. In the picker, PAD 13–15 choose Create, Modify and Combine. The next two rows show the available blocks. Tap a lit block pad to confirm or PAD 3 to cancel. Hold **PAD 5** and press the center to remove a block while keeping its inputs. **PAD 2** undoes an authoring edit and restores the cursor.
 
 From Author, **PAD 7** opens Properties. Use left or right to choose one. Press the center to open Parameters with that property ready to assign, then tap a destination pad. **PAD 3** goes back to the same property, canceling a pending assignment or keeping a completed one. Dark pads are empty or unavailable. Mapped pads are violet, and a held mapping is mint. In the browser, tap the Edit or Remove pad once to latch it. The physical Pocket uses a hold. Record and Stop are available in Recorder mode, opened with **Shift + PAD 8**.
