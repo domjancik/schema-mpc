@@ -73,17 +73,22 @@
   .look-fixtures label{display:flex;align-items:center;gap:8px;font-size:13px}
   .look-fixtures small{margin-left:auto;max-width:45%;text-align:right}
   .usb{display:grid;justify-items:end;gap:5px;text-align:right}
-  .pocket-hint{display:flex;align-items:center;justify-content:flex-end;gap:12px;margin-top:12px}
+  .pocket-hint{display:flex;align-items:flex-end;justify-content:flex-end;gap:12px;margin-top:12px}
   .pocket-hint-copy{display:grid;gap:2px;text-align:right;font-size:12px;line-height:1.3}
   .pocket-hint-mode{color:var(--pocket-accent);font-weight:650}
   .pocket-hint-action{color:var(--muted);max-width:180px}
-  .pocket-hint-grid{display:grid;grid-template-columns:repeat(4,21px);gap:3px;flex:none}
-  .pocket-hint-cell{display:grid;place-items:center;height:21px;color:var(--text);
+  .pocket-hint-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(39px,1fr);
+    width:min(100%,212px);gap:3px;flex:none}
+  .pocket-hint-cell{display:flex;flex-direction:column;align-items:center;justify-content:space-between;
+    min-width:0;padding:3px 2px;text-align:center;color:var(--text);
     border:1px solid color-mix(in srgb,var(--mini-led),#35463d 50%);border-radius:3px;
-    background:color-mix(in srgb,var(--mini-led),var(--field) 67%);font:10px ui-monospace,Consolas,monospace}
+    background:color-mix(in srgb,var(--mini-led),var(--field) 67%)}
+  .pocket-hint-symbol{color:var(--mini-led);font-size:12px;line-height:1}
+  .pocket-hint-label{margin-top:auto;font-size:9px;line-height:1.1;overflow-wrap:anywhere}
   .pocket-hint-cell[data-empty="true"]{color:#75847c;background:var(--field);border-color:#35463d}
   .pocket-hint-cell[data-active="true"],.pocket-hint-cell[data-pressed="true"]{border-color:var(--mini-led)}
   .pocket-hint-cell[data-pressed="true"]{outline:1px solid var(--text);outline-offset:1px}
+  @media(max-width:470px){.pocket-hint{flex-wrap:wrap}.pocket-hint-copy{order:1;flex-basis:100%}}
   @media(max-width:760px){main{padding:23px 12px}.layout{grid-template-columns:1fr;gap:12px}.deck,.inspector{padding:12px}.pad{min-height:67px}.pads{gap:6px}.pad-label{font-size:12px}}
   @media(prefers-reduced-motion:no-preference){.pad{transition:background .10s,border-color .10s,transform .08s}}
 </style>
@@ -895,8 +900,24 @@ function pocketAction() {
   if (state.mode==='parameters') return state.mapNext ? 'Tap a pad to map' : 'Hold a mapped pad';
   if (state.mode==='looks') return looks.replacement ? 'Tap again to replace' : 'Shift + pad · Capture';
   if (state.mode==='fixtures') return 'Tap a fixture pad';
-  if (state.mode==='recorder') return 'PAD 2 · Record / Marker';
+  if (state.mode==='recorder') return 'Record · Shift for marker';
   return 'Tap a block pad';
+}
+
+const pocketSymbols = {
+  Stack:'▤',Author:'✎',Fixtures:'◇',Looks:'◆',Parameters:'◈',Recorder:'⏺',
+  Create:'+',Modify:'±',Combine:'⊕',Other:'◇',Subcategories:'≡',
+  Edit:'✎',Remove:'×',Back:'↶',Cancel:'×',Undo:'↶',Properties:'≡',
+  Shift:'⇧',Record:'⏺',Stop:'■',Marker:'⚑',Page:'›','Page back':'‹'
+};
+
+function pocketSymbol(name,detail,active,role) {
+  if (role==='empty') return '';
+  if (['↑','↓','←','→','●'].includes(detail)) return detail;
+  if (pocketSymbols[name]) return pocketSymbols[name];
+  if (detail==='Choose') return '+';
+  if (detail==='Filter') return '◇';
+  return active?'✓':'·';
 }
 
 function renderPocketHint() {
@@ -905,19 +926,21 @@ function renderPocketHint() {
   if (!pocketAvailable) return;
   hint.style.setProperty('--pocket-accent',modeColors[state.mode]);
   $('pocket-hint-mode').textContent = 'Pocket · '+modeLabels[state.mode]+(shifted()?' · Shift':'');
-  const action = lastPad&&lastPad.label!=='—'?'PAD '+printed[lastPad.index]+' · '+lastPad.label:pocketAction();
+  const action = lastPad&&lastPad.label!=='—'?lastPad.label:pocketAction();
   $('pocket-hint-action').textContent = action;
   const cells = $('pocket-hint-grid').children;
   const labels = [];
   for (const [index,cell] of Array.from(cells).entries()) {
-    const [name,,led,active,role] = padInfo(index);
-    const label = 'PAD '+printed[index]+' · '+(role==='empty'?'Unavailable':name);
+    const [name,detail,led,active,role] = padInfo(index);
+    const label = role==='empty'?'':name;
     cell.style.setProperty('--mini-led',led);
     cell.dataset.empty = role==='empty';
     cell.dataset.active = active;
     cell.dataset.pressed = state.pressed.has(index)||lastPad?.index===index;
-    cell.title = label;
-    labels.push(label);
+    cell.firstElementChild.textContent = pocketSymbol(name,detail,active,role);
+    cell.lastElementChild.textContent = label;
+    cell.title = label || 'Unavailable';
+    labels.push(cell.title);
   }
   $('pocket-hint-grid').setAttribute('aria-label',labels.join(', '));
 }
@@ -1035,7 +1058,11 @@ for (const [index,number] of printed.entries()) {
   $('pads').append(button);
   const mini = document.createElement('span');
   mini.className = 'pocket-hint-cell';
-  mini.textContent = number;
+  const symbol = document.createElement('span');
+  symbol.className = 'pocket-hint-symbol';
+  const hintLabel = document.createElement('span');
+  hintLabel.className = 'pocket-hint-label';
+  mini.append(symbol,hintLabel);
   $('pocket-hint-grid').append(mini);
 }
 refreshTargets();
