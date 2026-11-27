@@ -1,4 +1,4 @@
-"""Latch individual Zoom inputs into timestamped mono tracks on signal."""
+"""Latch Zoom mono inputs and stereo pairs into timestamped tracks on signal."""
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -8,8 +8,9 @@ import soundfile as sf
 
 @dataclass
 class InputTrack:
-    index: int
+    channels: tuple[int, ...]
     name: str
+    column: int
     history: deque = field(default_factory=deque)
     history_frames: int = 0
     segments: list = field(default_factory=list)
@@ -42,7 +43,18 @@ class ActivityTracks:
         self.rate = rate
         self.threshold = threshold
         self.preroll_frames = preroll_frames
-        self.inputs = [InputTrack(index, name) for index, name in channels.items()]
+        self.inputs = []
+        entries = list(channels.items())
+        column = 0
+        while column < len(entries):
+            index, name = entries[column]
+            following = entries[column+1:column+2]
+            if name.endswith(" L") and following == [(index+1, name[:-1]+"R")]:
+                self.inputs.append(InputTrack((index, index+1), name[:-2], column))
+                column += 2
+            else:
+                self.inputs.append(InputTrack((index,), name, column))
+                column += 1
         self.disabled = set()
         self.frames = 0
 
@@ -55,30 +67,42 @@ class ActivityTracks:
 
     def set_disabled(self, disabled):
         for track in self.inputs:
-            if track.index in disabled and track.index not in self.disabled:
+            if all(index in disabled for index in track.channels):
                 track.close()
                 track.history.clear()
                 track.history_frames = 0
+            else:
+                for side, index in enumerate(track.channels):
+                    if index in disabled and index not in self.disabled:
+                        for block in track.history:
+                            block[:, side] = 0
         self.disabled = set(disabled)
 
     def write(self, samples):
-        for track, channel in zip(self.inputs, samples.T):
-            if track.index not in self.disabled:
-                self.write_track(track, channel)
+        for track in self.inputs:
+            enabled = [index not in self.disabled for index in track.channels]
+            if not any(enabled):
+                continue
+            channel = samples[:, track.column:track.column+len(enabled)]
+            if not all(enabled):
+                channel = channel.copy()
+                channel[:, np.logical_not(enabled)] = 0
+            self.write_track(track, channel)
         self.frames += len(samples)
 
     def write_track(self, track, samples):
         if track.writer is None:
-            crossed = np.isfinite(samples) & (np.abs(samples) >= self.threshold)
+            crossed = (np.isfinite(samples) & (np.abs(samples) >= self.threshold)).any(axis=1)
             if not crossed.any():
                 track.remember(samples, self.preroll_frames)
                 return
             onset = int(crossed.argmax())
             track.remember(samples[:onset], self.preroll_frames)
             trigger_frame = self.frames + onset
-            filename = f"zoom-ch{track.index:02d}-part{len(track.segments)+1:02d}.wav"
+            channel_label = "-".join(f"{index:02d}" for index in track.channels)
+            filename = f"zoom-ch{channel_label}-part{len(track.segments)+1:02d}.wav"
             track.writer = sf.SoundFile(self.folder/filename, mode="x", samplerate=self.rate,
-                                        channels=1, format="RF64", subtype="FLOAT")
+                                        channels=len(track.channels), format="RF64", subtype="FLOAT")
             track.segments.append({"file": filename, "start_frame": trigger_frame-track.history_frames,
                                    "trigger_frame": trigger_frame, "frames": 0})
             for block in track.history:
@@ -95,8 +119,9 @@ class ActivityTracks:
 
     def snapshot(self):
         return [
-            {"index": track.index, "name": track.name, "segments": [dict(s) for s in track.segments],
-             "state": ("disabled" if track.index in self.disabled else
+            {"index": track.channels[0], "channels": list(track.channels), "name": track.name,
+             "segments": [dict(s) for s in track.segments],
+             "state": ("disabled" if all(index in self.disabled for index in track.channels) else
                        "recording" if track.writer is not None else "waiting")}
             for track in self.inputs
         ]

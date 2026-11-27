@@ -236,9 +236,10 @@ def main():
                         tracks = wav.snapshot()
                         stats.update(mode="activity", tracks=tracks, trigger_dbfs=args.trigger_dbfs,
                                      preroll_frames=wav.preroll_frames,
-                                     peak=max((peak for track, peak in zip(tracks, peaks)
-                                               if track["state"] != "disabled"), default=0),
-                                     bytes=4*sum(s["frames"] for track in tracks for s in track["segments"]))
+                                     peak=max((peak for index, peak in zip(selected, peaks)
+                                               if index not in wav.disabled), default=0),
+                                     bytes=4*sum(s["frames"]*len(track["channels"])
+                                                 for track in tracks for s in track["segments"]))
                     part = progress.with_suffix(".tmp")
                     part.write_text(json.dumps(stats), encoding="utf-8")
                     try:

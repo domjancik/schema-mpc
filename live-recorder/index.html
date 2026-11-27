@@ -47,7 +47,7 @@ footer strong{display:block}#notice{min-height:1.5em;margin-bottom:0}
 </section>
 <fieldset id="zoom-input-picker" hidden>
 <legend>Zoom L6max recording inputs</legend>
-<div class="muted">Enabled inputs start when they detect signal and keep recording until switched off or the take ends.</div>
+<div class="muted">Mono inputs and stereo pairs start on signal and keep recording. Switch off both sides to stop a stereo pair.</div>
 <div id="zoom-input-options"></div>
 </fieldset>
 <fieldset id="midi-device-picker" hidden>
@@ -133,7 +133,7 @@ function updateMidiDevices(devices, busy, available, notice){
 }
 function updateZoomInputs(inputs, progress, recording, saving){
   element('zoom-input-picker').hidden=!inputs.length;
-  const tracks=new Map((progress?.tracks||[]).map(track=>[track.index,track]));
+  const tracks=new Map((progress?.tracks||[]).flatMap(track=>(track.channels||[track.index]).map(index=>[index,track])));
   for(const input of inputs){
     let option=element('zoom-input-'+input.index);
     if(!option){
@@ -219,7 +219,7 @@ async function refresh() {
       if(src.id==='zoom') {
         const layout = p.channel_names?.length > 2 ? p.channel_names.length+' inputs' : 'Master L/R';
         const active=(p.tracks||[]).filter(track=>track.segments.length>0).length;
-        format=p.mode==='activity'?active+' inputs captured · 48 kHz · 32-bit float':layout+' · 48 kHz · 32-bit float';
+        format=p.mode==='activity'?active+' tracks captured · 48 kHz · 32-bit float':layout+' · 48 kHz · 32-bit float';
         const db=Math.max(-60,Math.min(6,20*Math.log10(p.peak||0.001)));
         card.querySelector('.fill').style.width=((db+60)/66*100)+'%';
         card.querySelector('.track').setAttribute('aria-valuenow',db.toFixed(1));
