@@ -8,6 +8,7 @@ const GRID_COLUMNS: usize = 3;
 const GRID_ROWS: usize = 3;
 const GRID_CELLS: usize = GRID_COLUMNS * GRID_ROWS;
 const MAX_VIEW_CELLS: usize = 6 * (7 + 2);
+const LIFT_INPUT_EDIT: u32 = 15;
 
 #[derive(Clone, Copy)]
 enum GridView {
@@ -326,17 +327,21 @@ impl Session {
 
     fn input_marker(&self, fixture: usize, selected: usize, slot: usize, view: GridView) -> usize {
         self.grid_layout(fixture, selected, view)
-            .map_or(0, |layout| self.marker_in_layout(fixture, slot, view, &layout))
+            .map_or(0, |layout| self.marker_in_layout(fixture, slot, view, &layout, false))
     }
 
-    fn marker_in_layout(&self, fixture: usize, slot: usize, view: GridView, layout: &GridLayout<'_>) -> usize {
+    fn marker_in_layout(&self, fixture: usize, slot: usize, view: GridView, layout: &GridLayout<'_>, lift: bool) -> usize {
         let GridLayout { cards, selection, left, bottom } = layout;
         let (left, bottom) = (*left, *bottom);
         if self.folded_branches.contains(&(fixture, selection.node.id)) { return 0; }
         let (columns, rows) = view.size();
         if !(bottom..bottom + rows).contains(&selection.depth) { return 0; }
         let row = bottom + rows - 1 - selection.depth;
-        let gap = if selection.node.children.is_empty() {
+        let gap = if lift {
+            let Some(child) = cards.iter().filter(|card| card.parent == Some(selection.block)).nth(slot)
+                else { return 0; };
+            2 * child.column + child.width
+        } else if selection.node.children.is_empty() {
             2 * selection.column + selection.width
         } else {
             2 * cards.iter().filter(|card| card.parent == Some(selection.block)).nth(slot)
@@ -721,6 +726,10 @@ impl Session {
         }
         let input_index = match action {
             11 => field.min(row.node.children.len()),
+            LIFT_INPUT_EDIT => {
+                node = row.node.children.get(field).ok_or("Choose an existing input")?.id;
+                field
+            }
             13 | 14 => {
                 let parent = row.parent.ok_or("The root has no siblings")?;
                 let index = parent.children.iter().position(|candidate| candidate.id == node)
@@ -744,7 +753,7 @@ impl Session {
                 Command::SetProperty { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), value }
             }
             1 | 11 | 13 | 14 => Command::AddInput { index: Some(input_index), fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
-            2 | 7 => Command::WrapNode { fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
+            2 | 7 | LIFT_INPUT_EDIT => Command::WrapNode { fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
             3 => Command::DeleteNode { fixture: fixture_id.clone(), layer: 0, node, branch: false },
             8 | 9 if row.node.behavior == "Modify.Value.Clamp" && value.is_finite() => {
                 let key = if action == 8 { "Minimum" } else { "Maximum" };
@@ -765,6 +774,9 @@ impl Session {
                 entry.parent.is_some_and(|parent| parent.id == node &&
                     parent.children.get(input_index).is_some_and(|child| entry.node.id == child.id))
             }).unwrap_or(block)
+        } else if action == LIFT_INPUT_EDIT {
+            edited.iter().position(|entry| entry.node.children.iter().any(|input| input.id == node))
+                .unwrap_or(block)
         } else {
             block.min(edited.len().saturating_sub(1))
         };
@@ -1240,7 +1252,7 @@ pub unsafe extern "C" fn schema_session_stack_view(
     handle.shared.with_session(|session| {
         let view = GridView::from_level(level);
         let Some(layout) = session.grid_layout(fixture, selected, view) else { return };
-        out.marker = session.marker_in_layout(fixture, input, view, &layout) as i32;
+        out.marker = session.marker_in_layout(fixture, input, view, &layout, false) as i32;
         out.edges = std::array::from_fn(|edge|
             Session::neighbor_in_layout(edge, view, &layout).map_or(-1, |block| block as i32));
         let (columns, rows) = view.size();
@@ -1276,6 +1288,17 @@ pub unsafe extern "C" fn schema_session_grid_input_marker(
 ) -> usize {
     handle.as_ref().map_or(0, |handle| handle.shared.with_session(|session| {
         session.input_marker(fixture, selected, slot, GridView::from_level(level))
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_grid_lift_marker(
+    handle: *const Handle, fixture: usize, selected: usize, slot: usize, level: u32,
+) -> usize {
+    handle.as_ref().map_or(0, |handle| handle.shared.with_session(|session| {
+        let view = GridView::from_level(level);
+        session.grid_layout(fixture, selected, view)
+            .map_or(0, |layout| session.marker_in_layout(fixture, slot, view, &layout, true))
     }))
 }
 
@@ -1827,6 +1850,28 @@ mod tests {
         let mut peak = [0.; crate::METERS];
         peak[1] = 0.2;
         assert_eq!(session.tick(peak, [0.; crate::METERS], 0.03).unwrap()[0], 128);
+    }
+
+    #[test]
+    fn lifting_an_input_wraps_only_the_selected_branch() {
+        let mut session = Session::new().unwrap();
+        let mut doc = session.document().clone();
+        let fixture = &doc.fixtures[0].id;
+        doc.content.get_mut(fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Lift\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Constant: {Value: 0.1}\n      - Combine.Multiply:\n          in:\n            - Create.Value.Constant: {Value: 0.2}\n            - Create.Value.Constant: {Value: 0.3}\n      - Create.Value.Constant: {Value: 0.4}\n",
+        ).unwrap());
+        session.replace(0, doc).unwrap();
+        let before = stack_rows(&session, 0)[0].node.clone();
+        let gain = catalog_index(GAIN).unwrap();
+        let selection = session.local_edit(0, 0, 1, gain, LIFT_INPUT_EDIT, 0., 0).unwrap();
+        let edited = stack_rows(&session, 0);
+        let inputs = &edited[0].node.children;
+        assert_eq!(inputs.len(), 3);
+        assert_eq!(inputs[0], before.children[0]);
+        assert_eq!(inputs[2], before.children[2]);
+        assert_eq!(inputs[1].behavior, GAIN);
+        assert_eq!(inputs[1].children, [before.children[1].clone()]);
+        assert_eq!(edited[selection].node.id, inputs[1].id);
     }
 
     #[test]

@@ -95,6 +95,7 @@ extern "C" uint32_t schema_session_grid_fold(const GraphHandle*, size_t, size_t,
 extern "C" size_t schema_session_grid_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" size_t schema_session_pocket_blocks(const GraphHandle*, size_t, size_t, uint32_t*);
 extern "C" size_t schema_session_grid_input_marker(const GraphHandle*, size_t, size_t, size_t, uint32_t);
+extern "C" size_t schema_session_grid_lift_marker(const GraphHandle*, size_t, size_t, size_t, uint32_t);
 extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_t, float*);
 extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, uint32_t, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
@@ -492,7 +493,7 @@ public:
             addPanelParam(mpc::boolParam(("pocket_guide_pick_" + suffix).c_str(),
                                          ("Pocket guide pick " + suffix).c_str(), false));
         }
-        addPanelParam(mpc::intParam("pocket_picker_target", "Pocket picker target", 0, 5, 0));
+        addPanelParam(mpc::intParam("pocket_picker_target", "Pocket picker target", 0, PocketLiftInputTarget, 0));
         addPanelParam(mpc::boolParam("pocket_picker_open", "Pocket picker open", false));
         addPanelParam(mpc::intParam("pocket_seam_row", "Pocket seam row", 0, CompactRows, 0));
         addPanelParam(mpc::intParam("pocket_seam_position", "Pocket seam position", 0, 2 * CompactColumns + 2, 0));
@@ -1028,7 +1029,9 @@ public:
                 index == Fixture ? 3 : static_cast<unsigned>(index - Block);
             const size_t candidate = row >= 0 ? gridCandidate(gridCatalogPage_.load(std::memory_order_relaxed), row)
                                             : blockCandidate();
-            if (schema_session_editor_label(graph_, kind, getInt(Fixture), getInt(Block),
+            const int block = index == GridTitle && getInt(PocketPickerTarget) == PocketLiftInputTarget
+                ? pocketLiftBlock_.load(std::memory_order_relaxed) : getInt(Block);
+            if (schema_session_editor_label(graph_, kind, getInt(Fixture), block,
                                             getInt(Field), candidate, label, sizeof(label))) {
                 out = reinterpret_cast<const char*>(label);
                 return true;
@@ -1194,6 +1197,8 @@ private:
            PocketGuideTopic, PocketGuideDetail, PocketGuidePickFirst,
            PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen, PocketSeamRow, PocketSeamPosition };
     static constexpr int PocketPads = 12;
+    static constexpr int PocketLiftInputTarget = 6;
+    static constexpr unsigned LiftInputEdit = 15;
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
 
@@ -1375,20 +1380,26 @@ private:
             publishPanel(GridEdgeAvailable + edge, next.edges[edge] >= 0 ? 1.0f : 0.0f);
         refreshActivity(getBool(GridActivity));
         publishPanel(FoldState, schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), false));
-        publishInputMarker(next.marker, level);
+        if (getInt(PocketPickerTarget) == PocketLiftInputTarget)
+            refreshInputMarker();
+        else
+            publishInputMarker(next.marker, level);
     }
 
     void refreshInputMarker()
     {
         const int level = getInt(GridOverview);
-        const int cell = schema_session_grid_input_marker(graph_, getInt(Fixture), getInt(Block), getInt(GridInput), level);
+        const bool lift = getInt(PocketPickerTarget) == PocketLiftInputTarget;
+        const auto marker = lift ? schema_session_grid_lift_marker : schema_session_grid_input_marker;
+        const int cell = marker(graph_, getInt(Fixture), getInt(Block), lift ? pickerInput_ : getInt(GridInput), level);
         publishInputMarker(cell, level);
     }
 
     void publishInputMarker(int cell, int level)
     {
         publishPanel(GridInputMarker, cell);
-        if (cell > 0 && getInt(PocketPickerTarget) == 1) {
+        const auto target = getInt(PocketPickerTarget);
+        if (cell > 0 && (target == 1 || target == PocketLiftInputTarget)) {
             const int stride = 2 * viewColumns(level) + 3;
             publishPanel(PocketSeamPosition, (cell - 1) % stride);
             publishPanel(PocketSeamRow, 1 + (cell - 1) / stride);
@@ -1620,10 +1631,12 @@ private:
     {
         const bool browsing = mode == 1 || mode == 2 || mode == 4;
         if (!browsing) {
+            const bool lifted = getInt(PocketPickerTarget) == PocketLiftInputTarget;
             publishPanel(GridSubcategoryMenu, 0);
             publishPanel(PocketPickerOpen, 0);
             publishPanel(PocketPickerTarget, 0);
             publishPanel(PocketSeamRow, 0);
+            if (lifted) notifyHostParameterChanged(GridTitle);
             pocketOwnsPicker_ = false;
         }
         const bool choosingSubcategory = getBool(GridSubcategoryMenu);
@@ -1664,7 +1677,7 @@ private:
     {
         int mode = getInt(GridPicker);
         if (control == GridAdd || control == GridInsert || control == GridExchange) {
-            pocketSiblingAction_ = 0;
+            pocketPickerEdit_ = 0;
             if (control == GridAdd && getInt(FoldState) == 2) {
                 schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), true);
                 refreshGridView();
@@ -1708,8 +1721,8 @@ private:
                 }
             } else if (!choosingSubcategory && control >= GridTypeFirst && control <= GridTypeLast) {
                 const auto candidate = gridCandidate(page, control - GridTypeFirst);
-                const auto action = pocketOwnsPicker_ && pocketSiblingAction_ ?
-                    pocketSiblingAction_ : mode == 1 ? 11 : mode == 4 ? 12 : 2;
+                const auto action = pocketOwnsPicker_ && pocketPickerEdit_ ?
+                    pocketPickerEdit_ : mode == 1 ? 11 : mode == 4 ? 12 : 2;
                 const auto selection = schema_session_edit(graph_, pickerFixture_, pickerBlock_, pickerInput_,
                                                            candidate, action, 0, 0);
                 if (selection >= 0) {
@@ -2798,7 +2811,8 @@ private:
     bool pocketFloatProperty_ = false;
     bool pocketReturn_ = false;
     bool pocketOwnsPicker_ = false;
-    unsigned pocketSiblingAction_ = 0;
+    unsigned pocketPickerEdit_ = 0;
+    std::atomic<int> pocketLiftBlock_{0};
     bool pocketRecorderConfigured_ = false;
     std::string pocketRecorderStatus_;
     pocket::EditorSender pocketRecorder_{pocket::Editor::Recorder};
@@ -2988,15 +3002,21 @@ private:
             if (pocketCursor_[0] == SIZE_MAX) return;
             int target = 0;
             if (direction == Direction::Up) {
-                publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
-                runPicker(GridAdd);
-                target = 1;
-            } else if (direction == Direction::Down) {
-                if (pocketCursor_[3] != SIZE_MAX) {
-                    publishPanel(Block, static_cast<float>(pocketCursor_[3]));
-                    updatePocketCursor(-1);
-                    notifyHostParameterChanged(GridTitle);
+                if (getInt(FoldState) == 2) {
+                    schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), true);
+                    updatePocketCursor(-3);
                 }
+                publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
+                if (pocketCursor_[3] == SIZE_MAX) {
+                    runPicker(GridAdd);
+                    target = 1;
+                } else {
+                    runPicker(GridInsert);
+                    pocketPickerEdit_ = LiftInputEdit;
+                    pocketLiftBlock_.store(static_cast<int>(pocketCursor_[3]), std::memory_order_relaxed);
+                    target = PocketLiftInputTarget;
+                }
+            } else if (direction == Direction::Down) {
                 runPicker(GridInsert);
                 target = 2;
             } else if (direction == Direction::Center) {
@@ -3004,13 +3024,15 @@ private:
                 target = 3;
             } else if (pocketCursor_[0] != 0) {
                 runPicker(GridAdd);
-                pocketSiblingAction_ = direction == Direction::Left ? 13 : 14;
+                pocketPickerEdit_ = direction == Direction::Left ? 13 : 14;
                 target = direction == Direction::Left ? 4 : 5;
             }
             if (target && getInt(GridPicker)) {
                 pocketOwnsPicker_ = true;
                 refreshPocketLegend();
                 publishPanel(PocketPickerTarget, target);
+                if (target == PocketLiftInputTarget)
+                    notifyHostParameterChanged(GridTitle);
                 refreshInputMarker();
                 publishPanel(PocketPickerOpen, 1);
             }
@@ -3220,7 +3242,8 @@ private:
                     using Direction = pocket::GridDirection;
                     const char* arrows[] = {"Left","Right","Up","Down",""};
                     const char* properties[] = {"Previous","Next","Increase","Decrease","Map to pad"};
-                    const char* editing[] = {"Insert before","Insert after","Add input","Insert below","Exchange"};
+                    const char* up = pocketCursor_[3] == SIZE_MAX && getInt(FoldState) != 2 ? "Add input" : "Lift input";
+                    const char* editing[] = {"Insert before","Insert after",up,"Insert below","Exchange"};
                     if (pocketProperties_ && getInt(GridFieldCount)) {
                         label = properties[static_cast<int>(direction)];
                         color = direction == Direction::Center ? 5 : 3;
@@ -4045,6 +4068,8 @@ private:
                 }
             }
             if (requestedWeb && schema_session_take_web_change(graph_)) {
+                if (pocketOwnsPicker_ && getInt(PocketPickerTarget) == PocketLiftInputTarget)
+                    updatePicker(0);
                 refreshStack_.store(true, std::memory_order_release);
                 refreshPatch_.store(true, std::memory_order_release);
             }

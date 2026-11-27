@@ -35,6 +35,12 @@ Schéma Session 0.1.11 shows evaluated output on visible Stack cards. Scalar met
 
 Q1 selects the block, Q2 selects its property, Q3 edits the value, and Q4 picks the insertion position for **Add input**. The Stack's touch controls support the same selection and editing flow. Numeric, boolean and option values are editable here. Text, vectors, colors and driver-wired properties remain in Studio.
 
+### Pocket cursor insertions
+
+The vvvv cursor moves over integer grid cells, including distinct cells inside a wide parent. In structural edit mode, Up dispatches `SelectAndLiftAction`, Left and Right dispatch `SelectAndInsertAction`, and Enter exchanges the hovered block. Down has no structural action in that version. See the original `Main/vl/UI/Cursor/Schema.UI.Cursor.vl`, source revision `f0ff60d`.
+
+Session 0.1.71 resolves the owner's input from its visible column span. **Edit + Up** lifts that input by wrapping the whole branch in a new block. The picker names the input and marks its connector. For a leaf, this adds the first input. **Edit + Down** is the MPC shortcut to wrap the hovered block itself, placing the new block below it. Pocket Left and Right retain their existing sibling insertion shortcuts.
+
 **Delete block** asks for confirmation and retains the selected block's inputs. **Move branch** marks the source. Select a new parent and tap **Paste as input** to append that subtree, or cancel. The worker rejects cycles and preserves the IDs of the moved block and its descendants.
 
 On the Key 37, Timed's Speed changed from 0.50 to 0.84 with a touch drag and returned to 0.50. The delete prompt and the branch move mode were exercised and cancelled on the performance copy. Automated worker tests cover the graph mutation and reject invalid branch destinations. Physical Q-Link turns still need an on-unit check.

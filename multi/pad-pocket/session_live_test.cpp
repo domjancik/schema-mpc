@@ -5,6 +5,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
@@ -238,7 +239,7 @@ int main(int argc, char** argv)
     press(5);
     event(0, false);
     check(get(PickerOpen) > 0.9, "Live Exchange opens the picker");
-    check(get(PickerTarget) > 0.59 && get(PickerTarget) < 0.61,
+    check(std::abs(get(PickerTarget) - (baseline ? 0.6f : 0.5f)) < 0.01f,
           "Picker shows an exchange target");
     press(2);
     const auto candidate = display(1267 + 3 * 4);
@@ -251,6 +252,39 @@ int main(int argc, char** argv)
     press(5);
     event(8, false);
     check(get(Block) == previousBlock, "Live Delete returns to the remaining block");
+    if (!baseline) {
+        const auto edit = [&](int pad) {
+            event(0, true);
+            press(pad);
+            event(0, false);
+        };
+        const auto parent = title();
+        edit(1);
+        press(4);
+        check(title() == "Constant", "Edit Up on a leaf adds its first input above");
+        press(9);
+        check(title() == parent, "Down returns from the input to its parent");
+        edit(1);
+        check(get(PickerOpen) > 0.9 && get(PickerTarget) == 1 && get(Block) == previousBlock &&
+              display(Title) == "Constant" && get(1325) > 0,
+              "Edit Up keeps the cursor on the parent and names and marks the input to lift");
+        press(4);
+        check(get(PickerOpen) == 0 && title() != parent && title() != "Constant", "Lift selects its new wrapper");
+        press(1);
+        check(title() == "Constant", "The lifted input is above the new wrapper");
+        press(9);
+        press(9);
+        check(title() == parent, "The lifted branch still leads to its parent");
+        edit(9);
+        check(get(PickerOpen) > 0.9 && std::abs(get(PickerTarget) - 2.f / 6) < 0.01f &&
+              get(Block) == previousBlock && title() == parent,
+              "Edit Down targets the block under the cursor");
+        press(4);
+        check(get(PickerOpen) == 0 && get(Block) == previousBlock && title() != parent,
+              "Insert below selects the new root");
+        press(1);
+        check(title() == parent, "The original root and its branch sit above the new block");
+    }
     done = true;
     audio.join();
     check(!audioChanged, "Audio pass-through is sample-identical during editing");

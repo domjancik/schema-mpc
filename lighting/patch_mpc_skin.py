@@ -263,8 +263,8 @@ def pocket_page(session, handles, bounds):
     topics = (
         ("Stack", "Tap a lit block pad to select it.",
          "PAD 4 goes to the next page when lit.", "Hold Shift for the previous page."),
-        ("Author", "Stop transport. Move with the violet cross.",
-         "Hold mint Edit and press a direction to insert.",
+        ("Author", "Move with the violet cross.",
+         "Edit + Up lifts the input. Down inserts below.",
          "Edit + center exchanges the block.",
          "Red Remove + center deletes. PAD 2 undoes.",
          "PAD 7 opens Properties. PAD 3 goes back."),
@@ -582,8 +582,9 @@ def stack_tab(tab):
     add("Back from subcategories", (1118, 518, 122, 55), 66, "Back", "Toggle Switch", visible=domains)
 
     pocket_picker = ((172, 1, 2), (pocket_open, 1, 2), (connected, 1, 2))
-    for target, title in enumerate(("Add input", "Insert below", "Exchange block", "Add on left", "Add on right"), 1):
-        visible = (*pocket_picker, (pocket_target, target, 6))
+    destinations = ("Add input", "Insert below", "Exchange block", "Add on left", "Add on right", "Lift input")
+    for target, title in enumerate(destinations, 1):
+        visible = (*pocket_picker, (pocket_target, target, len(destinations) + 1))
         add(f"Pocket picker {title}", (796, 12, 223, 44), 63, title, visible=visible, size=34,
             text_colour="ffc4a6f3")
     add("Pocket picker block", (1019, 12, 229, 44), 62, visible=pocket_picker, size=28)
