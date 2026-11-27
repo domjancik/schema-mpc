@@ -1,4 +1,4 @@
-"""Save and load Key 37 projects through the official Windows MPC viewer."""
+"""Save and load Key 37 test projects using the viewer or the native launcher."""
 
 import argparse
 from dataclasses import dataclass
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from mpc_native_load import native_load
 
 
 @dataclass(frozen=True)
@@ -279,12 +280,23 @@ class SDCard:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("save-copy", "load", "round-trip"))
-    parser.add_argument("name", type=ProjectName)
+    parser.add_argument("name")
     parser.add_argument("--host", default="192.168.1.244")
     parser.add_argument("--known-hosts", type=Path)
+    parser.add_argument("--host-key-alias")
+    parser.add_argument("--native-restart", action="store_true", help="load a saved project via a one-shot MPC app restart")
     parser.add_argument("--verify-ssh", action="store_true", help="also check the SD file over SSH")
     args = parser.parse_args()
+    if args.native_restart and args.action != "load":
+        parser.error("--native-restart is available for load only")
     try:
+        if args.native_restart:
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}", args.name):
+                parser.error("Provide a project basename without .xpj for --native-restart")
+            native_load(args.host, f"/media/MPC-KEYS-37/Projects/{args.name}.xpj",
+                        args.known_hosts, args.host_key_alias)
+            return 0
+        args.name = ProjectName(args.name)
         checker = SDCard(args.host, args.known_hosts).exists if args.verify_ssh or args.known_hosts else None
         flow = ProjectFlow(Viewer(), checker)
         started = time.monotonic()
@@ -298,7 +310,7 @@ def main():
             else:
                 flow.load(args.name)
             print(f"Loaded {args.name.filename} in {time.monotonic() - started:.1f}s", flush=True)
-    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
+    except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as error:
         print(str(error), file=sys.stderr)
         return 1
     return 0

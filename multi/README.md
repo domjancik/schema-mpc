@@ -70,6 +70,8 @@ Use a basename without `.xpj`. `save-copy` creates a new file. `round-trip` save
 
 On the Key 37, the viewer-only round trip saved `mpcaudit4.xpj` in 16.6 seconds and reloaded it in 14.2 seconds. [MPC viewer screenshot after reload](../docs/evidence/09-scripted-project-reload.png)
 
+Use `python multi/mpc_project.py load schema-checkpoint --native-restart --host MPC_HOST --known-hosts KNOWN_HOSTS` to open a saved SD fixture over SSH when screen control is unavailable. It restarts the MPC app through the stock launcher and verifies the new project path. Save the current project before running it. For an absolute path on a different drive, use `multi/mpc_native_load.py` directly. The public skill also includes the standalone loader. [MPC development skills](https://github.com/domjancik/mpc-dev-skills)
+
 ## Edit Schéma test projects offline
 
 Copy the source XPJ and its `<name>_[ProjectData]` folder to your working directory. The tool targets the Key 37 3.10.1.12 format and requires one Schéma Session Master. It replaces the Master's graph, can set its selected block, and preserves other plugin states and the asset folder. The destination must be a new project name.

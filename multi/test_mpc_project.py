@@ -1,10 +1,23 @@
 import unittest
+import shlex
 from unittest.mock import Mock
+from mpc_native_load import project_arguments
 
 from mpc_project import ProjectFlow, ProjectName
 
 
 class FlowTests(unittest.TestCase):
+    def test_native_loader_quotes_systemd_and_xml_separately(self):
+        path = '/media/Test Drive/Set 100% $"A&B".xpj'
+        plain, unit, xml = project_arguments(path)
+        self.assertEqual(plain, path)
+        self.assertEqual(unit, '/media/Test Drive/Set 100%% $$\\"A&B\\".xpj')
+        self.assertIn("&quot;A&amp;B&quot;", xml)
+        self.assertEqual(shlex.split(shlex.join([plain, unit, xml])), [plain, unit, xml])
+        for invalid in ("Set.xpj", "/media/../Set.xpj", "/media/line\nbreak.xpj", "/media/wrong.wav"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                project_arguments(invalid)
+
     def test_names_are_safe_filenames_and_exact_search_tokens(self):
         self.assertEqual(ProjectName("schema-run_01").filename, "schema-run_01.xpj")
         for name in ("../original", "foo.xpj", "", "foo bar", "-wrong", "a" * 33):

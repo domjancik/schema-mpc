@@ -15,7 +15,7 @@ with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=8) as archive:
         if file.is_file():
             archive.write(file, file.relative_to(plugin.parent).as_posix())
     archive.write(pilot / "README.md", "INSTALL.md")
-    for name in ("mpc_project.py", "Read-MpcText.ps1", "xpj_session.py"):
+    for name in ("mpc_project.py", "mpc_native_load.py", "Read-MpcText.ps1", "xpj_session.py"):
         archive.write(pilot / name, f"multi/{name}")
     for image in sorted((pilot / "project_landmarks").glob("*.png")):
         archive.write(image, f"multi/project_landmarks/{image.name}")
