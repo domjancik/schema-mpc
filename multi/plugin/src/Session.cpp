@@ -483,6 +483,8 @@ public:
             addPanelParam(mpc::boolParam(("pocket_guide_pick_" + suffix).c_str(),
                                          ("Pocket guide pick " + suffix).c_str(), false));
         }
+        addPanelParam(mpc::intParam("pocket_picker_target", "Pocket picker target", 0, 5, 0));
+        addPanelParam(mpc::boolParam("pocket_picker_open", "Pocket picker open", false));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -577,6 +579,8 @@ public:
         set(PocketGuideSelection, 0);
         set(PocketGuideTopic, 0);
         set(PocketGuideDetail, 0);
+        set(PocketPickerTarget, 0);
+        set(PocketPickerOpen, 0);
         for (int topic = 0; topic < 7; ++topic) set(PocketGuidePickFirst + topic, 0);
         for (int pad = 0; pad < 16; ++pad)
             for (int field = 0; field < 3; ++field)
@@ -1167,7 +1171,8 @@ private:
            PatchNumberKeyLast = PatchNumberKeyFirst + 12, PocketMode, PocketFirst,
            PocketArm = PocketFirst + 12, PocketLearn, PocketConnected, PocketCursorCell, PocketAccessoryMode,
            PocketActionText, PocketControls, PocketGuideSelection = PocketControls + 48,
-           PocketGuideTopic, PocketGuideDetail, PocketGuidePickFirst };
+           PocketGuideTopic, PocketGuideDetail, PocketGuidePickFirst,
+           PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen };
     static constexpr int PocketPads = 12;
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
@@ -1564,8 +1569,12 @@ private:
     void updatePicker(int mode)
     {
         const bool browsing = mode == 1 || mode == 2 || mode == 4;
-        if (!browsing)
+        if (!browsing) {
             publishPanel(GridSubcategoryMenu, 0);
+            publishPanel(PocketPickerOpen, 0);
+            publishPanel(PocketPickerTarget, 0);
+            pocketOwnsPicker_ = false;
+        }
         const bool choosingSubcategory = getBool(GridSubcategoryMenu);
         const size_t page = pickerPage();
         const size_t groups = schema_session_grid_subcategory_count(getInt(GridSelectedCategory));
@@ -2924,19 +2933,34 @@ private:
             updatePocketCursor(-1);
         } else if (pocketDown_[0]) {
             if (pocketCursor_[0] == SIZE_MAX) return;
+            int target = 0;
             if (direction == Direction::Up) {
                 publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
                 runPicker(GridAdd);
+                refreshInputMarker();
+                target = 1;
             } else if (direction == Direction::Down) {
-                if (pocketCursor_[3] != SIZE_MAX) publishPanel(Block, static_cast<float>(pocketCursor_[3]));
+                if (pocketCursor_[3] != SIZE_MAX) {
+                    publishPanel(Block, static_cast<float>(pocketCursor_[3]));
+                    updatePocketCursor(-1);
+                    notifyHostParameterChanged(GridTitle);
+                }
                 runPicker(GridInsert);
+                target = 2;
             } else if (direction == Direction::Center) {
                 runPicker(GridExchange);
+                target = 3;
             } else if (pocketCursor_[0] != 0) {
                 runPicker(GridAdd);
                 pocketSiblingAction_ = direction == Direction::Left ? 13 : 14;
+                target = direction == Direction::Left ? 4 : 5;
             }
-            pocketOwnsPicker_ = getInt(GridPicker) != 0;
+            if (target && getInt(GridPicker)) {
+                pocketOwnsPicker_ = true;
+                refreshPocketLegend();
+                publishPanel(PocketPickerTarget, target);
+                publishPanel(PocketPickerOpen, 1);
+            }
         } else if (direction != Direction::Center) {
             updatePocketCursor(static_cast<int>(direction));
         }
@@ -2978,7 +3002,12 @@ private:
         pocketAuthorNeedsStop_ = false;
         if (pad == 12 || !getBool(PocketArm)) return;
         if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) || getInt(ModelMode)) return;
-        if (pocketOwnsPicker_) {runPocketPicker(pad); return;}
+        if (pocketOwnsPicker_) {
+            runPocketPicker(pad);
+            refreshPocketLegend();
+            requestDisplayUpdate();
+            return;
+        }
         if (getInt(GridPicker)) return;
         const bool shift = pocketDown_[12];
         const auto next = pocket::modeForPad(pad, shift);

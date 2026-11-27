@@ -132,7 +132,7 @@ def pocket_pad_art(filename, width, height):
     strip.save(folder / filename)
 
 
-def pocket_grid(editor, handles, bounds, page="Stack", full=False):
+def pocket_grid(editor, handles, bounds, page="Stack", full=False, *, visible=(), center_labels=False):
     origin_x, origin_y, width, height, gap = bounds
     asset = f"schema-pocket-{page.lower()}.png"
     pocket_pad_art(asset, width, height)
@@ -150,7 +150,7 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False):
                       glyph, fill="#e1eae3", font=icon_font)
             strip.paste(icon, (0, frame * height))
         strip.save(folder / icon_asset)
-    visible = ((handles["Pocket connected"], 1, 2),)
+    visible = (*visible, (handles["Pocket connected"], 1, 2))
     for pad in range(16):
         x = origin_x + (pad % 4) * (width + gap)
         y = origin_y + (pad // 4) * (height + gap)
@@ -161,12 +161,15 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False):
                    strip=(asset, handles[f"Pocket color {suffix}"], len(POCKET_COLORS)),
                    visible=visible, centered=True)
         label = "full" if full else "short"
-        editor.add(f"{prefix} action {suffix}", (x, y + (height - 22 if full else 0), width,
-                                                  19 if full else height),
+        bottom_label = full and not center_labels
+        label_height = 19 if bottom_label else height
+        editor.add(f"{prefix} action {suffix}", (x, y + (height - 22 if bottom_label else 0), width, label_height),
                    handles[f"Pocket {label} label {suffix}"], visible=visible, centered=True,
-                   size=17 if full else 15 if width >= 24 else 13.5, text_colour="ffe1eae3")
+                   size=19 if center_labels else 17 if full else 15 if width >= 24 else 13.5,
+                   text_colour="ffe1eae3")
         label_control = definitions[-1]["value"]["componentsData"][0]
-        label_control["bounds"]["bounds"] = f"4 0 {width - 8} 19" if full else f"0 0 {width} {height}"
+        inset = 3 if full else 0
+        label_control["bounds"]["bounds"] = f"{inset} 0 {width - 2 * inset} {label_height}"
         if not full:
             handle = handles[f"Pocket short label {suffix}"]
             editor.add(f"{prefix} symbol {suffix}", (x, y, width, height), handle,
@@ -416,9 +419,12 @@ def stack_tab(tab):
             visible=((pocket_arm, 1, 2), (pocket_learn, enabled, 2)), size=20, centered=True)
     add("Pocket mapping help", (421, 594, 345, 32), pocket_arm,
         "Hold pad + MiniLab strip to edit", visible=((pocket_arm, 1, 2), (connected, 0, 2)), size=20)
+    pocket_target = handles["Pocket picker target"]
+    pocket_open = handles["Pocket picker open"]
+    no_pocket_picker = (pocket_open, 0, 2)
     add("Pocket mini action", (419, 594, 214, 32), handles["Pocket action"],
-        visible=((connected, 1, 2),), size=17)
-    pocket_grid(editor, handles, (644, 521, 24, 24, 3))
+        visible=((connected, 1, 2), no_pocket_picker), size=17)
+    pocket_grid(editor, handles, (644, 521, 24, 24, 3), visible=(no_pocket_picker,))
     pocket_cursor(editor, handles)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
@@ -516,7 +522,7 @@ def stack_tab(tab):
     add("Cancel color", (796, 542, 215, 57), 198, "Cancel", "Toggle Switch", visible=color_entry)
     add("Apply color", (1025, 542, 215, 57), 197, "Apply color", "Toggle Switch", visible=color_entry)
 
-    available = ((172, 1, 2),)
+    available = ((172, 1, 2), no_pocket_picker)
     add("Picker title", (796, 15, 444, 59), 63, visible=available, size=42.0)
     editor.categories(range(107, 107 + len(CATEGORIES)), 111, available)
     subcategories = handles["Subcategory picker"]
@@ -540,6 +546,25 @@ def stack_tab(tab):
         visible=(*available, (131, 1, 2)))
     add("Cancel picker", (1118, 518, 122, 55), 66, "Cancel", "Toggle Switch", visible=blocks)
     add("Back from subcategories", (1118, 518, 122, 55), 66, "Back", "Toggle Switch", visible=domains)
+
+    pocket_picker = ((172, 1, 2), (pocket_open, 1, 2), (connected, 1, 2))
+    for target, title in enumerate(("Add input", "Insert below", "Exchange block", "Add on left", "Add on right"), 1):
+        visible = (*pocket_picker, (pocket_target, target, 6))
+        add(f"Pocket picker {title}", (796, 14, 444, 51), 63, title, visible=visible, size=38,
+            text_colour="ffc4a6f3")
+    add("Pocket picker block", (796, 67, 444, 43), 62, visible=pocket_picker, size=31)
+    add("Pocket picker page", (1047, 116, 193, 34), handles["Pocket guide detail"],
+        visible=pocket_picker, size=23)
+    for filtering, prompt in enumerate(("Press a pad to choose a block", "Choose a subcategory")):
+        add(f"Pocket picker prompt {filtering}", (796, 116, 268, 34), 63, prompt,
+            visible=(*pocket_picker, (subcategories, filtering, 2)), size=19)
+    pocket_grid(editor, handles, (796, 158, 106, 97, 6), "Choose", full=True,
+                visible=pocket_picker, center_labels=True)
+    for filtering, label in enumerate(("Cancel", "Back")):
+        add(f"Pocket picker {label}", (1091, 571, 149, 37), 66, label, "Toggle Switch",
+            visible=(*pocket_picker, (subcategories, filtering, 2)), size=21, centered=True)
+    for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only), (COMPACT, compact_only)):
+        editor.input_marker(grid, handles["Selected input marker"], (*pocket_picker, (pocket_target, 1, 6), *view))
 
     # Replace the inspector while choosing a fixture and keep the graph in view.
     for control in controls:
