@@ -758,10 +758,11 @@ qlinks = folder / "Q-Links.json"
 assignments = json.loads(qlinks.read_text(encoding="utf-8"))
 if session_probe:
     stack_index = next(tab["fnKeyIndex"] + 1 for tab in tabs if tab["tabName"] == "Stack")
+    stack_bank = stack_qlinks((174, 134, 82, 176))
     for entry in assignments["Screen Mode Q-Links"]["map"]:
         if entry["Tab"] == stack_index:
-            entry["Bank Direction"] = "Row"
-            entry["Q-Links"] = stack_qlinks((174, 134, 82, 176))
+            entry["Bank Direction"] = "Column"
+            entry["Q-Links"] = stack_bank.copy()
         elif entry["Tab"] == props["fnKeyIndex"] + 1:
             entry["SubTab"] = 2
         elif entry["Tab"] == macro_original_key + 1:
@@ -781,7 +782,10 @@ if session_probe:
     layer.append(scene_assignment)
     if "Pocket connected" in handles:
         layer.append({"Tab": session["fnKeyIndex"] + 1, "SubTab": 2,
+                      "Bank Direction": "Column",
                       "Q-Links": {f"Q-Link {number}": -1 for number in range(1, 17)}})
+    layer.sort(key=lambda entry: (entry["Tab"], entry["SubTab"]))
+    assignments["Program Mode Q-Links"] = stack_bank
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],

@@ -284,6 +284,25 @@ int main(int argc, char** argv)
               "Insert below selects the new root");
         press(1);
         check(title() == parent, "The original root and its branch sit above the new block");
+
+        // These are the VST parameters bound to the first hardware column in
+        // both Q-Link maps. Exercise them after editing with the Pocket.
+        const auto knob = [&](int parameter, float level) {
+            plugin->setParameter(plugin, parameter, level);
+            std::this_thread::sleep_for(90ms);
+        };
+        knob(174, 0);
+        check(get(Block) == previousBlock && title() != parent && get(Cursor) == 0,
+              "Q1 moves the selection and hands editing back from the Pocket");
+        const auto field = display(81);
+        knob(134, .85f);
+        check(display(81) != field, "Q2 selects another property");
+        const auto previous = value();
+        knob(82, previous > .5 ? .25f : .75f);
+        check(std::abs(value() - previous) > .1, "Q3 changes the selected property");
+        check(get(84) > 0, "Q4 starts after the input");
+        knob(176, 0);
+        check(get(84) == 0, "Q4 moves to the first input slot");
     }
     done = true;
     audio.join();

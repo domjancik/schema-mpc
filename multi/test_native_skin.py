@@ -18,8 +18,10 @@ class NativeSkinTest(unittest.TestCase):
     def test_session_stack_assigns_only_the_first_qlink_page(self):
         bank = (174, 134, 82, 176)
         mapping = stack_qlinks(bank)
-        self.assertEqual(list(mapping.values()), [*bank, *([-1] * 12)])
         self.assertEqual(list(mapping), [f"Q-Link {index}" for index in range(1, 17)])
+        columns = [[mapping[f"Q-Link {idx}"] for idx in (13+col, 9+col, 5+col, 1+col)]
+                   for col in range(4)]
+        self.assertEqual(columns, [list(bank)] + [[-1] * 4] * 3)
 
     def test_grouped_ruler_has_one_visibility_gate_per_count_and_keeps_each_label(self):
         controls, definitions = [], []

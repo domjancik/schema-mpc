@@ -690,7 +690,8 @@ class StackSkin:
 
 
 def stack_qlinks(bank):
-    return {f"Q-Link {knob}": handle for knob, handle in enumerate((*bank, *([-1] * 12)), 1)}
+    first_column = dict(zip((13, 9, 5, 1), bank))
+    return {f"Q-Link {knob}": first_column.get(knob, -1) for knob in range(1, 17)}
 
 
 def macro_tab(tab, folder, definitions, handles):
