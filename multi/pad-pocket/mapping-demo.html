@@ -52,6 +52,19 @@
   .author-list button{width:100%;padding:6px 9px;text-align:left;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:6px}
   .author-list button[aria-current="true"]{color:var(--mint);border-color:var(--mint)}
   .author-list .branch{color:var(--muted)}
+  #stack-viewport{margin-top:10px;overflow:auto;border:1px solid var(--line);border-radius:8px;background:radial-gradient(circle,#31463a 1px,transparent 1px) #121b17;background-size:16px 16px}
+  #stack-grid{display:block;max-width:none}
+  .stack-card{cursor:pointer;outline:none}
+  .stack-card path{stroke:#a58abb;stroke-width:2;fill:#383244}
+  .stack-card[data-family="Create"] path{stroke:#77a394;fill:#253f38}
+  .stack-card[data-family="Combine"] path{stroke:#6a9da2;fill:#293e4b}
+  .stack-card[aria-current="true"] path,.stack-card:focus-visible path{stroke:var(--mint);stroke-width:4}
+  .stack-card text{fill:var(--text);font-size:23px;pointer-events:none}
+  .stack-card .family{fill:var(--muted);font-size:16px;letter-spacing:1.5px}
+  .stack-cursor,.stack-input,.stack-insert{pointer-events:none}
+  .stack-cursor{fill:#70adff22;stroke:#70adff;stroke-width:3;stroke-dasharray:7 4}
+  .stack-input{fill:#ffc07855}
+  .stack-insert{stroke:#ffc078;stroke-width:6;stroke-linecap:round}
   .usb{display:grid;justify-items:end;gap:5px;text-align:right}
   @media(max-width:760px){main{padding:23px 12px}.layout{grid-template-columns:1fr;gap:12px}.deck,.inspector{padding:12px}.pad{min-height:67px}.pads{gap:6px}.pad-label{font-size:12px}}
   @media(prefers-reduced-motion:no-preference){.pad{transition:background .10s,border-color .10s,transform .08s}}
@@ -72,6 +85,7 @@
       <p class="muted" id="hint"></p>
       <div class="section" id="author-panel" hidden>
         <div class="row"><h2 id="author-title"></h2><small id="author-scope"></small></div>
+        <div id="stack-viewport"><svg id="stack-grid" aria-label="Schéma stack grid"></svg></div>
         <ul class="author-list" id="author-list"></ul>
       </div>
       <div class="section" id="parameter-panel" hidden>
@@ -92,9 +106,11 @@
     </section>
   </div>
 </main>
+<script src="../../deps/schema-rs/web/stack-layout.js"></script>
 <script>
 /* POCKET_ACCESS */
 const $ = id => document.getElementById(id);
+const grid = SchemaStackLayout;
 const printed = [13,14,15,16,9,10,11,12,5,6,7,8,1,2,3,4];
 const modeLabels = {stack:'Stack', author:'Author', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder'};
 const fixtures = ['Key dimmer','Back pixels','Wash','Desk RGB','Fill'];
@@ -111,7 +127,8 @@ const catalog = [
   {name:'Modify',blocks:[['Dim',['Amount',0,1,.35]],['Gain',['Gain',0,2,1]],['AttackDecay',['Attack',0,3,.4,' s'],['Decay',0,3,.7,' s']],['Running Map',['Amount',0,1,1]],['Clamp',['Maximum',0,1,1]]]},
   {name:'Combine',blocks:[['Multiply',['Amount',0,1,1]],['Add',['Gain',0,2,1]]]}
 ];
-const children = (name, inputs=[], props=[]) => ({name,inputs,props});
+let nextBlockId = 1;
+const children = (name, children=[], props=[]) => ({id:nextBlockId++,name,children,props});
 const sample = () => children('Dim',[
   children('Gain',[children('AttackDecay',[children('Tap 1')],[2])],[1]),
   children('LFO',[],[3,4,5]),
@@ -126,9 +143,10 @@ const state = {
   mode:'stack', page:0, fixture:0, mapNext:false, focus:0, held:null,
   latched:null, shift:false, keyboardShift:false, hardwareShift:false, bindings:new Map([[0,0],[1,1],[3,3]]),
   pressed:new Set(), recording:null, elapsed:0, markers:0,
-  root:null, node:null, author:'graph', returnToProperties:false, property:0, picker:null, modifier:null, undo:[]
+  root:null, node:null, cursor:null, author:'graph', returnToProperties:false, property:0, picker:null, modifier:null, undo:[]
 };
 state.root = state.node = sample();
+state.cursor = grid.forNode(state.root,state.node.id);
 const shifted = () => state.shift || state.keyboardShift || state.hardwareShift;
 const activeSlot = () => state.held ?? state.latched;
 const slotFor = index => Math.floor(index/4)*3+index%4;
@@ -138,7 +156,7 @@ const formatted = prop => prop.choices ? prop.choices[prop.value] : prop.value.t
 const report = text => { $('status').textContent = text; };
 const padForSlot = slot => printed[Math.floor(slot/3)*4+slot%3];
 const flatten = (node=state.root,depth=0,parent=null) => [
-  {node, depth, parent}, ...node.inputs.flatMap(child=>flatten(child,depth+1,node))
+  {node, depth, parent}, ...node.children.flatMap(child=>flatten(child,depth+1,node))
 ];
 const pages = () => state.mode === 'stack' ? Math.ceil(flatten().length/9) : 1;
 
@@ -163,9 +181,22 @@ const operationNames = {input:'Add input',wrap:'Insert below',before:'Insert lef
 const activeProperty = () => state.node.props[state.property];
 const clampIndex = (index,length) => Math.max(0,Math.min(index,length-1));
 
-function chooseNode(node) {
+function chooseNode(node,column=state.cursor?.x) {
   state.node = node;
+  state.cursor = grid.forNode(state.root,node.id,column);
   state.property = 0;
+}
+
+const cursorTarget = () => grid.target(state.root,state.cursor);
+const nodeById = id => flatten().find(entry=>entry.node.id===id)?.node;
+
+function stepCursor(direction) {
+  state.cursor = grid.step(state.root,state.cursor,direction);
+  const target = cursorTarget();
+  if (target && target.nodeId!==state.node.id) {
+    state.node = nodeById(target.nodeId);
+    state.property = 0;
+  }
 }
 
 function parentOf(node) {
@@ -174,7 +205,8 @@ function parentOf(node) {
 
 function undoable() {
   const nodes = flatten();
-  state.undo.push({root:structuredClone(state.root), selected:nodes.findIndex(entry=>entry.node===state.node), bindings:[...state.bindings]});
+  state.undo.push({root:structuredClone(state.root), selected:nodes.findIndex(entry=>entry.node===state.node),
+    cursor:{...state.cursor},bindings:[...state.bindings]});
 }
 
 function undoAuthor() {
@@ -183,6 +215,7 @@ function undoAuthor() {
   state.root = previous.root;
   state.bindings = new Map(previous.bindings);
   chooseNode(flatten()[previous.selected].node);
+  state.cursor = previous.cursor;
   Object.assign(state,{modifier:null,picker:null,author:'graph'});
   report('Last authoring edit undone.');
 }
@@ -192,23 +225,23 @@ function clearNodeBindings(node) {
 }
 
 function applyBlock() {
-  const {type,category,item} = state.picker;
+  const {type,category,item,target,input} = state.picker;
   const [name,...fields] = catalog[category].blocks[item];
-  const old = state.node;
+  const old = nodeById(target);
   const parent = parentOf(old);
-  const position = parent?.inputs.indexOf(old);
+  const position = parent?.children.indexOf(old);
   const props = fields.map(([key,min,max,value,unit,choices])=>{
     properties.push({label:name+' · '+key,name:key,min,max,value,unit,choices});
     return properties.length-1;
   });
   const next = children(name,[],props);
   undoable();
-  if (type==='input') old.inputs.push(next);
-  else if (type==='before'||type==='after') parent.inputs.splice(position+(type==='after'?1:0),0,next);
+  if (type==='input') old.children.splice(input,0,next);
+  else if (type==='before'||type==='after') parent.children.splice(position+(type==='after'?1:0),0,next);
   else {
-    next.inputs = type==='wrap'?[old]:old.inputs;
+    next.children = type==='wrap'?[old]:old.children;
     if (type==='exchange') clearNodeBindings(old);
-    if (parent) parent.inputs[position] = next;
+    if (parent) parent.children[position] = next;
     else state.root = next;
   }
   chooseNode(next);
@@ -219,17 +252,17 @@ function applyBlock() {
 function removeBlock() {
   const node = state.node;
   const parent = parentOf(node);
-  if (!parent && node.inputs.length!==1) {
+  if (!parent && node.children.length!==1) {
     report('Select a child to remove. This root needs one input to promote.');
     return;
   }
   undoable();
   clearNodeBindings(node);
   if (parent) {
-    parent.inputs.splice(parent.inputs.indexOf(node),1,...node.inputs);
+    parent.children.splice(parent.children.indexOf(node),1,...node.children);
     chooseNode(parent);
   } else {
-    state.root = node.inputs[0];
+    state.root = node.children[0];
     chooseNode(state.root);
   }
   state.modifier = null;
@@ -266,6 +299,7 @@ function authorPad(index) {
   if (index===2||index===14) {backAuthor();return;}
   if (index===10) {
     if (state.author==='properties') {backAuthor();return;}
+    if (!cursorTarget()) {report('Move the cursor onto a block first.');return;}
     Object.assign(state,{author:'properties',property:0,modifier:null,picker:null});
     return;
   }
@@ -296,20 +330,20 @@ function authorPad(index) {
     return;
   }
   if (state.modifier==='remove') {
-    if (direction==='center') removeBlock();
+    if (direction==='center'&&cursorTarget()) removeBlock();
     return;
   }
-  const node = state.node;
-  const parent = parentOf(node);
   if (state.modifier==='edit') {
-    if (!parent&&(direction==='left'||direction==='right')) {report('The root has no sibling slots.');return;}
-    state.picker = {type:operation[direction],category:direction==='up'?0:1,item:0};
+    const slot = cursorTarget();
+    if (!slot) {report('Move the cursor onto a block first.');return;}
+    if (state.node===state.root&&(direction==='left'||direction==='right')) {report('The root has no sibling slots.');return;}
+    const destination = grid.destination(state.root,state.cursor,direction==='down');
+    state.picker = {type:operation[direction],target: ['up','down'].includes(direction)?destination.target:slot.nodeId,
+      input:slot.index,category:direction==='up'?0:1,item:0};
     Object.assign(state,{author:'picker',modifier:null});
     return;
   }
-  const sibling = parent?.inputs[parent.inputs.indexOf(node)+(direction==='left'?-1:1)];
-  const target = direction==='up'?node.inputs[0]:direction==='down'?parent:sibling;
-  if (direction!=='center'&&target) chooseNode(target);
+  if (direction!=='center') stepCursor(direction);
 }
 
 function record() {
@@ -444,7 +478,7 @@ function authorPadInfo(index) {
   if (state.author==='properties') label = {left:'Prev property',right:'Next property',up:'Increase',down:'Decrease',center:'Map to pad'}[direction];
   else if (state.modifier==='edit') label = operationNames[operation[direction]];
   else if (state.modifier==='remove') label = direction==='center'?'Remove block':'—';
-  else label = {up:'Input',down:'Parent',left:'Left sibling',right:'Right sibling',center:state.node.name}[direction];
+  else label = {up:'Grid up',down:'Grid down',left:'Grid left',right:'Grid right',center:cursorTarget()?state.node.name:'Empty cell'}[direction];
   return [label,directionLabels[direction],label==='—'?colors.dim:direction==='center'?modeColors.author:blend(modeColors.author,colors.dim,.54),direction==='center',label==='—'?'empty':'slot'];
 }
 
@@ -458,6 +492,76 @@ function refreshTargets() {
   if (ids.includes(Number(selected))) select.value = selected;
 }
 
+function svgElement(tag, attributes) {
+  const element = document.createElementNS('http://www.w3.org/2000/svg',tag);
+  for (const [name,value] of Object.entries(attributes)) element.setAttribute(name,value);
+  return element;
+}
+
+function renderGrid() {
+  const svg = $('stack-grid');
+  const viewport = $('stack-viewport');
+  const cards = grid.geometry(state.root);
+  const {x,y} = state.cursor;
+  const target = cursorTarget();
+  const padding = 16;
+  const pitch = 190;
+  const rowHeight = cards[0].height;
+  const cursorY = cards[0].y+y*rowHeight+padding;
+  const cursorX = x*pitch+padding;
+  const width = cards[0].width+padding*2;
+  const height = cards[0].y+rowHeight+padding*2;
+  const scale = Math.max(.46,Math.min(.72,viewport.clientWidth/width));
+  svg.setAttribute('viewBox','0 0 '+width+' '+height);
+  svg.setAttribute('width',width*scale);
+  svg.setAttribute('height',height*scale);
+  svg.replaceChildren();
+  for (const row of cards) {
+    const node = row.node;
+    const family = catalog.find(category=>category.blocks.some(([name])=>name===node.name))?.name||'Modify';
+    const card = svgElement('g',{class:'stack-card','data-family':family,
+      'aria-current':String(target?.nodeId===node.id),'aria-label':node.name,role:'button',tabindex:0,
+      transform:'translate('+(row.x*pitch+padding)+' '+(row.y+padding)+')'});
+    card.append(svgElement('path',{d:grid.outline(row.width,row.height,grid.connections(row,cards),row.width/2,row.scale)}));
+    const type = svgElement('text',{class:'family',x:13,y:28});
+    type.textContent = family.toUpperCase();
+    const name = svgElement('text',{x:13,y:61});
+    name.textContent = node.name;
+    card.append(type,name);
+    card.addEventListener('click',event=>{
+      if (state.picker) return;
+      const point = new DOMPoint(event.clientX,event.clientY).matrixTransform(svg.getScreenCTM().inverse());
+      chooseNode(node,Math.floor((point.x-padding)/pitch));
+      render();
+    });
+    card.addEventListener('keydown',event=>{
+      if (!state.picker&&(event.key==='Enter'||event.key===' ')) {
+        event.preventDefault();
+        chooseNode(node);
+        render();
+      }
+    });
+    svg.append(card);
+  }
+  if (target?.childId!==null && target?.childId!==undefined) {
+    svg.append(svgElement('rect',{class:'stack-input',x:target.start*pitch+padding+3,y:cursorY+3,
+      width:target.width*pitch-18,height:7,rx:3}));
+  }
+  svg.append(svgElement('rect',{class:'stack-cursor','data-column':x,'data-row':y,
+    x:cursorX+2,y:cursorY+3,width:pitch-16,height:rowHeight-7,rx:10}));
+  if (state.picker?.type==='input'||state.modifier==='edit') {
+    const row = cards.find(card=>card.node.id===target?.nodeId);
+    const port = row&&grid.ports(row,cards).find(port=>port.index===target.index);
+    if (port) {
+      const seam = row.x*pitch+padding+port.x;
+      svg.append(svgElement('line',{class:'stack-insert',x1:seam-10,y1:cursorY+2,x2:seam+10,y2:cursorY+2}));
+    }
+  }
+  if (cursorX*scale<viewport.scrollLeft || (cursorX+pitch)*scale>viewport.scrollLeft+viewport.clientWidth) {
+    viewport.scrollLeft = (cursorX+pitch/2)*scale-viewport.clientWidth/2;
+  }
+}
+
 function renderAuthor() {
   const list = $('author-list');
   const picker = state.picker;
@@ -467,9 +571,14 @@ function renderAuthor() {
     ])
     : state.author==='properties'
       ? state.node.props.map((id,index)=>[properties[id].name+' · '+formatted(properties[id]),index===state.property,0,()=>{state.property=index;render();}])
-      : flatten().map(({node,depth})=>[node.name,node===state.node,depth,()=>{chooseNode(node);render();}]);
+      : [];
   $('author-title').textContent = state.author==='picker'?'Choose a block':state.author==='properties'?'Properties':'Stack';
-  $('author-scope').textContent = picker ? catalog[picker.category].name+' · '+operationNames[picker.type] : '';
+  const target = cursorTarget();
+  const slot = !target ? 'Empty grid cell' : target.childId
+    ? 'Input '+(target.index+1)+' · '+nodeById(target.childId).name : 'Append input';
+  $('author-scope').textContent = picker ? catalog[picker.category].name+' · '+operationNames[picker.type]+
+    (picker.type==='input'?' · '+slot:'') : slot;
+  renderGrid();
   list.replaceChildren(...rows.map(([name,active,depth,action])=>{
     const item = document.createElement('li');
     const button = document.createElement('button');
@@ -518,7 +627,7 @@ function render() {
   $('selection').textContent = params ? (prop?prop.label:'Choose a mapped pad') :
     author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:'Transport controls';
   $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
-    author ? ({graph:'Use the cross to navigate. Hold Edit and press a direction or the center. On screen, tap Edit to latch it.',picker:'Choose a category on the top row. Tap a lit block pad to confirm. PAD 3 cancels.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
+    author ? ({graph:'The cross moves one grid cell. Hold Edit + Up to insert at the highlighted input.',picker:'Choose a category on the top row. Tap a lit block pad to confirm. PAD 3 cancels.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
     state.mode==='stack'?'Select a block. Tap PAD 16 to author.':state.mode==='fixtures'?'Select the active fixture.':'Record starts a demo take. Shift + Record adds a marker.';
   $('parameter-panel').hidden = !params;
   $('back-to-properties').hidden = !state.returnToProperties;

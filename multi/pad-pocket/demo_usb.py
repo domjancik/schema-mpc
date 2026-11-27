@@ -14,6 +14,7 @@ import time
 
 PAD_ORDER = (13, 14, 15, 16, 9, 10, 11, 12, 5, 6, 7, 8, 1, 2, 3, 4)
 DEMO = Path(__file__).with_name("mapping-demo.html")
+STACK_LAYOUT = DEMO.parents[2] / "deps" / "schema-rs" / "web" / "stack-layout.js"
 
 
 class Pocket:
@@ -130,7 +131,13 @@ def serve(pocket, port):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.headers.get("Host") != host or self.path != "/mapping-demo.html":
+            if self.headers.get("Host") != host:
+                self.send_error(404)
+                return
+            if self.path == "/deps/schema-rs/web/stack-layout.js":
+                self.reply(200, STACK_LAYOUT.read_bytes(), "application/javascript; charset=utf-8")
+                return
+            if self.path != "/mapping-demo.html":
                 self.send_error(404)
                 return
             page = DEMO.read_text(encoding="utf-8").replace("/* POCKET_ACCESS */",f"const pocketAccess = '{access}';")
