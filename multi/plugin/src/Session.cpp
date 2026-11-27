@@ -96,7 +96,7 @@ extern "C" bool schema_session_pocket_bind(const GraphHandle*, size_t, size_t, s
 extern "C" bool schema_session_pocket_target(const GraphHandle*, size_t, size_t*, float*);
 extern "C" bool schema_session_pocket_move(const GraphHandle*, size_t, float*, int32_t, bool);
 extern "C" void schema_session_pocket_cursor(const GraphHandle*, size_t, size_t, uint32_t, int32_t, size_t*);
-extern "C" bool schema_session_pocket_nudge(const GraphHandle*, size_t, size_t, size_t, float);
+extern "C" bool schema_session_pocket_nudge(const GraphHandle*, size_t, size_t, size_t, bool, bool);
 extern "C" uint32_t schema_session_pocket_look(const GraphHandle*, uint32_t, size_t, size_t, uint8_t);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" bool schema_session_grid_color(const GraphHandle*, size_t, size_t, size_t, uint32_t*, uint64_t*);
@@ -1403,6 +1403,7 @@ private:
         syncingGridProperties_.store(true, std::memory_order_relaxed);
         publishPanel(GridField, static_cast<float>(selected));
         const int kind = static_cast<int>(model[4]);
+        pocketFloatProperty_ = kind == 1;
         publishPanel(GridPropertyKind, kind == 6 ? ColorEntryKind : kind == 5 ? 1 : kind);
         if (kind == 6) {
             uint32_t color = 0;
@@ -2758,6 +2759,7 @@ private:
     std::chrono::steady_clock::time_point pocketLastPress_{};
     bool pocketAuthorNeedsStop_ = false;
     bool pocketProperties_ = false;
+    bool pocketFloatProperty_ = false;
     bool pocketReturn_ = false;
     bool pocketOwnsPicker_ = false;
     unsigned pocketSiblingAction_ = 0;
@@ -2931,8 +2933,8 @@ private:
                     (direction == Direction::Right ? 1 : -1)) % count);
                 refreshGridField(0, 0, true);
             } else if (direction == Direction::Up || direction == Direction::Down) {
-                const float delta = direction == Direction::Up ? 1.f : -1.f;
-                if (schema_session_pocket_nudge(graph_, getInt(Fixture), getInt(Block), getInt(GridField), delta)) {
+                if (schema_session_pocket_nudge(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
+                                               direction == Direction::Up, pocketDown_[12])) {
                     refreshSelectedCardValues();
                     refreshGridField();
                 }
@@ -3187,6 +3189,11 @@ private:
                     if (pocketProperties_ && getInt(GridFieldCount)) {
                         label = properties[static_cast<int>(direction)];
                         color = direction == Direction::Center ? 5 : 3;
+                        if (pocketFloatProperty_ && (direction == Direction::Up || direction == Direction::Down)) {
+                            label = direction == Direction::Up ? "+" : "-";
+                            label += shift ? "1%" : "5%";
+                            if (shift) color = 1;
+                        }
                     } else if (!pocketProperties_) {
                         if (pocketDown_[8] && direction == Direction::Center && hasBlock) {
                             label = "Remove block"; color = 6;
@@ -3263,7 +3270,8 @@ private:
                     pocketRecorderStatus_.empty() ? "Record or stop" : pocketRecorderStatus_) :
                 pocketMode_ == Mode::Looks ? (pocketLookStatus_.empty() ? "Shift + slot to capture" : pocketLookStatus_) :
                 pocketMode_ == Mode::Fixtures && shift ? "Select recall targets" :
-                pocketMode_ == Mode::Author && pocketProperties_ ? "Center · Map to pad" :
+                pocketMode_ == Mode::Author && pocketProperties_ ? (pocketFloatProperty_ ?
+                    (shift ? "Fine · 1% of range" : "Up/down · 5% of range") : "Center · Map to pad") :
                 pocketAuthorNeedsStop_ && pocketLastPad_ >= 0 && !lastAction.empty() ? "Stop to author" : lastAction;
             actionChanged = action != pocketActionLabel_;
             pocketActionLabel_ = action;

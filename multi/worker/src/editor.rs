@@ -575,7 +575,7 @@ impl Session {
         self.apply_native(command)
     }
 
-    fn edit_grid_property(&mut self, fixture: usize, block: usize, field: usize, position: f32, absolute: bool) -> Result<()> {
+    fn edit_grid_property(&mut self, fixture: usize, block: usize, field: usize, position: f64, absolute: bool) -> Result<()> {
         if !position.is_finite() { return Err("Invalid property position".into()); }
         let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
         let tree = stack_rows(self, fixture);
@@ -584,11 +584,11 @@ impl Session {
         if node.drivers.contains_key(property.name) { return Err("This property is driven".into()); }
         if property.color.is_some() { return Err("Use the color editor".into()); }
         let number = if absolute {
-            let raw = f64::from(position);
+            let raw = position;
             if raw < property.min || raw > property.max { return Err("Value is outside this property's range".into()); }
             if property.step >= 1. { raw.round() } else { raw }
         } else {
-            let raw = property.min + f64::from(position.clamp(0., 1.)) * (property.max - property.min);
+            let raw = property.min + position.clamp(0., 1.) * (property.max - property.min);
             ((raw / property.step).round() * property.step).clamp(property.min, property.max)
         };
         let value = if let Some(choices) = property.choices {
@@ -1087,14 +1087,19 @@ pub unsafe extern "C" fn schema_session_grid_fold(
 
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_pocket_nudge(
-    handle: *const Handle, fixture: usize, block: usize, field: usize, direction: f32,
+    handle: *const Handle, fixture: usize, block: usize, field: usize, increase: bool, fine: bool,
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
         let rows = stack_rows(session, fixture);
         let Some(node) = slot(&rows, block).map(|row| row.node) else { return false; };
         let Some(property) = properties(node).nth(field) else { return false; };
-        let value = (property.value + f64::from(direction) * property.step).clamp(property.min, property.max);
-        session.edit_grid_property(fixture, block, field, value as f32, true).is_ok()
+        let step = if property.step < 1. {
+            (property.max - property.min) * if fine { 0.01 } else { 0.05 }
+        } else {
+            property.step
+        };
+        let value = property.value + if increase { step } else { -step };
+        session.edit_grid_property(fixture, block, field, value.clamp(property.min, property.max), true).is_ok()
     }))
 }
 
@@ -1257,7 +1262,7 @@ impl Session {
         } else {
             value as f32 / 127.
         };
-        self.edit_grid_property(fixture, block, field, next, false)?;
+        self.edit_grid_property(fixture, block, field, f64::from(next), false)?;
         *position = next;
         Ok(())
     }
@@ -1350,7 +1355,7 @@ pub unsafe extern "C" fn schema_session_grid_set_field(
     handle: *const Handle, fixture: usize, block: usize, field: usize, position: f32, absolute: bool,
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
-        session.edit_grid_property(fixture, block, field, position, absolute).is_ok()
+        session.edit_grid_property(fixture, block, field, f64::from(position), absolute).is_ok()
     }))
 }
 
@@ -1466,6 +1471,70 @@ pub extern "C" fn schema_session_candidate(category: u32, position: f32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pocket_numeric_steps_scale_with_the_property_range() {
+        use crate::bridge::{schema_session_create, schema_session_destroy};
+        unsafe {
+            let graph = schema_session_create();
+            (*graph).shared.with_session(|session| {
+                let mut project = session.document().clone();
+                let fixture = project.fixtures[0].id.clone();
+                project.content.get_mut(&fixture).unwrap()[0] = Some(scenic::parse(
+                    "name: Pad steps\nstack:\n  Modify.Value.Clamp:\n    Minimum: -0.5\n    in:\n      - Create.Value.Constant: {Value: 0.25}\n",
+                ).unwrap());
+                session.replace(0, project).unwrap();
+            });
+            let minimum = (*graph).shared.with_session(|session| {
+                properties(stack_rows(session, 0)[0].node).position(|property| property.name == "Minimum").unwrap()
+            });
+            assert!(schema_session_pocket_nudge(graph, 0, 0, minimum, true, false));
+            assert!(schema_session_pocket_nudge(graph, 0, 1, 0, true, false));
+            (*graph).shared.with_session(|session| {
+                let rows = stack_rows(session, 0);
+                assert!((properties(rows[0].node).nth(minimum).unwrap().value + 0.4).abs() < 1e-6);
+                assert!((properties(rows[1].node).next().unwrap().value - 0.30).abs() < 1e-6);
+            });
+            assert!(schema_session_pocket_nudge(graph, 0, 0, minimum, false, true));
+            assert!(schema_session_pocket_nudge(graph, 0, 1, 0, false, true));
+            (*graph).shared.with_session(|session| {
+                let rows = stack_rows(session, 0);
+                assert!((properties(rows[0].node).nth(minimum).unwrap().value + 0.42).abs() < 1e-6);
+                assert!((properties(rows[1].node).next().unwrap().value - 0.29).abs() < 1e-6);
+            });
+            schema_session_destroy(graph);
+        }
+    }
+
+    #[test]
+    fn pocket_steps_clamp_at_bounds_and_keep_discrete_choices() {
+        use crate::bridge::{schema_session_create, schema_session_destroy};
+        unsafe {
+            let graph = schema_session_create();
+            (*graph).shared.with_session(|session| {
+                let mut project = session.document().clone();
+                let fixture = project.fixtures[0].id.clone();
+                project.content.get_mut(&fixture).unwrap()[0] = Some(scenic::parse(
+                    "name: Pad bounds\nstack:\n  Create.Value.LFO: {Period: 0.06, Type: 1}\n",
+                ).unwrap());
+                session.replace(0, project).unwrap();
+            });
+            let (period, shape) = (*graph).shared.with_session(|session| {
+                let rows = stack_rows(session, 0);
+                let index = |name| properties(rows[0].node).position(|property| property.name == name).unwrap();
+                (index("Period"), index("Type"))
+            });
+            assert!(schema_session_pocket_nudge(graph, 0, 0, period, false, true));
+            assert!(schema_session_pocket_nudge(graph, 0, 0, shape, false, true));
+            assert!(schema_session_pocket_nudge(graph, 0, 0, shape, false, false));
+            (*graph).shared.with_session(|session| {
+                let rows = stack_rows(session, 0);
+                assert_eq!(properties(rows[0].node).nth(period).unwrap().value, 0.05);
+                assert_eq!(properties(rows[0].node).nth(shape).unwrap().value, 0.);
+            });
+            schema_session_destroy(graph);
+        }
+    }
 
     #[test]
     fn pocket_cursor_crosses_branches_and_yields_the_viewport_on_exit() {

@@ -20,7 +20,7 @@ Starting with 0.1.58, the Session Master starts the packaged Pocket bridge autom
 | PAD 12 | Fixtures | Looks |
 | PAD 8 | Parameters | Recorder |
 
-Hold PAD 1 for Shift. In Author, use the directional cross to traverse the native grid. Hold PAD 13 and press a direction to add at an input, wrap below, or insert before or after a sibling. Edit + center exchanges the block. Hold PAD 5 + center to remove a block and keep its inputs. PAD 2 undoes the last structural edit. PAD 7 opens Properties. Select a property with Left/Right, adjust it with Up/Down, and press center to map it. PAD 3 returns from the mapping bank to Properties.
+Hold PAD 1 for Shift. In Author, use the directional cross to traverse the native grid. Hold PAD 13 and press a direction to add at an input, wrap below, or insert before or after a sibling. Edit + center exchanges the block. Hold PAD 5 + center to remove a block and keep its inputs. PAD 2 undoes the last structural edit. PAD 7 opens Properties. Select a property with Left/Right, adjust it with Up/Down, and press center to map it. Up/Down moves floating values by 5% of the full range. Hold Shift for 1% steps. Integer and choice fields move one step per press. PAD 3 returns from the mapping bank to Properties.
 
 In Fixtures, Shift-tap fixtures to mark multiple capture or apply destinations. Shift + PAD 3 clears those marks. In Looks, PAD 2 switches between Look and Stack preset capture. Shift + a slot saves it, twice for a replacement. An ordinary slot press recalls it. PAD 3 undoes the last recall while its graph revision is current. Native slots store layer-one content and the captured source Tap values. Native saves retain both slots and parameter bindings in the MPC project.
 

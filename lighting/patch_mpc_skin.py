@@ -289,7 +289,8 @@ def pocket_page(session, handles, bounds):
          "PAD 4 pages when lit. Shift goes back.",
          "PAD 3 returns to the block list."),
         ("Properties", "Left/right chooses a property.",
-         "Up/down changes the value by one step.",
+         "Up/down moves 5% of the full numeric range.",
+         "Hold Shift for 1%. Choices move one step.",
          "Press center, then tap a pad to map it.",
          "PAD 3 returns to the block cross."),
     )
