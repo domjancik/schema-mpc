@@ -77,18 +77,15 @@
   .pocket-hint-copy{display:grid;gap:2px;text-align:right;font-size:12px;line-height:1.3}
   .pocket-hint-mode{color:var(--pocket-accent);font-weight:650}
   .pocket-hint-action{color:var(--muted);max-width:180px}
-  .pocket-hint-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:minmax(39px,1fr);
-    width:min(100%,212px);gap:3px;flex:none}
-  .pocket-hint-cell{display:flex;flex-direction:column;align-items:center;justify-content:space-between;
-    min-width:0;padding:3px 2px;text-align:center;color:var(--text);
+  .pocket-hint-grid{display:grid;grid-template-columns:repeat(4,24px);grid-auto-rows:24px;gap:3px;flex:none}
+  .pocket-hint-cell{display:grid;align-items:end;justify-items:center;padding:0 0 3px;
+    color:var(--text);font-size:8.5px;line-height:1;white-space:nowrap;
     border:1px solid color-mix(in srgb,var(--mini-led),#35463d 50%);border-radius:3px;
     background:color-mix(in srgb,var(--mini-led),var(--field) 67%)}
-  .pocket-hint-symbol{color:var(--mini-led);font-size:12px;line-height:1}
-  .pocket-hint-label{margin-top:auto;font-size:9px;line-height:1.1;overflow-wrap:anywhere}
+  .pocket-hint-cell[data-symbol="true"]{align-items:center;padding-bottom:0;font-size:12px}
   .pocket-hint-cell[data-empty="true"]{color:#75847c;background:var(--field);border-color:#35463d}
   .pocket-hint-cell[data-active="true"],.pocket-hint-cell[data-pressed="true"]{border-color:var(--mini-led)}
   .pocket-hint-cell[data-pressed="true"]{outline:1px solid var(--text);outline-offset:1px}
-  @media(max-width:470px){.pocket-hint{flex-wrap:wrap}.pocket-hint-copy{order:1;flex-basis:100%}}
   @media(max-width:760px){main{padding:23px 12px}.layout{grid-template-columns:1fr;gap:12px}.deck,.inspector{padding:12px}.pad{min-height:67px}.pads{gap:6px}.pad-label{font-size:12px}}
   @media(prefers-reduced-motion:no-preference){.pad{transition:background .10s,border-color .10s,transform .08s}}
 </style>
@@ -905,19 +902,20 @@ function pocketAction() {
 }
 
 const pocketSymbols = {
-  Stack:'▤',Author:'✎',Fixtures:'◇',Looks:'◆',Parameters:'◈',Recorder:'⏺',
-  Create:'+',Modify:'±',Combine:'⊕',Other:'◇',Subcategories:'≡',
-  Edit:'✎',Remove:'×',Back:'↶',Cancel:'×',Undo:'↶',Properties:'≡',
+  Edit:'✎',Remove:'×',Back:'↶',Cancel:'×',Undo:'↶',
   Shift:'⇧',Record:'⏺',Stop:'■',Marker:'⚑',Page:'›','Page back':'‹'
 };
+const pocketShortLabels = {
+  Stack:'Stk',Author:'Auth',Fixtures:'Fix',Looks:'Look',Parameters:'Map',Recorder:'Rec',
+  Create:'New',Modify:'Mod',Combine:'Comb',Other:'Othr',Subcategories:'Sub',Properties:'Prop'
+};
 
-function pocketSymbol(name,detail,active,role) {
-  if (role==='empty') return '';
-  if (['↑','↓','←','→','●'].includes(detail)) return detail;
-  if (pocketSymbols[name]) return pocketSymbols[name];
-  if (detail==='Choose') return '+';
-  if (detail==='Filter') return '◇';
-  return active?'✓':'·';
+function pocketMark(name,detail) {
+  const direction = ['↑','↓','←','→'].includes(detail) ? detail : '';
+  const symbol = direction || (Object.hasOwn(pocketSymbols,name)?pocketSymbols[name]:'');
+  if (symbol) return [symbol,true];
+  const label = Object.hasOwn(pocketShortLabels,name)?pocketShortLabels[name]:Array.from(name.split(/\s+/)[0]).slice(0,4).join('');
+  return [label,false];
 }
 
 function renderPocketHint() {
@@ -937,8 +935,9 @@ function renderPocketHint() {
     cell.dataset.empty = role==='empty';
     cell.dataset.active = active;
     cell.dataset.pressed = state.pressed.has(index)||lastPad?.index===index;
-    cell.firstElementChild.textContent = pocketSymbol(name,detail,active,role);
-    cell.lastElementChild.textContent = label;
+    const [mark,symbol] = label ? pocketMark(name,detail) : ['',false];
+    cell.dataset.symbol = symbol;
+    cell.textContent = mark;
     cell.title = label || 'Unavailable';
     labels.push(cell.title);
   }
@@ -1058,11 +1057,6 @@ for (const [index,number] of printed.entries()) {
   $('pads').append(button);
   const mini = document.createElement('span');
   mini.className = 'pocket-hint-cell';
-  const symbol = document.createElement('span');
-  symbol.className = 'pocket-hint-symbol';
-  const hintLabel = document.createElement('span');
-  hintLabel.className = 'pocket-hint-label';
-  mini.append(symbol,hintLabel);
   $('pocket-hint-grid').append(mini);
 }
 refreshTargets();

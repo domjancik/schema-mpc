@@ -88,7 +88,7 @@ Run `python multi/pad-pocket/demo_usb.py --probe C:/Users/magne/dev/scnq-schema/
 
 **PAD 16**, **PAD 12** and **PAD 8** open Stack, Fixtures and Parameters. Hold Shift for Author, Looks and Recorder on those same three pads.
 
-The small Pocket guide below the inspector mirrors all 16 pad colors in physical order. Available cells show a symbol above their full action or selection label, aligned to the bottom. The guide shows the current mode and next action, briefly names the last pad pressed, and follows Shift and picker changes. In the USB demo, it disappears when the Pocket disconnects.
+The small Pocket guide below the inspector mirrors all 16 pad colors in physical order. Each cell shows one symbol or a short, bottom-aligned label. The full name appears in its tooltip and briefly beside the grid when pressed. The guide follows Shift and picker changes and disappears when the Pocket disconnects.
 
 Press **Shift + PAD 16** to open Author. The demo uses Schéma's shared stack layout and cursor. PAD 14, 6, 9 and 11 move one grid cell up, down, left and right, including between branches. PAD 10 shows the block under the cursor. On a wide block, the highlighted column identifies the input. Hold **PAD 13** and press Up to insert before that input, or press the center to exchange the block. The picker takes over PAD 13–16 for Create, Modify, Combine and Other. PAD 12 opens subcategories. Use the next two rows to select a filter or directly insert a block. PAD 4 pages forward or backward with Shift. PAD 3 returns from the filter choices or closes the picker. Hold **PAD 5** and press the center to remove a block while keeping its inputs. **PAD 2** undoes an authoring edit and restores the cursor.
 
