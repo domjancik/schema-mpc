@@ -4,7 +4,7 @@ This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON
 
 ## Native Session controls
 
-Open the Session Master, press its Session soft key again for **Pocket**, and enable **Pocket control**. The Pocket page shows the sixteen actions in physical order. Connected Session, Stack, Scene and Patch views show a smaller 4×4 guide. The Stack cursor appears while the controller is in Author and disappears on touch authoring, transport start, or controller disconnect.
+Open the Session Master, press its Session soft key again for **Pocket**, and enable **Pocket control**. The Pocket page shows the sixteen actions in physical order. Connected Session, Stack, Scene and Patch views show a smaller 4×4 guide. The Pocket Author cursor stays active during playback, including when adding, exchanging, or deleting blocks. Touch authoring and controller disconnect return control to the standard editor.
 
 Session 0.1.59 adds reference topics on the Pocket page. **Follow pads** shows directions for the current mode, including the block picker and property controls. The other topics can be browsed by touch even with the Pocket disconnected. They leave the live mode and the pad assignments alone. In Stack and the picker, PAD 4 lights only when another page is available in the current direction. Hold Shift to page back.
 

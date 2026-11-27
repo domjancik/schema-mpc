@@ -1233,6 +1233,9 @@ private:
 
     void refreshBlockLabels()
     {
+        // Selection changes schedule this refresh for the worker. Pocket and
+        // edit handlers can also satisfy it immediately.
+        refreshStack_.exchange(false, std::memory_order_acq_rel);
         timelineCount_ = -1;
         for (const int index : {Field, Previous, Next})
             notifyHostParameterChanged(index);
@@ -2757,7 +2760,6 @@ private:
     int pocketPage_ = 0;
     int pocketLastPad_ = -1;
     std::chrono::steady_clock::time_point pocketLastPress_{};
-    bool pocketAuthorNeedsStop_ = false;
     bool pocketProperties_ = false;
     bool pocketFloatProperty_ = false;
     bool pocketReturn_ = false;
@@ -2821,7 +2823,9 @@ private:
         if (pocketCursor_[0] != SIZE_MAX && pocketCursor_[0] != static_cast<size_t>(getInt(Block))) {
             publishPanel(Block, static_cast<float>(pocketCursor_[0]));
             refreshBlockLabels();
-        } else refreshGridView();
+        } else if (action == -1 || action == -3) {
+            refreshGridView();
+        }
         if (pocketCursor_[0] != SIZE_MAX)
             publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
         publishPanel(PocketCursorCell, static_cast<float>(pocketCursor_[2]));
@@ -3014,7 +3018,6 @@ private:
         }
         pocketLastPad_ = pad;
         pocketLastPress_ = std::chrono::steady_clock::now();
-        pocketAuthorNeedsStop_ = false;
         if (pad == 12 || !getBool(PocketArm)) return;
         if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) || getInt(ModelMode)) return;
         if (pocketOwnsPicker_) {
@@ -3027,13 +3030,11 @@ private:
         const bool shift = pocketDown_[12];
         const auto next = pocket::modeForPad(pad, shift);
         if (next != Mode::None) {
-            if (next == Mode::Author && playing_.load(std::memory_order_relaxed))
-                pocketAuthorNeedsStop_ = true;
-            else enterPocketMode(next);
+            enterPocketMode(next);
             return;
         }
         if (pocketMode_ == Mode::Author) {
-            if (!playing_.load(std::memory_order_relaxed)) runPocketAuthor(pad);
+            runPocketAuthor(pad);
         } else if (pocketMode_ == Mode::Parameters) {
             if (pad == 14 && pocketReturn_) {
                 enterPocketMode(Mode::Author);
@@ -3271,8 +3272,7 @@ private:
                 pocketMode_ == Mode::Looks ? (pocketLookStatus_.empty() ? "Shift + slot to capture" : pocketLookStatus_) :
                 pocketMode_ == Mode::Fixtures && shift ? "Select recall targets" :
                 pocketMode_ == Mode::Author && pocketProperties_ ? (pocketFloatProperty_ ?
-                    (shift ? "Fine · 1% of range" : "Up/down · 5% of range") : "Center · Map to pad") :
-                pocketAuthorNeedsStop_ && pocketLastPad_ >= 0 && !lastAction.empty() ? "Stop to author" : lastAction;
+                    (shift ? "Fine · 1% of range" : "Up/down · 5% of range") : "Center · Map to pad") : lastAction;
             actionChanged = action != pocketActionLabel_;
             pocketActionLabel_ = action;
             detailChanged = detail != pocketGuideDetail_;
@@ -3862,8 +3862,7 @@ private:
                     leavePocketAuthor();
                 }
             }
-            if (pocketClear_.exchange(false, std::memory_order_acq_rel) ||
-                (pocketMode_ == pocket::PanelMode::Author && playing_.load(std::memory_order_relaxed)))
+            if (pocketClear_.exchange(false, std::memory_order_acq_rel))
                 leavePocketAuthor();
             pocketSelection.poll(role == 0, now, [&](pocket::Selection event) { selectFromPocket(event); });
             const bool pocketConnected = role == 0 && pocketLastSeen_ != Clock::time_point{} &&
