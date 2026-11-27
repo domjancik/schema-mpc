@@ -82,4 +82,8 @@ The MPC footer shows empty slots in gray, mapped slots in violet, and the held s
 
 ## LEDs
 
+### USB mapping demo on Windows
+
+Run `python multi/pad-pocket/demo_usb.py --probe C:/Users/magne/dev/scnq-schema/codex/tooling/pocket-usb-probe.py --bank 3` and open [the local mapping demo](http://127.0.0.1:19119/mapping-demo.html). Select the Pocket bank that matches the command. The bridge reads the active preset and that bank’s note assignments. Clicking **Disconnect USB** restores the original colors. Closing the tab also releases the connection and restores the colors after a short timeout. The demo’s parameters and take actions operate on sample data.
+
 `--feedback-json` publishes the desired 16 pad colors and updates Shift, selection and mode state. These colors describe controller intent. The stock Pocket manual documents static RGB setup in MIDI Suite. There is currently no verified stock Pocket runtime RGB command in this prototype. Community source distinguishes the Pocket SK16 hardware from the full-size SMC-PAD. The listener sends no MIDI or SysEx to either model. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)

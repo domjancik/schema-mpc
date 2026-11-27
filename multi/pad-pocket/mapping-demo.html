@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Schéma · Pocket mapping</title>
+<style>
+  :root{color-scheme:dark;--page:#111716;--panel:#19211e;--field:#121b17;--line:#35463d;--text:#e1eae3;--muted:#a0b2a6;--mint:#72dec2;--violet:#b79ef3;--amber:#ffc078}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--page);color:var(--text);font:16px/1.45 "Segoe UI Variable","Segoe UI",system-ui,sans-serif}
+  main{max-width:1120px;margin:auto;padding:44px 24px}
+  header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}
+  h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,38px);letter-spacing:-.04em}h2{font-size:18px}
+  button,select,input{font:inherit}button,select{color:inherit}
+  button{cursor:pointer}button:disabled,input:disabled{cursor:default;opacity:.4}
+  button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+  .muted,small{color:var(--muted)}small{font-size:12px}
+  .layout{display:grid;grid-template-columns:minmax(0,1.18fr) minmax(0,1fr);gap:22px;align-items:start}
+  .deck,.inspector{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px}
+  .deck-header,.inspector-header,.row,.take{display:flex;justify-content:space-between;align-items:center;gap:10px}
+  .deck-header{margin:0 2px 13px}
+  .pads{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+  .pad{--led:#35463d;min-width:0;min-height:82px;aspect-ratio:1.09;border:1px solid color-mix(in srgb,var(--led),#242e29 55%);border-radius:10px;padding:8px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4px;text-align:left;color:var(--text);background:linear-gradient(145deg,color-mix(in srgb,var(--led),#18211c 83%),#18211c 72%);box-shadow:inset 0 -3px 0 #0005;touch-action:none;user-select:none}
+  .pad:hover{border-color:var(--led)}
+  .pad[data-active="true"]{border-color:var(--led);box-shadow:inset 0 0 16px color-mix(in srgb,var(--led),transparent 83%)}
+  .pad[data-pressed="true"]{transform:translateY(2px);box-shadow:inset 0 0 18px color-mix(in srgb,var(--led),transparent 73%)}
+  .pad[data-role="mode"],.pad[data-role="control"]{background:linear-gradient(145deg,color-mix(in srgb,var(--led),#202822 87%),#202822 72%)}
+  .pad-top{display:flex;align-items:center;justify-content:space-between;width:100%;gap:3px}
+  .pad-number,.page{font:11px ui-monospace,Consolas,monospace;color:var(--muted);white-space:nowrap}
+  .led{width:9px;height:9px;border-radius:50%;background:var(--led);box-shadow:0 0 9px var(--led);flex:none}
+  .pad-label{font-weight:650;font-size:clamp(10px,1.4vw,13px);overflow-wrap:anywhere}
+  .pad-detail{font-size:10px;line-height:1.2;color:var(--muted)}
+  .legend{display:flex;gap:12px;flex-wrap:wrap;margin:14px 1px 0;font-size:12px;color:var(--muted)}
+  .legend span::before{content:"";display:inline-block;width:7px;height:7px;background:var(--key);border-radius:50%;margin-right:5px}
+  .inspector-header .badge{color:var(--mint);font-size:13px}
+  .section{border-top:1px solid var(--line);margin-top:16px;padding-top:14px}
+  .readout{margin:12px 0 4px;font-size:20px;font-weight:650;letter-spacing:-.02em}
+  .field{display:grid;gap:5px;margin-top:12px}
+  select,.action{border:1px solid var(--line);border-radius:7px;background:var(--field);padding:8px 10px}
+  .action[aria-pressed="true"]{border-color:var(--mint);color:var(--mint)}
+  .assign{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}
+  .strips{display:grid;gap:12px;margin-top:10px}
+  .strips label{display:grid;gap:5px}.strips input{width:100%;margin:0;accent-color:var(--mint)}
+  output{font-variant-numeric:tabular-nums}.take{margin-top:12px;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:9px 11px;flex-wrap:wrap}
+  .recording{color:#ff9c91}.status{min-height:2.8em;margin-top:12px;font-size:13px;color:var(--muted)}
+  .usb{display:grid;justify-items:end;gap:5px;text-align:right}
+  @media(max-width:760px){main{padding:23px 12px}.layout{grid-template-columns:1fr;gap:12px}.deck,.inspector{padding:12px}.pad{min-height:67px}.pads{gap:6px}.pad-label{font-size:12px}}
+  @media(prefers-reduced-motion:no-preference){.pad{transition:background .10s,border-color .10s,transform .08s}}
+</style>
+<main>
+  <header><div><h1>SMC-PAD Pocket</h1><p class="muted">Schéma Session mapping demo</p></div>
+    <div class="usb" id="usb" hidden><button class="action" id="usb-toggle">Connect USB</button><small id="usb-status" role="status"></small></div>
+  </header>
+  <div class="layout">
+    <section class="deck" aria-labelledby="deck-title">
+      <div class="deck-header"><h2 id="deck-title">Pocket pads</h2><output class="page" id="page"></output></div>
+      <div class="pads" id="pads" aria-label="Sixteen pads in physical order"></div>
+      <div class="legend" id="legend"></div>
+    </section>
+    <section class="inspector" aria-labelledby="mode-name">
+      <div class="inspector-header"><h2 id="mode-name"></h2><span class="badge" id="fixture"></span></div>
+      <p class="readout" id="selection"></p>
+      <p class="muted" id="hint"></p>
+      <div class="section" id="parameter-panel" hidden>
+        <label class="field" for="target">Property to map<select id="target"></select></label>
+        <div class="assign">
+          <button class="action" id="map" aria-pressed="false">Map next pad</button>
+          <button class="action" id="hold" aria-pressed="false" disabled>Hold mapped pad</button>
+          <button class="action" id="clear" disabled>Clear mapping</button>
+        </div>
+        <div class="strips">
+          <label><span class="row"><span id="expression-label">MiniLab modulation / expression</span><output id="value"></output></span><input id="expression" aria-labelledby="expression-label" type="range" min="0" max="127" value="0" disabled></label>
+          <label><span class="row"><span id="pitch-label">MiniLab pitch nudge</span><small>Returns to center</small></span><input id="pitch" aria-labelledby="pitch-label" type="range" min="-8192" max="8191" value="0" disabled></label>
+        </div>
+      </div>
+      <div class="take"><span id="take-state"></span><output id="clock">00:00</output><small id="markers"></small></div>
+      <p class="status" id="status" role="status"></p>
+    </section>
+  </div>
+</main>
+<script>
+/* POCKET_ACCESS */
+const $ = id => document.getElementById(id);
+const printed = [13,14,15,16,9,10,11,12,5,6,7,8,1,2,3,4];
+const modeLabels = {stack:'Stack', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder'};
+const blocks = ['Dim','Gain','AttackDecay','Tap 1','LFO','Color','Multiply','Macro','Running Map','Input','Clamp','Add'];
+const fixtures = ['Key dimmer','Back pixels','Wash','Desk RGB','Fill'];
+const properties = [
+  {label:'Dim · Amount',name:'Amount',min:0,max:1,value:.35},
+  {label:'Gain · Gain',name:'Gain',min:0,max:2,value:1},
+  {label:'AttackDecay · Attack',name:'Attack',min:0,max:3,value:.4,unit:' s'},
+  {label:'LFO · Period',name:'Period',min:.1,max:8,value:2,unit:' s'},
+  {label:'LFO · Sync',name:'Sync',min:0,max:1,value:0,choices:['Off','On']},
+  {label:'LFO · Waveform',name:'Waveform',min:0,max:2,value:0,choices:['Sine','Triangle','Sawtooth']}
+];
+const colors = {mint:'#72dec2',violet:'#b79ef3',amber:'#ffc078',dim:'#58635d',green:'#426d60',red:'#e36162',white:'#dce8e2'};
+const state = {
+  mode:'stack', page:0, block:0, fixture:0, mapNext:false, focus:0, held:null,
+  latched:null, shift:false, keyboardShift:false, hardwareShift:false, bindings:new Map([[0,0],[1,1],[3,3]]),
+  pressed:new Set(), recording:null, elapsed:0, markers:0
+};
+const shifted = () => state.shift || state.keyboardShift || state.hardwareShift;
+const activeSlot = () => state.held ?? state.latched;
+const slotFor = index => Math.floor(index/4)*3+index%4;
+const mapped = slot => properties[state.bindings.get(slot)];
+const pct = prop => (prop.value-prop.min)/(prop.max-prop.min);
+const formatted = prop => prop.choices ? prop.choices[prop.value] : prop.value.toFixed(2)+(prop.unit||'');
+const report = text => { $('status').textContent = text; };
+const padForSlot = slot => printed[Math.floor(slot/3)*4+slot%3];
+const pages = () => state.mode === 'stack' ? Math.ceil(blocks.length/9) : 1;
+
+function setMode(mode) {
+  Object.assign(state, {mode,page:0,held:null,latched:null,mapNext:false});
+  report(modeLabels[mode]+' selected.');
+}
+
+function record() {
+  if (shifted()) {
+    if (state.recording === null) { report('Start a demo take before adding a marker.'); return; }
+    state.markers++;
+    report('Marker added.');
+  } else if (state.recording === null) {
+    Object.assign(state,{recording:performance.now(),elapsed:0,markers:0});
+    report('Demo take started.');
+  } else report('Demo take is already recording.');
+}
+
+function stop() {
+  if (state.recording === null) return;
+  state.elapsed = performance.now()-state.recording;
+  state.recording = null;
+  report('Demo take stopped.');
+}
+
+function press(index, physical=false) {
+  if (state.pressed.has(index)) return;
+  state.pressed.add(index);
+  if (index === 12) {
+    if (physical) state.hardwareShift = true;
+    else state.shift = !state.shift;
+    report(shifted() ? 'Shift on.' : 'Shift off.');
+  } else if (index === 13) {
+    record();
+  } else if (index === 14) {
+    stop();
+  } else if (index === 15) {
+    state.page = (state.page+(shifted()?-1:1)+pages())%pages();
+    if (pages()>1) report('Stack page '+(state.page+1)+' of '+pages()+'.');
+  } else if (index%4 === 3) {
+    setMode(index === 3 ? 'stack' : index === 7 ? 'fixtures' : shifted() ? 'recorder' : 'parameters');
+  } else {
+    const slot = slotFor(index);
+    const item = state.page*9+slot;
+    if (state.mode === 'parameters') {
+      state.focus = slot;
+      if (state.latched !== slot) state.latched = null;
+      if (state.mapNext || shifted()) {
+        state.bindings.set(slot,Number($('target').value));
+        state.mapNext = false;
+        report('PAD '+printed[index]+' mapped to '+mapped(slot).label+'.');
+      } else if (mapped(slot)) {
+        state.held = slot;
+        report('PAD '+printed[index]+' targets '+mapped(slot).label+'.');
+      } else report('Choose a property and use Map next pad to bind this pad.');
+    } else if (state.mode === 'stack' && blocks[item]) {
+      if (!shifted()) state.block = item;
+      report(shifted() ? 'Alternate selection · '+blocks[item] : 'Selected '+blocks[item]+'.');
+    } else if (state.mode === 'fixtures' && fixtures[item]) {
+      if (!shifted()) Object.assign(state,{fixture:item,block:0});
+      report(shifted() ? 'Alternate selection · '+fixtures[item] : 'Selected '+fixtures[item]+'.');
+    }
+  }
+  render();
+}
+
+function release(index, physical=false) {
+  state.pressed.delete(index);
+  if (physical && index===12) state.hardwareShift = false;
+  if (index < 12 && index%4 < 3 && state.held === slotFor(index)) state.held = null;
+  render();
+}
+
+function padInfo(index) {
+  if (index === 12) return ['Shift','Tap to latch',shifted()?colors.amber:'#786849',shifted(),'control'];
+  if (index === 13) return [shifted()?'Marker':'Record','',shifted()?colors.amber:colors.red,state.recording!==null,'control'];
+  if (index === 14) return ['Stop','',colors.white,false,'control'];
+  if (index === 15) return [shifted()?'Page back':'Page','',pages()>1?colors.violet:colors.dim,false,'control'];
+  if (index%4 === 3) {
+    const mode = index===3?'stack':index===7?'fixtures':shifted()?'recorder':'parameters';
+    const active = state.mode===mode || (index===11 && state.mode==='recorder');
+    return [modeLabels[mode],index===11&&!shifted()?'Shift · Recorder':'',active?colors.mint:colors.green,active,'mode'];
+  }
+  const slot = slotFor(index);
+  if (state.mode === 'parameters') {
+    const prop = mapped(slot);
+    if (!prop) return ['Unmapped',String(slot+1),colors.dim,false,'slot'];
+    const held = activeSlot()===slot;
+    const brightness = Math.round(32+pct(prop)*68);
+    const hue = held?colors.mint:colors.violet;
+    return [prop.name,formatted(prop),blend(hue,'#282637',brightness/100),state.focus===slot||held,'slot'];
+  }
+  const item = state.page*9+slot;
+  const list = state.mode==='stack'?blocks:state.mode==='fixtures'?fixtures:[];
+  const selected = list[item] && (state.mode==='stack'?state.block:state.fixture)===item;
+  return [list[item]||'—',list[item]?String(item+1):'',selected?colors.mint:list[item]?(shifted()?'#a47556':colors.green):colors.dim,Boolean(selected),'slot'];
+}
+
+function blend(from,to,fraction) {
+  return '#'+[1,3,5].map(index=>{
+    const start = parseInt(from.slice(index,index+2),16);
+    const end = parseInt(to.slice(index,index+2),16);
+    return Math.round(start*fraction+end*(1-fraction)).toString(16).padStart(2,'0');
+  }).join('');
+}
+
+function renderTake() {
+  const live = state.recording!==null;
+  const seconds = Math.floor((live?performance.now()-state.recording:state.elapsed)/1000);
+  $('clock').textContent = [Math.floor(seconds/60),seconds%60].map(value=>String(value).padStart(2,'0')).join(':');
+  $('take-state').textContent = live?'Recording (demo)':state.elapsed?'Demo take stopped':'Recorder idle';
+  $('take-state').classList.toggle('recording',live);
+  $('markers').textContent = state.markers+(state.markers===1?' marker':' markers');
+}
+
+function render() {
+  for (const [index,button] of Array.from($('pads').children).entries()) {
+    const [name,detail,led,active,role] = padInfo(index);
+    button.style.setProperty('--led',led);
+    Object.assign(button.dataset,{active,role,pressed:state.pressed.has(index)});
+    button.querySelector('.pad-label').textContent = name;
+    button.querySelector('.pad-detail').textContent = detail;
+    button.setAttribute('aria-label','Pad '+printed[index]+', '+name);
+    if (index===12) button.setAttribute('aria-pressed',shifted());
+  }
+  const params = state.mode==='parameters';
+  const prop = mapped(activeSlot()??state.focus);
+  $('mode-name').textContent = modeLabels[state.mode];
+  $('fixture').textContent = fixtures[state.fixture];
+  $('page').textContent = state.mode==='stack'?'Page '+(state.page+1)+' / '+pages():'';
+  $('selection').textContent = params ? (prop?prop.label:'Choose a mapped pad') :
+    state.mode==='stack'?blocks[state.block]:state.mode==='fixtures'?fixtures[state.fixture]:'Transport controls';
+  $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
+    state.mode==='stack'?'Select a block. Page shows more of the stack.':state.mode==='fixtures'?'Select the active fixture.':'Record starts a demo take. Shift + Record adds a marker.';
+  $('parameter-panel').hidden = !params;
+  $('map').setAttribute('aria-pressed',state.mapNext);
+  $('map').textContent = state.mapNext?'Cancel mapping':'Map next pad';
+  $('hold').disabled = state.latched===null && !mapped(state.focus);
+  $('hold').setAttribute('aria-pressed',state.latched!==null);
+  $('hold').textContent = state.latched===null?'Hold PAD '+padForSlot(state.focus):'Release PAD '+padForSlot(state.latched);
+  $('clear').disabled = !mapped(state.focus);
+  $('expression').disabled = $('pitch').disabled = activeSlot()===null || !prop;
+  $('value').textContent = prop?formatted(prop):'';
+  if (prop) $('expression').value = Math.round(pct(prop)*127);
+  $('legend').innerHTML = params
+    ? '<span style="--key:#58635d">Unmapped</span><span style="--key:#b79ef3">Mapped · brightness follows value</span><span style="--key:#72dec2">Held</span>'
+    : '<span style="--key:#72dec2">Selected</span><span style="--key:#426d60">Available</span><span style="--key:#58635d">Empty</span>';
+  renderTake();
+}
+
+function setValue(fraction) {
+  const prop = mapped(activeSlot());
+  if (!prop) return;
+  const raw = prop.min+Math.max(0,Math.min(1,fraction))*(prop.max-prop.min);
+  prop.value = prop.choices ? Math.round(raw) : raw;
+  render();
+}
+
+for (const [index,number] of printed.entries()) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'pad';
+  button.innerHTML = '<span class="pad-top"><span class="pad-number">PAD '+number+'</span><span class="led" aria-hidden="true"></span></span><span class="pad-label"></span><span class="pad-detail"></span>';
+  button.addEventListener('pointerdown',event=>{
+    if (event.button!==0) return;
+    button.setPointerCapture(event.pointerId);
+    press(index);
+  });
+  button.addEventListener('lostpointercapture',()=>release(index));
+  button.addEventListener('click',event=>{if (event.detail===0) {press(index);release(index);}});
+  $('pads').append(button);
+}
+for (const [index,prop] of properties.entries()) $('target').append(new Option(prop.label,index));
+$('map').onclick = () => {state.mapNext=!state.mapNext; report(state.mapNext?'Choose the destination Pocket pad.':'Mapping canceled.'); render();};
+$('hold').onclick = () => {state.latched=state.latched===null?state.focus:null; render();};
+$('clear').onclick = () => {state.bindings.delete(state.focus); state.latched=null; report('Mapping cleared.'); render();};
+$('expression').oninput = event => setValue(Number(event.target.value)/127);
+$('pitch').oninput = event => {const prop=mapped(activeSlot()); if (prop) setValue(pct(prop)+Number(event.target.value)/8192*(prop.choices?1/(prop.max-prop.min):.025));};
+for (const event of ['change','pointercancel','blur']) $('pitch').addEventListener(event,()=>{$('pitch').value=0;});
+const keys = ['Digit1','Digit2','Digit3','Digit4','Digit5','Digit6','Digit7','Digit8','Digit9'];
+const keyboardPad = event => {const slot=keys.indexOf(event.code); return slot<0?-1:Math.floor(slot/3)*4+slot%3;};
+document.addEventListener('keydown',event=>{
+  if (event.key==='Shift') {state.keyboardShift=true;render();}
+  const index=keyboardPad(event);
+  if (index>=0 && !event.repeat && !event.target.matches('select,input')) {event.preventDefault();press(index);}
+});
+document.addEventListener('keyup',event=>{
+  if (event.key==='Shift') {state.keyboardShift=false;render();}
+  const index=keyboardPad(event);
+  if (index>=0 && state.pressed.has(index)) release(index);
+});
+window.addEventListener('blur',()=>{state.keyboardShift=false;state.held=null;state.pressed.clear();render();});
+setInterval(renderTake,250);
+render();
+
+if (typeof pocketAccess !== 'undefined') {
+  $('usb').hidden = false;
+  const client = crypto.randomUUID();
+  let enabled = false;
+  let request = Promise.resolve();
+  let next;
+  const send = colors => fetch('/pocket',{
+    method:'POST',
+    headers:{'Content-Type':'application/json','X-Pocket-Access':pocketAccess},
+    body:JSON.stringify({client,colors})
+  }).then(async response=>{
+    const reply = await response.json();
+    if (!response.ok) throw Error(reply.error || 'USB connection failed.');
+    return reply;
+  });
+  const setConnection = (on,text) => {
+    enabled = on;
+    $('usb-toggle').textContent = on?'Disconnect USB':'Connect USB';
+    $('usb-status').textContent = text;
+    if (!on) {
+      state.hardwareShift = false;
+      state.held = null;
+      state.pressed.clear();
+      render();
+    }
+  };
+  function sync() {
+    const colors = printed.map((_,index)=>padInfo(index)[2].slice(1));
+    request = send(colors).then(reply=>{
+      if (!enabled) return;
+      $('usb-status').textContent = 'USB connected · Bank '+reply.bank;
+      for (const [index,down] of reply.events) {
+        if (down) press(index,true);
+        else release(index,true);
+      }
+      next = setTimeout(sync,45);
+    }).catch(error=>{if(enabled)setConnection(false,error.message);});
+  }
+  $('usb-toggle').onclick = async () => {
+    if (!enabled) {
+      setConnection(true,'Connecting…');
+      sync();
+      return;
+    }
+    clearTimeout(next);
+    setConnection(false,'Restoring pad colors…');
+    $('usb-toggle').disabled = true;
+    try {
+      await request;
+      await send(null);
+      setConnection(false,'USB disconnected · Original colors restored');
+    } catch(error) {
+      setConnection(false,error.message);
+    } finally {
+      $('usb-toggle').disabled = false;
+    }
+  };
+  setConnection(true,'Connecting…');
+  sync();
+}
+</script>
+</html>
