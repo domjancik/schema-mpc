@@ -1,0 +1,11 @@
+screen,leave_source_ms,header_ms,editor_ms,press_to_editor_ms,main_cpu_ms,process_cpu_ms,read_syscall_bytes,storage_read_bytes
+front,94,5,94,159,130,210,0,0
+stack,163,4,163,228,170,270,0,0
+front,135,6,135,200,150,250,0,0
+stack,165,5,165,230,160,260,0,0
+front,123,5,123,188,140,230,0,0
+stack,146,7,146,211,150,260,0,0
+front,123,4,123,188,150,240,0,0
+stack,178,5,178,243,170,290,0,0
+front,151,5,151,216,160,270,0,0
+stack,142,6,142,207,150,250,0,0
