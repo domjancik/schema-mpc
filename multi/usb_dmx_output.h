@@ -30,24 +30,28 @@ class UsbDmxFrames
 {
 public:
     using Channels = std::array<uint8_t, 512>;
+    struct Frame {
+        Channels channels{};
+        std::size_t count = 0;
+    };
 
-    void publish(uint32_t owner, const Channels& channels, int64_t now)
+    void publish(uint32_t owner, const Channels& channels, int64_t now, std::size_t count = 512)
     {
         const std::scoped_lock lock(mutex_);
-        channels_ = channels;
+        frame_ = {channels, count};
         owner_ = owner;
         validUntil_ = now + 500;
     }
 
-    Channels read(uint32_t owner, int64_t now)
+    Frame frame(uint32_t owner, int64_t now)
     {
         const std::scoped_lock lock(mutex_);
-        return owner == owner_ && now < validUntil_ ? channels_ : Channels{};
+        return owner == owner_ && now < validUntil_ ? frame_ : Frame{};
     }
 
 private:
     std::mutex mutex_;
-    Channels channels_{};
+    Frame frame_{};
     uint32_t owner_ = 0;
     int64_t validUntil_ = 0;
 };

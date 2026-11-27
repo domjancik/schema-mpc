@@ -325,9 +325,13 @@ impl Session {
     }
 
     fn input_marker(&self, fixture: usize, selected: usize, slot: usize, view: GridView) -> usize {
-        let Some(GridLayout { cards, selection, left, bottom }) = self.grid_layout(fixture, selected, view) else {
-            return 0;
-        };
+        self.grid_layout(fixture, selected, view)
+            .map_or(0, |layout| self.marker_in_layout(fixture, slot, view, &layout))
+    }
+
+    fn marker_in_layout(&self, fixture: usize, slot: usize, view: GridView, layout: &GridLayout<'_>) -> usize {
+        let GridLayout { cards, selection, left, bottom } = layout;
+        let (left, bottom) = (*left, *bottom);
         if self.folded_branches.contains(&(fixture, selection.node.id)) { return 0; }
         let (columns, rows) = view.size();
         if !(bottom..bottom + rows).contains(&selection.depth) { return 0; }
@@ -346,11 +350,17 @@ impl Session {
     }
 
     fn grid_neighbor(&self, fixture: usize, selected: usize, edge: usize, view: GridView) -> Option<usize> {
+        let layout = self.grid_layout(fixture, selected, view)?;
+        Self::neighbor_in_layout(edge, view, &layout)
+    }
+
+    fn neighbor_in_layout(edge: usize, view: GridView, layout: &GridLayout<'_>) -> Option<usize> {
         let (columns, rows) = view.size();
-        let GridLayout { cards, selection, left, bottom } = self.grid_layout(fixture, selected, view)?;
+        let GridLayout { cards, selection, left, bottom } = layout;
+        let (left, bottom) = (*left, *bottom);
         let right = left + columns;
         let top = bottom + rows;
-        cards.into_iter().filter(|card| card.block < 64).filter_map(|card| {
+        cards.iter().filter(|card| card.block < 64).filter_map(|card| {
             let end = card.column + card.width;
             let intersects = card.column < right && end > left;
             // First minimize the distance to the edge, then stay in the current lane.
@@ -373,16 +383,22 @@ impl Session {
     fn grid_view(&self, fixture: usize, selected: usize, view: GridView, previews: bool)
         -> [Option<GridCard<'_>>; MAX_VIEW_CELLS]
     {
+        self.grid_layout(fixture, selected, view).map_or([None; MAX_VIEW_CELLS],
+            |layout| Self::project_layout(&layout, view, previews))
+    }
+
+    fn project_layout<'a>(layout: &GridLayout<'a>, view: GridView, previews: bool)
+        -> [Option<GridCard<'a>>; MAX_VIEW_CELLS]
+    {
         let mut viewport: [Option<GridCard<'_>>; MAX_VIEW_CELLS] = [None; MAX_VIEW_CELLS];
-        let Some(GridLayout { cards, left, bottom, .. }) = self.grid_layout(fixture, selected, view) else {
-            return viewport;
-        };
+        let GridLayout { cards, left, bottom, .. } = layout;
+        let (left, bottom) = (*left, *bottom);
         let (columns, rows) = view.size();
         let top = bottom + rows - 1 + usize::from(previews);
         let right = left + columns;
         let last_row = rows - 1 + 2 * usize::from(previews);
         let mut slots: [Option<usize>; 64] = [None; 64];
-        for mut card in cards {
+        for mut card in cards.iter().copied() {
             if card.block >= slots.len() { continue; }
             let end = card.column + card.width;
             if card.column >= right || end <= left {
@@ -1182,21 +1198,75 @@ pub unsafe extern "C" fn schema_session_grid_step(
     })
 }
 
+const VIEW_LABEL_BYTES: usize = 48;
+const CARD_VALUE_ROWS: usize = 3;
+
+#[repr(C)]
+pub struct StackViewSnapshot {
+    cards: [i32; MAX_VIEW_CELLS],
+    edges: [i32; 4],
+    marker: i32,
+    labels: [[u8; VIEW_LABEL_BYTES]; MAX_VIEW_CELLS],
+    values: [[u8; VIEW_LABEL_BYTES]; GRID_CELLS * CARD_VALUE_ROWS],
+}
+
+fn copy_view_label(label: &str, destination: &mut [u8]) {
+    let mut length = label.len().min(destination.len() - 1);
+    while !label.is_char_boundary(length) { length -= 1; }
+    destination[..length].copy_from_slice(&label.as_bytes()[..length]);
+}
+
+fn pack_view_card(card: Option<GridCard<'_>>, selected: usize) -> i32 {
+    let Some(card) = card else { return -1 };
+    let body = catalog_family(&card.node.behavior) * 2 + usize::from(card.block == selected);
+    // Non-overlapping child spans never put two studs on adjacent half-columns.
+    let studs = (0..card.studs).filter(|mask| mask & (mask >> 1) == 0).count();
+    let socket = card.socket.map_or(0, |offset| offset + 1);
+    (card.block | (card.width << 6) | (body << 9) | (studs << 12) | (socket << 20) |
+        (usize::from(card.clip) << 24)) as i32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_stack_view(
+    handle: *const Handle, fixture: usize, selected: usize, level: u32, input: usize,
+    destination: *mut StackViewSnapshot,
+) {
+    let (Some(handle), Some(out)) = (handle.as_ref(), destination.as_mut()) else { return };
+    *out = StackViewSnapshot {
+        cards: [-1; MAX_VIEW_CELLS], edges: [-1; 4], marker: 0,
+        labels: [[0; VIEW_LABEL_BYTES]; MAX_VIEW_CELLS],
+        values: [[0; VIEW_LABEL_BYTES]; GRID_CELLS * CARD_VALUE_ROWS],
+    };
+    handle.shared.with_session(|session| {
+        let view = GridView::from_level(level);
+        let Some(layout) = session.grid_layout(fixture, selected, view) else { return };
+        out.marker = session.marker_in_layout(fixture, input, view, &layout) as i32;
+        out.edges = std::array::from_fn(|edge|
+            Session::neighbor_in_layout(edge, view, &layout).map_or(-1, |block| block as i32));
+        let (columns, rows) = view.size();
+        for (index, card) in Session::project_layout(&layout, view, true).into_iter().enumerate() {
+            out.cards[index] = pack_view_card(card, selected);
+            let (Some(card), Some(cell)) = (card, index.checked_sub(columns)) else { continue };
+            if cell >= columns * rows { continue; }
+            copy_view_label(grid_name(&card.node.behavior), &mut out.labels[cell]);
+            if level == 0 {
+                for (row, property) in properties(card.node).take(CARD_VALUE_ROWS).enumerate() {
+                    copy_view_label(&format!("{} {}", property.name, property.label()),
+                        &mut out.values[cell * CARD_VALUE_ROWS + row]);
+                }
+            }
+        }
+    });
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_view(
     handle: *const Handle, fixture: usize, selected: usize, level: u32, destination: *mut [i32; MAX_VIEW_CELLS],
 ) {
     let (Some(handle), Some(destination)) = (handle.as_ref(), destination.as_mut()) else { return };
     *destination = handle.shared.with_session(|session| {
-        session.grid_view(fixture, selected, GridView::from_level(level), true).map(|card| {
-            let Some(card) = card else { return -1 };
-            let body = catalog_family(&card.node.behavior) * 2 + usize::from(card.block == selected);
-            // Non-overlapping child spans never put two studs on adjacent half-columns.
-            let studs = (0..card.studs).filter(|mask| mask & (mask >> 1) == 0).count();
-            let socket = card.socket.map_or(0, |offset| offset + 1);
-            (card.block | (card.width << 6) | (body << 9) | (studs << 12) | (socket << 20) |
-                (usize::from(card.clip) << 24)) as i32
-        })
+        session.grid_view(fixture, selected, GridView::from_level(level), true)
+            .map(|card| pack_view_card(card, selected))
     });
 }
 

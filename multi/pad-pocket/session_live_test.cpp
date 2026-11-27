@@ -1,5 +1,6 @@
 #include "../../sdk/framework/mpc_vst2_abi.h"
 #include "editor_socket_linux.h"
+#include "../meter_sources.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <arpa/inet.h>
 
 // Run against an isolated ARM Session binary with its Pocket socket renamed to
 // schema.pocket.session.t2, so test events never reach the running MPC project.
@@ -20,6 +22,7 @@ static constexpr int Block = 7, Title = 62, Arm = 1259, Connected = 1261;
 static constexpr int Cursor = 1262, PickerTarget = 1323, PickerOpen = 1324;
 static VstTimeInfo transport{};
 static std::atomic<unsigned> notifications{}, redraws{};
+static std::atomic<bool> stallNextPaint{false};
 
 VstIntPtr host(AEffect*, VstInt32 op, VstInt32, VstIntPtr, void*, float)
 {
@@ -28,7 +31,10 @@ VstIntPtr host(AEffect*, VstInt32 op, VstInt32, VstIntPtr, void*, float)
     case audioMasterGetTime: return reinterpret_cast<VstIntPtr>(&transport);
     case audioMasterGetCurrentProcessLevel: return 2;
     case audioMasterAutomate: ++notifications; break;
-    case audioMasterUpdateDisplay: ++redraws; break;
+    case audioMasterUpdateDisplay:
+        ++redraws;
+        if (stallNextPaint.exchange(false)) std::this_thread::sleep_for(180ms);
+        break;
     }
     return 0;
 }
@@ -41,9 +47,13 @@ void check(bool ok, const char* description)
 
 int main(int argc, char** argv)
 {
+    const std::string option = argc == 3 ? argv[2] : "";
+    const bool artnet = option == "--artnet" || option == "--artnet-baseline";
+    const bool baseline = option == "--baseline" || option == "--artnet-baseline";
     const bool profileStopped = argc == 3 && std::string(argv[2]) == "--stopped";
-    if (argc != 2 && !profileStopped) return 2;
-    setenv("MPC_PLUGIN_FOLDER", "/tmp/schema-session-live-test", 1);
+    if (argc != 2 && !profileStopped && !baseline && !artnet) return 2;
+    if (artnet && !std::getenv("MPC_PLUGIN_FOLDER")) return 2;
+    setenv("MPC_PLUGIN_FOLDER", "/tmp/schema-session-live-test", 0);
     auto* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!library) { std::puts(dlerror()); return 1; }
     using Entry = AEffect* (*)(audioMasterCallback);
@@ -136,13 +146,92 @@ int main(int argc, char** argv)
     press(10);
     notifications = 0;
     redraws = 0;
-    for (int move = 0; move < 8; ++move) {
+    std::array<double, 20> selectionMs{};
+    for (int move = 0; move < static_cast<int>(selectionMs.size()); ++move) {
         const float prior = get(Block);
-        press(move % 2 == 0 ? 9 : 1);
+        const int pad = move % 2 == 0 ? 9 : 1;
+        const auto start = Clock::now();
+        event(pad, true);
+        event(pad, false);
+        while (get(Block) == prior && Clock::now() - start < 180ms)
+            std::this_thread::sleep_for(1ms);
+        selectionMs[move] = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         check(get(Block) != prior, "Cursor moves between parent and input");
+        if (move % 10 == 0)
+            check(pads.send({SelectionKind::Present, 0}), "Pocket heartbeat sent");
+        std::this_thread::sleep_for(47ms);
     }
-    std::printf("Eight block moves: %u parameter notifications, %u display updates\n",
+    std::sort(selectionMs.begin(), selectionMs.end());
+    std::printf("Twenty block moves: %u parameter notifications, %u display updates\n",
                 notifications.load(), redraws.load());
+    std::printf("Pad-to-selection median %.2f ms, p95 %.2f ms, max %.2f ms\n",
+                selectionMs[10], selectionMs[18], selectionMs.back());
+    if (!baseline) {
+        check(notifications < 1250, "Cursor moves avoid invalidating unchanged cards");
+        check(selectionMs[18] < 16, "Pocket input wakes the editor between lighting ticks");
+    }
+    if (artnet) {
+        // The isolated binary uses a distinct local meter bus and ownership
+        // file. Its target.txt must point to 127.0.0.2 on test universe 99.
+        const int receiver = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        sockaddr_in endpoint{};
+        endpoint.sin_family = AF_INET;
+        endpoint.sin_addr.s_addr = htonl(0x7f000002);
+        endpoint.sin_port = htons(6454);
+        check(receiver >= 0 && bind(receiver, reinterpret_cast<sockaddr*>(&endpoint), sizeof(endpoint)) == 0,
+              "Isolated Art-Net receiver bound");
+        plugin->setParameter(plugin, 3, 1.f / 3.f); // Tap 1
+        plugin->setParameter(plugin, 1, .5f); // On
+        sockaddr_un meter{};
+        meter.sun_family = AF_UNIX;
+        constexpr char bus[] = "\0schema-meter-session-t9";
+        std::memcpy(meter.sun_path, bus, sizeof(bus) - 1);
+        const int sender = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        check(sender >= 0, "Isolated meter sender opened");
+        const MeterPacket fixture{1, 10, .5f, .25f};
+        std::vector<Clock::time_point> packets;
+        bool allLit = true;
+        const auto start = Clock::now();
+        auto nextMeter = start;
+        bool stallSent = false;
+        while (Clock::now() - start < 1060ms) {
+            const auto now = Clock::now();
+            if (now >= nextMeter) {
+                sendto(sender, &fixture, sizeof(fixture), MSG_DONTWAIT,
+                       reinterpret_cast<const sockaddr*>(&meter),
+                       offsetof(sockaddr_un, sun_path) + sizeof(bus) - 1);
+                nextMeter = now + 20ms;
+            }
+            if (!stallSent && now - start >= 590ms && packets.size() >= 3) {
+                stallNextPaint = true;
+                event(9, true);
+                event(9, false);
+                stallSent = true;
+            }
+            unsigned char packet[530]{};
+            if (recv(receiver, packet, sizeof(packet), MSG_DONTWAIT) >= 20 &&
+                std::memcmp(packet, "Art-Net\0", 8) == 0 && packet[14] == 99 && packet[15] == 0 &&
+                now - start >= 460ms) {
+                packets.push_back(now);
+                if (packet[18] != 128) allLit = false;
+            }
+            std::this_thread::sleep_for(1ms);
+        }
+        plugin->setParameter(plugin, 1, 0);
+        close(sender);
+        close(receiver);
+        check(stallSent && !stallNextPaint && packets.size() > 5, "Art-Net sampled across an editor stall");
+        double worstGap = 0;
+        for (size_t index = 1; index < packets.size(); ++index)
+            worstGap = std::max(worstGap, std::chrono::duration<double, std::milli>(
+                packets[index] - packets[index - 1]).count());
+        std::printf("Art-Net: %zu packets during forced editor stall, worst gap %.2f ms\n",
+                    packets.size(), worstGap);
+        check(allLit, "Art-Net holds the previous channel value throughout the stall");
+        if (!baseline)
+            check(worstGap < 80, "Art-Net still transmits while the editor is blocked");
+        press(1);
+    }
 
     const auto originalTitle = title();
     event(0, true);

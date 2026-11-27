@@ -1,7 +1,7 @@
 {
   "name": "Schema Session",
   "manufacturer": "Schema Lab",
-  "version": "0.1.68",
+  "version": "0.1.69",
   "format": "vst2",
   "kind": "effect",
   "uid": "ScSs",

@@ -2,7 +2,9 @@
 #include "editor_selection.h"
 
 #include <chrono>
+#include <cerrno>
 #include <cstring>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -98,6 +100,19 @@ public:
     EditorReceiver& operator=(const EditorReceiver&) = delete;
     ~EditorReceiver() { if (socket_ >= 0) close(socket_); }
     bool bound() const { return socket_ >= 0; }
+
+    bool waitUntil(Clock::time_point deadline) const {
+        if (socket_ < 0) return false;
+        pollfd ready{socket_, POLLIN, 0};
+        for (;;) {
+            const auto remaining = deadline - Clock::now();
+            if (remaining <= Clock::duration::zero()) return false;
+            const auto timeout = std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
+            const int result = ::poll(&ready, 1, static_cast<int>(timeout));
+            if (result < 0 && errno == EINTR) continue;
+            return result > 0 && (ready.revents & POLLIN);
+        }
+    }
 
     template<class Select>
     void poll(bool active, Clock::time_point now, Select select) {

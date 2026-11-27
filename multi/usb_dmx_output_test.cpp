@@ -26,12 +26,18 @@ int main()
     UsbDmxFrames pending;
     UsbDmxFrames::Channels levels{42};
     pending.publish(1, levels, 100);
-    assert(pending.read(1, 300)[0] == 42);
-    assert(pending.read(1, 601)[0] == 0);
-    assert(pending.read(2, 300)[0] == 0);
+    assert(pending.frame(1, 300).channels[0] == 42);
+    assert(pending.frame(1, 601).channels[0] == 0);
+    assert(pending.frame(2, 300).channels[0] == 0);
     levels[0] = 123;
     pending.publish(2, levels, 310);
-    assert(pending.read(2, 320)[0] == 123);
+    assert(pending.frame(2, 320).channels[0] == 123);
+    pending.publish(3, levels, 400, 2);
+    const auto fresh = pending.frame(3, 450);
+    const auto held = pending.frame(3, 899);
+    assert(fresh.count == 2 && held.count == 2 && held.channels[0] == 123);
+    assert(pending.frame(3, 900).count == 0);
+    assert(pending.frame(4, 450).count == 0);
 
     int attempts = 0;
     int failures = 0;

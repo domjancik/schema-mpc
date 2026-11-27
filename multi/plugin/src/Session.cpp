@@ -82,6 +82,15 @@ extern "C" size_t schema_session_candidate(uint32_t, float);
 extern "C" size_t schema_session_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" int32_t schema_session_stack_row(const GraphHandle*, size_t, size_t, size_t);
 extern "C" void schema_session_grid_view(const GraphHandle*, size_t, size_t, uint32_t, int32_t*);
+struct StackViewSnapshot {
+    using Label = std::array<char, 48>;
+    std::array<int32_t, 54> cards;
+    std::array<int32_t, 4> edges;
+    int32_t marker;
+    std::array<Label, 54> labels;
+    std::array<Label, 27> values;
+};
+extern "C" void schema_session_stack_view(const GraphHandle*, size_t, size_t, uint32_t, size_t, StackViewSnapshot*);
 extern "C" uint32_t schema_session_grid_fold(const GraphHandle*, size_t, size_t, bool);
 extern "C" size_t schema_session_grid_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" size_t schema_session_pocket_blocks(const GraphHandle*, size_t, size_t, uint32_t*);
@@ -490,7 +499,7 @@ public:
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
-            usbWorker_ = std::thread(&Session::runUsb, this);
+            outputWorker_ = std::thread(&Session::runOutput, this);
             midiWorker_ = std::thread(&Session::runMidi, this);
         } catch (...) {
             mpc::log("Schema Session worker could not start");
@@ -504,8 +513,8 @@ public:
         if (worker_.joinable())
             worker_.join();
 #ifdef SCHEMA_SESSION_ARM
-        if (usbWorker_.joinable())
-            usbWorker_.join();
+        if (outputWorker_.joinable())
+            outputWorker_.join();
         if (midiWorker_.joinable())
             midiWorker_.join();
         schema_session_destroy(graph_);
@@ -956,6 +965,8 @@ public:
         }
         if (index >= GridCardValueFirst && index < GridFieldCursor) {
             const int line = index - GridCardValueFirst;
+            if (cachedStackLabel(0, line, true, out))
+                return true;
             uint8_t label[48]{};
             schema_session_editor_label(graph_, 48 + line / CardValueRows, getInt(Fixture), getInt(Block),
                                         0, line % CardValueRows, label, sizeof(label));
@@ -992,6 +1003,9 @@ public:
         }
         const bool compactHit = index >= CompactHitFirst && index < CompactWidthFirst;
         if (compactHit || (index >= OverviewHitFirst && index < OverviewWidthFirst)) {
+            const int cell = index - (compactHit ? CompactHitFirst : OverviewHitFirst);
+            if (cachedStackLabel(compactHit ? 2 : 1, cell, false, out))
+                return true;
             uint8_t label[48]{};
             schema_session_editor_label(graph_, compactHit ? 28 : 24, getInt(Fixture), getInt(Block), 0,
                                         index - (compactHit ? CompactHitFirst : OverviewHitFirst), label, sizeof(label));
@@ -999,6 +1013,8 @@ public:
             return true;
         }
         const int cell = gridCellControl(index);
+        if (cell >= 0 && cachedStackLabel(0, cell, false, out))
+            return true;
         const int row = index >= GridTypeFirst && index <= GridTypeLast ? index - GridTypeFirst :
                         index >= GridPathFirst && index < GridRowAvailable ? index - GridPathFirst : -1;
         if (index == Fixture || (index >= Block && index <= Type) ||
@@ -1289,10 +1305,32 @@ private:
         return cards;
     }
 
+    bool cachedStackLabel(int level, int index, bool property, std::string& out)
+    {
+        const std::scoped_lock lock(stackViewMutex_);
+        if (stackViewLevel_ != level || stackViewFixture_ != getInt(Fixture) || stackViewBlock_ != getInt(Block))
+            return false;
+        out = (property ? stackView_.values[index] : stackView_.labels[index]).data();
+        return true;
+    }
+
     void refreshGridView()
     {
-        const int level = getInt(GridOverview);
-        const auto cards = projectGrid(level);
+        static_assert(MaxViewCells == 54 && GridCells * CardValueRows == 27);
+        const int fixture = getInt(Fixture), block = getInt(Block), level = getInt(GridOverview);
+        StackViewSnapshot next{}, prior{};
+        schema_session_stack_view(graph_, fixture, block, level, getInt(GridInput), &next);
+        bool sameLevel;
+        {
+            const std::scoped_lock lock(stackViewMutex_);
+            sameLevel = stackViewLevel_ == level;
+            prior = stackView_;
+            stackView_ = next;
+            stackViewLevel_ = level;
+            stackViewFixture_ = fixture;
+            stackViewBlock_ = block;
+        }
+        const auto& cards = next.cards;
         const int columns = viewColumns(level), cells = viewCells(level);
         int spanSlot = 0;
         for (int cell = 0; cell < cells; ++cell) {
@@ -1306,7 +1344,8 @@ private:
                 publishPanel((compact ? CompactSocketFirst : OverviewSocketFirst) + cell,
                              card.body * 2 * columns + card.socket);
                 publishPanel((compact ? CompactClipFirst : OverviewClipFirst) + cell, card.edgeFrame());
-                notifyHostParameterChanged((compact ? CompactHitFirst : OverviewHitFirst) + cell);
+                if (!sameLevel || prior.labels[cell] != next.labels[cell])
+                    notifyHostParameterChanged((compact ? CompactHitFirst : OverviewHitFirst) + cell);
             } else {
                 publishPanel(gridParameter(GridShape, GridShapeExtra, cell), card.body);
                 publishPanel(gridParameter(GridStyle, GridStyleExtra, cell), card.body * 13 + card.studs);
@@ -1316,8 +1355,13 @@ private:
                     publishPanel(GridSpanVisible + spanSlot, span == card.width);
                     publishPanel(GridSeamVisible + spanSlot, span == card.width && (card.body & 1) ? card.socket : 0);
                 }
-                notifyHostParameterChanged(gridParameter(GridFirst, GridCellExtra, cell));
-                notifyCardValues(cell);
+                if (!sameLevel || prior.labels[cell] != next.labels[cell])
+                    notifyHostParameterChanged(gridParameter(GridFirst, GridCellExtra, cell));
+                for (int row = 0; row < CardValueRows; ++row) {
+                    const int line = cell * CardValueRows + row;
+                    if (!sameLevel || prior.values[line] != next.values[line])
+                        notifyHostParameterChanged(GridCardValueFirst + line);
+                }
             }
         }
         const int peekWidth = level == 2 ? CompactPeekWidthFirst : level == 1 ? OverviewPeekWidthFirst : DetailPeekWidthFirst;
@@ -1328,17 +1372,21 @@ private:
             publishPanel(peekBody + index, card.clip * 8 + card.body);
         }
         for (int edge = 0; edge < 4; ++edge)
-            publishPanel(GridEdgeAvailable + edge,
-                schema_session_grid_neighbor(graph_, getInt(Fixture), getInt(Block), edge, level) >= 0 ? 1.0f : 0.0f);
+            publishPanel(GridEdgeAvailable + edge, next.edges[edge] >= 0 ? 1.0f : 0.0f);
         refreshActivity(getBool(GridActivity));
         publishPanel(FoldState, schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), false));
-        refreshInputMarker();
+        publishInputMarker(next.marker, level);
     }
 
     void refreshInputMarker()
     {
         const int level = getInt(GridOverview);
         const int cell = schema_session_grid_input_marker(graph_, getInt(Fixture), getInt(Block), getInt(GridInput), level);
+        publishInputMarker(cell, level);
+    }
+
+    void publishInputMarker(int cell, int level)
+    {
         publishPanel(GridInputMarker, cell);
         if (cell > 0 && getInt(PocketPickerTarget) == 1) {
             const int stride = 2 * viewColumns(level) + 3;
@@ -1349,12 +1397,6 @@ private:
         }
     }
 
-    void notifyCardValues(int cell)
-    {
-        for (int row = 0; row < CardValueRows; ++row)
-            notifyHostParameterChanged(GridCardValueFirst + cell * CardValueRows + row);
-    }
-
     void refreshMacroTargets()
     {
         for (int macro = 0; macro < MacroCount; ++macro)
@@ -1363,16 +1405,8 @@ private:
 
     void refreshSelectedCardValues()
     {
-        if (getBool(GridOverview))
-            return;
-        const int block = getInt(Block);
-        const auto cards = projectGrid(false);
-        for (int cell = 0; cell < GridCells; ++cell) {
-            if (ProjectedCard(cards[DetailColumns + cell]).block == block) {
-                notifyCardValues(cell);
-                break;
-            }
-        }
+        if (!getBool(GridOverview))
+            refreshGridView();
     }
 
     void publishPanel(int parameter, float value)
@@ -2823,7 +2857,7 @@ private:
         if (pocketCursor_[0] != SIZE_MAX && pocketCursor_[0] != static_cast<size_t>(getInt(Block))) {
             publishPanel(Block, static_cast<float>(pocketCursor_[0]));
             refreshBlockLabels();
-        } else if (action == -1 || action == -3) {
+        } else if (action != -2) {
             refreshGridView();
         }
         if (pocketCursor_[0] != SIZE_MAX)
@@ -3537,7 +3571,7 @@ private:
     static constexpr const char* OutputLockPath = "/tmp/schema-lighting-owner";
     static constexpr unsigned UsbUniverse = 31001;
 
-    void runUsb()
+    void runOutput()
     {
         using Clock = std::chrono::steady_clock;
         using namespace std::chrono_literals;
@@ -3553,6 +3587,9 @@ private:
         UsbDmxLiveGate gate;
         uint32_t generation = 0;
         bool locked = false;
+        bool usbRoute = false;
+        bool haveArtFrame = false;
+        uint32_t activeIp = 0;
         uint8_t sequence = 1;
         uint32_t previousFrames = frames_.load(std::memory_order_acquire);
         auto previous = Clock::now();
@@ -3567,8 +3604,9 @@ private:
         const auto release = [](int fd) { close(fd); };
         const auto disarm = [&] {
             if (!locked) return;
-            usbOwner_.store(0, std::memory_order_release);
-            output.stop(writeDmx, release);
+            outputOwner_.store(0, std::memory_order_release);
+            if (usbRoute)
+                output.stop(writeDmx, release);
             flock(lock, LOCK_UN);
             locked = false;
         };
@@ -3577,28 +3615,47 @@ private:
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             const auto frames = frames_.load(std::memory_order_acquire);
             const int state = getInt(Output);
-            const bool master = getInt(Role) == 0 && getInt(Route) == 1;
+            const bool master = getInt(Role) == 0;
+            const bool useUsb = getInt(Route) == 1;
+            const auto ip = useUsb ? 0 : artTarget_.load(std::memory_order_relaxed);
             const bool live = gate.accept(master && playing_.load(std::memory_order_relaxed),
                                           processLevel_.load(std::memory_order_relaxed), frames - previousFrames,
                                           std::chrono::duration<float>(now - previous).count(),
                                           rate_.load(std::memory_order_relaxed), ms);
             previousFrames = frames;
             previous = now;
-            const bool armed = master && state != 0;
-            auto status = !armed ? Status::Off : !live ? Status::Waiting : Status::OwnedElsewhere;
+            const bool armed = master && state != 0 && (useUsb || (ip && relay >= 0));
+            if (locked && (usbRoute != useUsb || activeIp != ip))
+                disarm();
+            auto status = !armed || !useUsb ? Status::Off : !live ? Status::Waiting : Status::OwnedElsewhere;
             if (armed && live) {
                 if (!locked && masterMeterReady_.load(std::memory_order_acquire) &&
                     lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0) {
                     locked = true;
+                    usbRoute = useUsb;
+                    activeIp = ip;
+                    haveArtFrame = false;
                     do { ++generation; } while (generation == 0);
-                    usbOwner_.store(generation, std::memory_order_release);
+                    outputOwner_.store(generation, std::memory_order_release);
                 }
-                if (locked) {
-                    const auto frame = state == 2 ? UsbDmxFrames::Channels{} : usbFrames_.read(generation, ms);
-                    status = output.send(frame.data(), ms, openUsbDmx, writeDmx, release);
+                if (locked && useUsb) {
+                    const auto frame = state == 2 ? UsbDmxFrames::Frame{} : outputFrames_.frame(generation, ms);
+                    status = output.send(frame.channels.data(), ms, openUsbDmx, writeDmx, release);
+                    target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
                     if (status == Status::LegacyRelay && relay >= 0 &&
-                        sendFrame(relay, target, UsbUniverse, sequence, frame.data(), frame.size())) {
-                        archive.publish(UsbUniverse, frame.data(), frame.size());
+                        sendFrame(relay, target, UsbUniverse, sequence, frame.channels.data(), frame.channels.size())) {
+                        archive.publish(UsbUniverse, frame.channels.data(), frame.channels.size());
+                        sequence = sequence == 255 ? 1 : sequence + 1;
+                    }
+                } else if (locked) {
+                    const auto frame = state == 2 ? UsbDmxFrames::Frame{} : outputFrames_.frame(generation, ms);
+                    haveArtFrame |= frame.count != 0;
+                    const auto count = frame.count ? frame.count : getInt(Source) == 3 ? frame.channels.size() : 2;
+                    const auto universe = artUniverse_.load(std::memory_order_relaxed);
+                    target.sin_addr.s_addr = htonl(activeIp);
+                    if ((haveArtFrame || state == 2) &&
+                        sendFrame(relay, target, universe, sequence, frame.channels.data(), count)) {
+                        archive.publish(universe, frame.channels.data(), count);
                         sequence = sequence == 255 ? 1 : sequence + 1;
                     }
                 }
@@ -3624,25 +3681,19 @@ private:
         bus.sun_family = AF_UNIX;
         std::memcpy(bus.sun_path, name, sizeof(name) - 1);
         constexpr auto busSize = offsetof(sockaddr_un, sun_path) + sizeof(name) - 1;
-        sockaddr_in target{};
-        target.sin_family = AF_INET;
-        target.sin_port = htons(6454);
-        unsigned universe = UsbUniverse;
         const auto path = mpc::contentPath("target.txt");
         if (auto* config = std::fopen(path.c_str(), "r")) {
             char ip[64]{};
             unsigned configuredUniverse = 0;
             in_addr configuredAddress{};
             if (std::fscanf(config, "%63s %u", ip, &configuredUniverse) == 2 && configuredUniverse <= 32767) {
-                universe = configuredUniverse;
+                artUniverse_.store(configuredUniverse, std::memory_order_relaxed);
                 if (inet_pton(AF_INET, ip, &configuredAddress) == 1)
                     fileArtTarget_ = ntohl(configuredAddress.s_addr);
             }
             std::fclose(config);
         }
         const int udp = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        DmxMirror archive(mpc::contentPath("dmx-record.txt"));
-        const int lock = open(OutputLockPath, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
         sockaddr_in oscTarget{};
         oscTarget.sin_family = AF_INET;
         const auto oscPath = mpc::contentPath("osc-spike.txt");
@@ -3678,11 +3729,9 @@ private:
         float sentGain = -1;
         auto gainRefreshAt = Clock::time_point{};
         int meter = -1;
-        bool artLocked = false;
         auto previousUsbStatus = UsbDmxOutput::Status::Off;
         bool requestedWeb = false;
         int role = -1;
-        uint8_t sequence = 1;
         MeterSources sources, graphExports;
         DmxMonitor patchMonitor;
         std::array<uint8_t, 512> patchPreviewFrame{};
@@ -3748,7 +3797,7 @@ private:
             const bool midiRender = role == 0 && getBool(MidiIo) && live &&
                                     playing_.load(std::memory_order_relaxed);
             const bool eligible = role != 0 || studio || midiRender || oscEnabled ||
-                                  (output != 0 && (now < meterLease || usbOwner_.load(std::memory_order_acquire)));
+                                  (output != 0 && (now < meterLease || outputOwner_.load(std::memory_order_acquire)));
             if (!eligible && meter >= 0) {
                 close(meter);
                 meter = -1;
@@ -3916,19 +3965,9 @@ private:
             }
             if (role == 0 && refreshTarget_.exchange(false, std::memory_order_acq_rel))
                 refreshArtTarget();
-            const auto targetIp = artTarget_.load(std::memory_order_relaxed);
-            target.sin_addr.s_addr = htonl(targetIp);
-            const bool emitArt = !useUsb && role == 0 && meter >= 0 && live && output != 0 &&
-                                 lock >= 0 && udp >= 0 && targetIp != 0;
-            if (emitArt && !artLocked)
-                artLocked = flock(lock, LOCK_EX | LOCK_NB) == 0;
-            if (!emitArt && artLocked) {
-                flock(lock, LOCK_UN);
-                artLocked = false;
-            }
-            const uint32_t usbOwner = useUsb && role == 0 && output != 0
-                ? usbOwner_.load(std::memory_order_acquire) : 0;
-            const bool locked = artLocked || usbOwner != 0;
+            const uint32_t outputOwner = role == 0 && output != 0
+                ? outputOwner_.load(std::memory_order_acquire) : 0;
+            const bool locked = outputOwner != 0;
             const int source = getInt(Source);
             const bool activity = role == 0 && getBool(GridActivity);
             UsbDmxFrames::Channels values{};
@@ -3987,6 +4026,16 @@ private:
             } else if (requestedWeb || (locked && source == 3)) {
                 schema_session_pulse(graph_, nullptr, nullptr, 0, nullptr, 0, 0, 0, false, nullptr, nullptr, nullptr);
             }
+            std::size_t outputChannels = 0;
+            if (locked) {
+                if (source != 3) {
+                    const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
+                    values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
+                }
+                outputChannels = useUsb || source == 3 ? values.size() : 2;
+                if (!renderGraph || stageFrameReady)
+                    outputFrames_.publish(outputOwner, values, ms, outputChannels);
+            }
             if (role == 0) {
                 const bool layoutChanged = refreshScene_.exchange(false, std::memory_order_acq_rel);
                 if (layoutChanged || ms - lastStageFrame_ >= 100) {
@@ -3998,24 +4047,6 @@ private:
             if (requestedWeb && schema_session_take_web_change(graph_)) {
                 refreshStack_.store(true, std::memory_order_release);
                 refreshPatch_.store(true, std::memory_order_release);
-            }
-            std::size_t outputChannels = 0;
-            if (locked) {
-                if (source != 3) {
-                    const auto input = source == 0 ? sources.merged(ms) : sources.read(source, ms);
-                    values[0] = output == 2 ? 0 : static_cast<uint8_t>(std::lround(255 * input.peak));
-                }
-                if (usbOwner) {
-                    if (!renderGraph || stageFrameReady)
-                        usbFrames_.publish(usbOwner, values, ms);
-                    outputChannels = values.size();
-                } else {
-                    outputChannels = source == 3 ? values.size() : 2;
-                    if (sendFrame(udp, target, universe, sequence, values.data(), outputChannels)) {
-                        archive.publish(universe, values.data(), outputChannels);
-                        sequence = sequence == 255 ? 1 : sequence + 1;
-                    }
-                }
             }
             if (preview && ms >= nextPatchPreview) {
                 patchPreviewReady = stageFrameReady;
@@ -4040,12 +4071,18 @@ private:
                 nextActivity = ms + 100;
                 priorActivity = activity;
             }
-            std::this_thread::sleep_until(now + 33ms);
+            const auto deadline = now + 33ms;
+            // Handle Pocket input as soon as the socket is readable. Keep the
+            // periodic meter, graph and preview work on its existing cadence.
+            while (!stopped_.load(std::memory_order_relaxed) && getInt(Role) == 0 &&
+                   pocketSelection.waitUntil(deadline)) {
+                pocketSelection.poll(true, Clock::now(),
+                    [&](pocket::Selection event) { selectFromPocket(event); });
+            }
+            std::this_thread::sleep_until(deadline);
         }
         if (meter >= 0)
             close(meter);
-        if (lock >= 0)
-            close(lock);
         if (udp >= 0)
             close(udp);
         schema_session_stop_web(graph_);
@@ -4059,10 +4096,14 @@ private:
     std::atomic<AlsaMidiIo::Status> midiIoStatus_{AlsaMidiIo::Status::Off};
     std::atomic<uint32_t> midiProjectEpoch_{0};
     std::atomic<uint32_t> studioIp_{0}, artTarget_{0};
-    UsbDmxFrames usbFrames_;
-    std::atomic<uint32_t> usbOwner_{0};
+    UsbDmxFrames outputFrames_;
+    std::mutex stackViewMutex_;
+    StackViewSnapshot stackView_{};
+    int stackViewLevel_ = -1, stackViewFixture_ = -1, stackViewBlock_ = -1;
+    std::atomic<uint32_t> outputOwner_{0};
+    std::atomic<unsigned> artUniverse_{UsbUniverse};
     std::atomic<bool> masterMeterReady_{false};
-    std::thread usbWorker_;
+    std::thread outputWorker_;
     std::atomic<UsbDmxOutput::Status> usbStatus_{UsbDmxOutput::Status::Off};
     uint32_t fileArtTarget_ = 0;
     int patchFixture_ = -1;
