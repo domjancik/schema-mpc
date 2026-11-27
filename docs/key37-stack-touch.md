@@ -35,6 +35,8 @@ Schéma Session 0.1.11 shows evaluated output on visible Stack cards. Scalar met
 
 Q1 selects the block, Q2 selects its property, Q3 edits the value, and Q4 picks the insertion position for **Add input**. The Stack's touch controls support the same selection and editing flow. Numeric, boolean and option values are editable here. Text, vectors, colors and driver-wired properties remain in Studio.
 
+On a four-knob Key 37, Session 0.1.72 uses the first physical column (slots 13, 9, 5, 1) for those four controls in Stack Screen mode and in its Program defaults. The Pocket subtab declares its bank direction explicitly. The former sequential Program defaults explain the reported fixture control on page 3, Q3 and block control on page 4, Q3. The fixed map leaves those later columns unassigned. The isolated Key 37 host verified all four parameter handlers immediately after Pocket Author edits. [Native Stack after reopening](evidence/2026-11-27-key37-session-0.1.72-qlink-focus.png)
+
 ### Pocket cursor insertions
 
 The vvvv cursor moves over integer grid cells, including distinct cells inside a wide parent. In structural edit mode, Up dispatches `SelectAndLiftAction`, Left and Right dispatch `SelectAndInsertAction`, and Enter exchanges the hovered block. Down has no structural action in that version. See the original `Main/vl/UI/Cursor/Schema.UI.Cursor.vl`, source revision `f0ff60d`.
