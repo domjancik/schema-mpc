@@ -3089,8 +3089,10 @@ private:
                 const auto action = pocket::pickerPad(pad);
                 if (action >= Action::Create && action <= Action::Other) {
                     static constexpr const char* families[] = {"Create","Modify","Combine","Other"};
-                    label = families[static_cast<int>(action)];
-                    color = getInt(GridSelectedCategory) == static_cast<int>(action) ? 2 : 9;
+                    constexpr int familyColors[] = {1, 2, 3, 4};
+                    const auto family = static_cast<int>(action);
+                    label = families[family];
+                    color = getInt(GridSelectedCategory) == family ? 8 : familyColors[family];
                 } else if (action == Action::Subcategories) {
                     label = "Subcategories";color = filtering ? 2 : 9;
                 } else if (action == Action::Back) {
@@ -3119,22 +3121,35 @@ private:
                 else color = 9;
             } else if (pocketMode_ == Mode::Author) {
                 const auto direction = pocket::directionForPad(pad);
-                if (pad == 0) label = "Edit";
-                else if (pad == 8) label = "Remove";
-                else if (pad == 10) label = "Properties";
-                else if (pad == 2 || pad == 14) label = "Back";
-                else if (pad == 13 && schema_session_pocket_look(graph_, 8, 0, 0, 0)) label = "Undo";
+                const bool hasBlock = pocketCursor_[0] != SIZE_MAX;
+                if (pad == 0 && hasBlock && !pocketProperties_) {label = "Edit"; color = 1;}
+                else if (pad == 8 && hasBlock && !pocketProperties_) {label = "Remove"; color = 6;}
+                else if (pad == 10 && hasBlock) {label = "Properties"; color = 5;}
+                else if (pad == 2 || pad == 14) {label = "Back"; color = 9;}
+                else if (pad == 13 && schema_session_pocket_look(graph_, 8, 0, 0, 0)) {label = "Undo"; color = 4;}
                 else if (direction != pocket::GridDirection::None) {
+                    using Direction = pocket::GridDirection;
                     const char* arrows[] = {"Left","Right","Up","Down",""};
                     const char* properties[] = {"Previous","Next","Increase","Decrease","Map to pad"};
                     const char* editing[] = {"Insert before","Insert after","Add input","Insert below","Exchange"};
-                    if (pocketProperties_) label = properties[static_cast<int>(direction)];
-                    else if (pocketDown_[0]) label = editing[static_cast<int>(direction)];
-                    else if (direction == pocket::GridDirection::Center) {
-                        if (pocketCursor_[0] != SIZE_MAX) formatValue(GridTitle, 0, label);
-                    } else label = arrows[static_cast<int>(direction)];
+                    if (pocketProperties_ && getInt(GridFieldCount)) {
+                        label = properties[static_cast<int>(direction)];
+                        color = direction == Direction::Center ? 5 : 3;
+                    } else if (!pocketProperties_) {
+                        if (pocketDown_[8] && direction == Direction::Center && hasBlock) {
+                            label = "Remove block"; color = 6;
+                        } else if (pocketDown_[0] && hasBlock &&
+                                   (pocketCursor_[0] != 0 || (direction != Direction::Left && direction != Direction::Right))) {
+                            label = editing[static_cast<int>(direction)]; color = 1;
+                        } else if (direction == Direction::Center && hasBlock) {
+                            formatValue(GridTitle, 0, label); color = 8;
+                        } else if (!pocketDown_[0]) {
+                            label = arrows[static_cast<int>(direction)];
+                            if (!label.empty()) color = 2;
+                        }
+                    }
                 }
-                if (!label.empty()) color = pocketDown_[pad] ? 8 : 2;
+                if (!label.empty() && pocketDown_[pad]) color = 8;
             } else if (pocketMode_ == Mode::Parameters) {
                 if (pad == 14 && pocketReturn_) {label = "Back";color = 2;}
                 else if (slot >= 0) {

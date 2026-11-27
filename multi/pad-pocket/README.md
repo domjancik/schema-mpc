@@ -8,6 +8,10 @@ Open the Session Master, press its Session soft key again for **Pocket**, and en
 
 Session 0.1.59 adds reference topics on the Pocket page. **Follow pads** shows directions for the current mode, including the block picker and property controls. The other topics can be browsed by touch even with the Pocket disconnected. They leave the live mode and the pad assignments alone. In Stack and the picker, PAD 4 lights only when another page is available in the current direction. Hold Shift to page back.
 
+On the physical Key 37 the guide showed Author instructions while the pads stayed in Stack when the Author reference was selected. Follow pads then showed the live Author map. [Reference topic](../../docs/evidence/2026-11-27-key37-pocket-guide-author-reference.png) · [Live Author mode](../../docs/evidence/2026-11-27-key37-pocket-guide-author-live.png)
+
+Session 0.1.60 uses different colors for Author navigation, insertion, removal, properties and Undo. Its Bluetooth bridge groups changed RGB records into as few acknowledged writes as the negotiated payload allows. It leaves non-RGB bytes intact. If the pad rejects a grouped write, the bridge uses individual writes without inter-pad frame delays.
+
 Starting with 0.1.58, the Session Master starts the packaged Pocket bridge automatically. Pair the Pocket using the MPC's Bluetooth MIDI settings. The Master reconnects when the Pocket's ALSA address changes. **Pocket control** arms native navigation, mappings and the hardware colors. The separate **Pads** switch controls the legacy MPC pad path.
 
 | Right-column key | Tap | Hold Shift while tapping |

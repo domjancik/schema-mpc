@@ -58,9 +58,13 @@ class PocketGatt {
     Bytes request(uint8_t command, const Bytes& data, uint8_t expected, const Bytes& prefix = {})
     {
         const auto bytes = pocketPacket(command, data);
-        if (bytes.size() > payload_) throw std::runtime_error("Pocket GATT MTU is too small");
-        if (send(tx_, bytes.data(), bytes.size(), MSG_NOSIGNAL | MSG_DONTWAIT) != ssize_t(bytes.size()))
-            throw std::runtime_error("Pocket GATT write failed");
+        for (size_t offset = 0; offset < bytes.size(); offset += payload_) {
+            const auto count = std::min<size_t>(payload_, bytes.size() - offset);
+            pollfd writable{tx_, POLLOUT, 0};
+            if (poll(&writable, 1, 100) <= 0 ||
+                send(tx_, bytes.data() + offset, count, MSG_NOSIGNAL | MSG_DONTWAIT) != ssize_t(count))
+                throw std::runtime_error("Pocket GATT write failed");
+        }
         const auto deadline = Clock::now() + std::chrono::milliseconds(600);
         while (Clock::now() < deadline) {
             while (auto packet = takePocketPacket(pending_)) {
@@ -107,6 +111,7 @@ public:
     ~PocketGatt() { close(); }
 
     Bytes identity() { return request(0x11, {}, 0x11); }
+    unsigned writePayloadSize() const { return payload_; }
 
     Bytes read(uint8_t region, uint32_t address, uint32_t length)
     {
@@ -116,11 +121,16 @@ public:
         return bytes;
     }
 
+    void writeSettings(uint32_t address, const uint8_t* settings, size_t count)
+    {
+        auto bytes = pocketRegion(5, address, count);
+        bytes.insert(bytes.end(), settings, settings + count);
+        if (request(0x22, bytes, 0) != Bytes{0}) throw std::runtime_error("Pocket rejected RGB");
+    }
+
     void rgb(uint32_t address, const std::array<uint8_t,3>& color)
     {
-        auto bytes = pocketRegion(5, address, color.size());
-        bytes.insert(bytes.end(), color.begin(), color.end());
-        if (request(0x22, bytes, 0) != Bytes{0}) throw std::runtime_error("Pocket rejected RGB");
+        writeSettings(address, color.data(), color.size());
     }
 };
 }

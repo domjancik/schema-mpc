@@ -1,5 +1,6 @@
 #include "ble_pocket_linux.h"
 #include "editor_socket_linux.h"
+#include "light_bank.h"
 #include "map.h"
 #include <csignal>
 #include <iostream>
@@ -9,7 +10,7 @@
 namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
-using Rgb = std::array<uint8_t,3>;
+using pocket::Rgb;
 constexpr Rgb Palette[] = {
     {5, 7, 6}, {24, 108, 68}, {94, 51, 138}, {24, 67, 121}, {130, 71, 21},
     {116, 37, 108}, {138, 24, 45}, {83, 74, 46}, {44, 152, 120}, {12, 18, 15}
@@ -21,9 +22,49 @@ void stop(int) { stopping = 1; }
 class Lights {
     pocket::PocketGatt link_;
     pocket::Bytes globals_;
-    std::array<uint32_t,16> addresses_{};
-    std::array<Rgb,16> original_{}, current_{};
+    pocket::Bytes baseline_;
+    uint32_t bankAddress_ = 0;
+    pocket::PadRgb original_{}, current_{};
     Clock::time_point nextKeepalive_{};
+    bool batching_ = true;
+    bool batchVerified_ = false;
+
+    void writeColors(const pocket::PadRgb& target)
+    {
+        const auto capacity = link_.writePayloadSize() - 15; // framing plus settings address and length
+        const auto plan = pocket::lightSpans(current_, target, capacity);
+        if (!plan.count) return;
+        const auto bank = pocket::rgbBank(baseline_, target);
+        for (unsigned index = 0; index < plan.count; ++index) {
+            const auto span = plan.spans[index];
+            const auto address = bankAddress_ + span.offset();
+            const auto* data = bank.data() + span.offset();
+            if (batching_ && span.first != span.last) {
+                try {
+                    link_.writeSettings(address, data, span.size());
+                    if (!batchVerified_) {
+                        if (link_.read(5, address, span.size()) != pocket::Bytes(data, data + span.size()))
+                            throw std::runtime_error("Pocket write span did not match");
+                        batchVerified_ = true;
+                    }
+                    for (int physical = span.first; physical <= span.last; ++physical) {
+                        const auto pad = pocket::flipPadRow(physical);
+                        current_[pad] = target[pad];
+                    }
+                    continue;
+                } catch (const std::exception& error) {
+                    batching_ = false;
+                    std::cerr << "Pocket RGB using individual writes: " << error.what() << '\n';
+                }
+            }
+            for (int physical = span.first; physical <= span.last; ++physical) {
+                const auto pad = pocket::flipPadRow(physical);
+                if (target[pad] == current_[pad]) continue;
+                link_.rgb(bankAddress_ + pocket::lightOffset(pad), target[pad]);
+                current_[pad] = target[pad];
+            }
+        }
+    }
 
 public:
     Lights(const char* writePath, const char* notifyPath) : link_(writePath, notifyPath)
@@ -44,8 +85,8 @@ public:
         for (int candidate = 0; candidate < 7; ++candidate) {
             bool matching = true;
             for (int index = 0; index < 16; ++index) {
-                const int physical = (3 - index / 4) * 4 + index % 4;
-                const unsigned off = base + (candidate * 16 + physical) * 26;
+                const int physical = pocket::flipPadRow(index);
+                const unsigned off = base + candidate * pocket::LightBankSize + physical * pocket::LightRecordSize;
                 matching &= config[off] == 0 && (config[off + 1] & 15) == 9 &&
                     config[off + 2] == pocket::defaultNotes[index] && config[off + 8] == 255;
             }
@@ -55,22 +96,19 @@ public:
             }
         }
         if (bank < 0) throw std::runtime_error("No Pocket bank matches the Session note layout");
+        bankAddress_ = base + bank * pocket::LightBankSize;
+        const auto start = config.begin() + bankAddress_;
+        baseline_.assign(start, start + pocket::LightBankSize);
         for (int index = 0; index < 16; ++index) {
-            const int physical = (3 - index / 4) * 4 + index % 4;
-            const auto address = base + (bank * 16 + physical) * 26 + 5;
-            addresses_[index] = address;
-            std::copy_n(config.begin() + address, 3, original_[index].begin());
-            current_[index] = original_[index];
+            std::copy_n(baseline_.begin() + pocket::lightOffset(index), 3, original_[index].begin());
         }
+        current_ = original_;
         std::cerr << "Pocket RGB ready, bank " << bank + 1 << '\n';
     }
 
     ~Lights() {
-        for (size_t pad = 0; pad < original_.size(); ++pad) {
-            if (current_[pad] == original_[pad]) continue;
-            try { link_.rgb(addresses_[pad], original_[pad]); }
-            catch (const std::exception&) { break; }
-        }
+        try { writeColors(original_); }
+        catch (const std::exception&) {}
     }
 
     void apply(const pocket::LightFrame& frame, Clock::time_point now)
@@ -79,13 +117,9 @@ public:
             if (link_.read(4, 0, 12) != globals_) throw std::runtime_error("Pocket settings changed");
             nextKeepalive_ = now + 300ms;
         }
-        for (size_t pad = 0, changed = 0; pad < frame.size() && changed < 2; ++pad) {
-            const auto& target = Palette[frame[pad]];
-            if (target == current_[pad]) continue;
-            link_.rgb(addresses_[pad], target);
-            current_[pad] = target;
-            ++changed;
-        }
+        pocket::PadRgb target{};
+        for (size_t pad = 0; pad < target.size(); ++pad) target[pad] = Palette[frame[pad]];
+        writeColors(target);
     }
 };
 }

@@ -213,10 +213,10 @@ def pocket_page(session, handles, bounds):
     topics = (
         ("Stack", "Tap a lit block pad to select it.",
          "PAD 4 goes to the next page when lit.", "Hold Shift for the previous page."),
-        ("Author", "Stop transport. Move with the cross.",
-         "Hold Edit, then use a direction to insert.",
+        ("Author", "Stop transport. Move with the violet cross.",
+         "Hold mint Edit and press a direction to insert.",
          "Edit + center exchanges the block.",
-         "Remove + center deletes it. PAD 2 undoes.",
+         "Red Remove + center deletes. PAD 2 undoes.",
          "PAD 7 opens Properties. PAD 3 goes back."),
         ("Fixtures", "Tap a fixture pad to focus its stack.",
          "Shift + fixture marks a Look target.", "Shift + PAD 3 clears the targets."),
