@@ -20,6 +20,21 @@ constexpr int directSlot(int pad)
     return pad >= 0 && pad < 12 && pad % 4 < 3 ? (pad / 4) * 3 + pad % 4 : -1;
 }
 
+constexpr int pageCount(int items, int perPage)
+{
+    return items > 0 ? 1 + (items - 1) / perPage : 0;
+}
+
+constexpr int clampPage(int page, int pages)
+{
+    return pages <= 1 || page < 0 ? 0 : page >= pages ? pages - 1 : page;
+}
+
+constexpr bool canTurnPage(int page, int pages, bool previous)
+{
+    return page >= 0 && page < pages && (previous ? page > 0 : page + 1 < pages);
+}
+
 constexpr int navigationSlot(PanelMode mode, int page, int slot, int fixtureCount)
 {
     if (slot < 0 || slot >= 9 || page < 0 || page > 7) return -1;

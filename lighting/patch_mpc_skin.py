@@ -151,9 +151,8 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False):
                                                   19 if full else height),
                    handles[f"Pocket {label} label {suffix}"], visible=visible, centered=True,
                    size=17 if full else 15 if width >= 24 else 13.5, text_colour="ffe1eae3")
-        if not full:
-            label_control = definitions[-1]["value"]["componentsData"][0]
-            label_control["bounds"]["bounds"] = f"0 0 {width} {height}"
+        label_control = definitions[-1]["value"]["componentsData"][0]
+        label_control["bounds"]["bounds"] = f"4 0 {width - 8} 19" if full else f"0 0 {width} {height}"
 
 
 def pocket_cursor(editor, handles):
@@ -185,16 +184,92 @@ def pocket_page(session, handles, bounds):
     controls = tab["componentDefinition"]["componentsData"]
     controls.clear()
     editor = StackSkin(controls, definitions, bounds)
+    add = editor.add
     connected = handles["Pocket connected"]
-    editor.add("Pocket page title", (48, 45, 420, 58), connected, "SMC-PAD Pocket", size=42)
-    editor.add("Pocket current mode", (48, 127, 420, 58), handles["Pocket accessory mode"],
-               visible=((connected, 1, 2),), size=32)
-    editor.add("Pocket current action", (48, 192, 420, 46), handles["Pocket action"],
-               visible=((connected, 1, 2),), size=25)
-    editor.add("Pocket offline", (48, 127, 540, 56), connected, "Connect SMC-PAD Pocket",
-               size=26, visible=((connected, 0, 2),))
-    add_pocket_arm(editor, handles, (48, 255, 220, 46), ((connected, 1, 2),))
-    pocket_grid(editor, handles, (542, 45, 151, 124, 9), "Full", full=True)
+    online = ((connected, 1, 2),)
+    offline = ((connected, 0, 2),)
+    selection = handles["Pocket guide selection"]
+    topic = handles["Pocket guide topic"]
+    add("Pocket page title", (24, 15, 476, 45), connected, "SMC-PAD Pocket guide",
+        size=36, text_colour="ffe1eae3")
+    add_pocket_arm(editor, handles, (39, 68, 195, 42), online)
+    for state, label in enumerate(("Connected · control off", "Connected · control on")):
+        add(f"Pocket connection status {state}", (241, 68, 267, 42), connected, label, size=19,
+            visible=(*online, (handles["Pocket control"], state, 2)))
+    add("Pocket offline status", (24, 68, 477, 42), connected, "Pocket disconnected",
+        size=22, visible=offline)
+
+    for index, title in enumerate(("Follow pads", "Stack", "Author", "Fixtures", "Looks", "Map", "Recorder")):
+        row, col = divmod(index, 4)
+        x, y = 39 + col * 113, 126 + row * 48
+        for active in (False, True):
+            add(f"Pocket topic {index} active {active}", (x, y, 106, 42),
+                handles[f"Pocket guide pick {index}"], title, "Toggle Switch",
+                visible=((selection, index, 7),) if active else (), size=19, centered=True,
+                background="ff23463a" if active else "ff202a25",
+                text_colour="ff72dec2" if active else "ffe1eae3")
+            definitions[-1]["value"]["componentsData"][0]["bounds"]["bounds"] = "4 0 98 42"
+
+    topics = (
+        ("Stack", "Tap a lit block pad to select it.",
+         "PAD 4 goes to the next page when lit.", "Hold Shift for the previous page."),
+        ("Author", "Stop transport. Move with the cross.",
+         "Hold Edit, then use a direction to insert.",
+         "Edit + center exchanges the block.",
+         "Remove + center deletes it. PAD 2 undoes.",
+         "PAD 7 opens Properties. PAD 3 goes back."),
+        ("Fixtures", "Tap a fixture pad to focus its stack.",
+         "Shift + fixture marks a Look target.", "Shift + PAD 3 clears the targets."),
+        ("Looks", "Tap a filled pad to recall its slot.",
+         "PAD 2 switches Look and Stack preset.",
+         "Shift + slot captures. Repeat to replace.", "PAD 3 undoes the last recall."),
+        ("Map parameters", "Choose a property in Stack.",
+         "Shift + destination pad maps the property.",
+         "Hold a mapped pad. Move the MiniLab",
+         "mod strip or pitch strip to change it.",
+         "PAD 3 returns to Author when shown."),
+        ("Recorder", "PAD 2 starts a take. PAD 3 stops.",
+         "Shift + PAD 2 drops a marker.",
+         "Set a destination in Schéma Recorder."),
+        ("Block picker", "Top row selects the block category.",
+         "PAD 12 opens subcategories.",
+         "Tap a named block to apply the edit.",
+         "PAD 4 pages when lit. PAD 3 cancels."),
+        ("Subcategories", "Tap a named subcategory to filter.",
+         "PAD 4 pages when lit. Shift goes back.",
+         "PAD 3 returns to the block list."),
+        ("Properties", "Left/right chooses a property.",
+         "Up/down changes the value by one step.",
+         "Press center, then tap a pad to map it.",
+         "PAD 3 returns to the block cross."),
+    )
+    for index, (title, *lines) in enumerate(topics):
+        visible = ((topic, index, len(topics)),)
+        add(f"Pocket help {index} heading", (24, 231, 490, 42), topic, title,
+            visible=visible, size=28, text_colour="ffe1eae3")
+        for line, text in enumerate(lines):
+            add(f"Pocket help {index} line {line}", (24, 278 + line * 32, 490, 30), topic, text,
+                visible=visible, size=20, text_colour="ffcadacf")
+
+    add("Pocket mode keys heading", (24, 454, 476, 33), connected, "Mode keys · Tap / Shift + tap",
+        size=23, text_colour="ffe1eae3")
+    for row, line in enumerate(("Hold bottom-left PAD 1 for Shift.",
+                                "PAD 16     Stack  /  Author",
+                                "PAD 12     Fixtures  /  Looks",
+                                "PAD 8       Map  /  Recorder")):
+        add(f"Pocket mode key guide {row}", (24, 489 + row * 29, 476, 29), connected, line,
+            size=19, text_colour="ffb9cabe")
+
+    add("Pocket current mode", (522, 18, 333, 45), handles["Pocket accessory mode"], visible=online, size=30)
+    add("Pocket current context", (848, 20, 405, 42), handles["Pocket guide detail"], visible=online, size=23)
+    add("Pocket current action", (522, 581, 713, 40), handles["Pocket action"], visible=online, size=23)
+    for row, line in enumerate(("Connect the SMC-PAD Pocket",
+                                "Pair in MPC MIDI preferences or use USB MIDI.",
+                                "Turn on Pocket control when the pads appear.",
+                                "Use the guide topics to review the controls.")):
+        add(f"Pocket offline setup {row}", (542, 181 + row * 55, 681, 49), connected, line,
+            visible=offline, size=32 if row == 0 else 24, text_colour="ffe1eae3")
+    pocket_grid(editor, handles, (541, 69, 168, 120, 9), "Full", full=True)
     return tab
 
 

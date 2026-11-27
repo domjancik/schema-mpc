@@ -1149,6 +1149,22 @@ pub unsafe extern "C" fn schema_session_pocket_cursor(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_blocks(
+    handle: *const Handle, fixture: usize, selected: usize, destination: *mut [u32; 64],
+) -> usize {
+    let (Some(handle), Some(destination)) = (handle.as_ref(), destination.as_mut()) else { return 0 };
+    handle.shared.with_session(|session| {
+        let Some(layout) = session.grid_layout(fixture, selected, GridView::Detail) else { return 0 };
+        let mut count = 0;
+        for card in layout.cards.iter().filter(|card| card.block < 64) {
+            destination[count] = card.block as u32;
+            count += 1;
+        }
+        count
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_step(
     handle: *const Handle, fixture: usize, selected: usize, step: i32,
 ) -> usize {
@@ -1474,6 +1490,32 @@ mod tests {
             schema_session_pocket_cursor(graph, 0, 0, 2, -2, &mut cell);
             assert_eq!(cell[2], 0);
             assert!((*graph).shared.with_session(|session| session.pocket_cursor.is_none()));
+            schema_session_destroy(graph);
+        }
+    }
+
+    #[test]
+    fn pocket_pages_count_visible_blocks_and_accept_an_empty_stack() {
+        use crate::bridge::{schema_session_create, schema_session_destroy};
+        unsafe {
+            let graph = schema_session_create();
+            assert!(!graph.is_null());
+            (*graph).shared.with_session(|session| {
+                let mut project = session.document().clone();
+                let first = project.fixtures[0].id.clone();
+                let second = project.fixtures[1].id.clone();
+                project.content.get_mut(&first).unwrap()[0] = Some(scenic::parse(
+                    "name: Fold\nstack:\n  Combine.Add:\n    in:\n      - Modify.Value.Clamp:\n          in:\n            - Create.Value.Constant: {}\n      - Create.Value.Constant: {}\n",
+                ).unwrap());
+                project.content.get_mut(&second).unwrap()[0] = None;
+                session.replace(0, project).unwrap();
+                let branch = stack_rows(session, 0)[1].node.id;
+                session.folded_branches.insert((0, branch));
+            });
+            let mut blocks = [0_u32; 64];
+            assert_eq!(schema_session_pocket_blocks(graph, 0, 2, &mut blocks), 3);
+            assert_eq!(&blocks[..3], &[0, 1, 3]);
+            assert_eq!(schema_session_pocket_blocks(graph, 1, 0, &mut blocks), 0);
             schema_session_destroy(graph);
         }
     }

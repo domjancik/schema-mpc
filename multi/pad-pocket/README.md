@@ -6,6 +6,8 @@ This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON
 
 Open the Session Master, press its Session soft key again for **Pocket**, and enable **Pocket control**. The Pocket page shows the sixteen actions in physical order. Connected Session, Stack, Scene and Patch views show a smaller 4×4 guide. The Stack cursor appears while the controller is in Author and disappears on touch authoring, transport start, or controller disconnect.
 
+Session 0.1.59 adds reference topics on the Pocket page. **Follow pads** shows directions for the current mode, including the block picker and property controls. The other topics can be browsed by touch even with the Pocket disconnected. They leave the live mode and the pad assignments alone. In Stack and the picker, PAD 4 lights only when another page is available in the current direction. Hold Shift to page back.
+
 Starting with 0.1.58, the Session Master starts the packaged Pocket bridge automatically. Pair the Pocket using the MPC's Bluetooth MIDI settings. The Master reconnects when the Pocket's ALSA address changes. **Pocket control** arms native navigation, mappings and the hardware colors. The separate **Pads** switch controls the legacy MPC pad path.
 
 | Right-column key | Tap | Hold Shift while tapping |
