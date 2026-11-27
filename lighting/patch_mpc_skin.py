@@ -136,6 +136,20 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False):
     origin_x, origin_y, width, height, gap = bounds
     asset = f"schema-pocket-{page.lower()}.png"
     pocket_pad_art(asset, width, height)
+    if not full:
+        symbols = "+×←→↑↓↩⇧●■›‹⚑"
+        frames = len(symbols) + 1
+        icon_asset = f"schema-pocket-symbols-{width}x{height}.png"
+        strip = Image.new("RGBA", (width, height * frames))
+        icon_font = ImageFont.truetype(str(fonts.with_name("seguisym.ttf")), min(width, height) - 5)
+        for frame, glyph in enumerate(symbols, 1):
+            icon = Image.new("RGBA", (width, height))
+            draw = ImageDraw.Draw(icon)
+            left, top, right, bottom = draw.textbbox((0, 0), glyph, font=icon_font)
+            draw.text(((width - left - right) // 2, (height - top - bottom) // 2),
+                      glyph, fill="#e1eae3", font=icon_font)
+            strip.paste(icon, (0, frame * height))
+        strip.save(folder / icon_asset)
     visible = ((handles["Pocket connected"], 1, 2),)
     for pad in range(16):
         x = origin_x + (pad % 4) * (width + gap)
@@ -153,24 +167,28 @@ def pocket_grid(editor, handles, bounds, page="Stack", full=False):
                    size=17 if full else 15 if width >= 24 else 13.5, text_colour="ffe1eae3")
         label_control = definitions[-1]["value"]["componentsData"][0]
         label_control["bounds"]["bounds"] = f"4 0 {width - 8} 19" if full else f"0 0 {width} {height}"
+        if not full:
+            handle = handles[f"Pocket short label {suffix}"]
+            editor.add(f"{prefix} symbol {suffix}", (x, y, width, height), handle,
+                       strip=(icon_asset, handle, frames), visible=visible)
 
 
 def pocket_cursor(editor, handles):
     for level, grid in enumerate((DETAIL, OVERVIEW, COMPACT)):
-        width, height = grid.column_pitch - 8, grid.row_pitch - 4
+        width, height = grid.card_width, grid.row_pitch
         asset = f"schema-pocket-cursor-{level}.png"
         image = Image.new("RGBA", (width, height))
         draw = ImageDraw.Draw(image)
-        for x, dx in ((1, 1), (width - 2, -1)):
-            for y, dy in ((1, 1), (height - 2, -1)):
+        for x, dx in ((7, 1), (width - 8, -1)):
+            for y, dy in ((16 if grid == DETAIL else 12, 1), (grid.bottom_y - 4, -1)):
                 draw.line([(x, y + 10 * dy), (x, y), (x + 10 * dx, y)], fill="#e4c9ff", width=3)
         image.save(folder / asset)
         for row in range(grid.rows):
             for column in range(grid.columns):
                 cell = 1 + row * grid.columns + column
                 editor.add(f"Pocket cursor {level} {cell}",
-                           (STACK_LEFT + column * grid.column_pitch + 2,
-                            grid.first_y + row * grid.row_pitch + 2, width, height),
+                           (STACK_LEFT + column * grid.column_pitch,
+                            grid.first_y + row * grid.row_pitch, width, height),
                            handles["Pocket cursor cell"], "", image=asset,
                            visible=((handles["Overview"], level, 3),
                                     (handles["Pocket cursor cell"], cell, 43)))

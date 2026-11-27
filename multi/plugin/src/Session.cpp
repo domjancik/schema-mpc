@@ -472,7 +472,7 @@ public:
         for (int pad = 0; pad < 16; ++pad) {
             const auto suffix = std::to_string(pad + 1);
             addPanelParam(mpc::intParam(("pocket_rgb_"+suffix).c_str(), ("Pocket color "+suffix).c_str(), 0, 9, 0));
-            addPanelParam(mpc::intParam(("pocket_text_"+suffix).c_str(), ("Pocket short label "+suffix).c_str(), 0, 127, 0));
+            addPanelParam(mpc::intParam(("pocket_text_"+suffix).c_str(), ("Pocket short label "+suffix).c_str(), 0, 13, 0));
             addPanelParam(mpc::intParam(("pocket_full_"+suffix).c_str(), ("Pocket full label "+suffix).c_str(), 0, 127, 0));
         }
         addPanelParam(mpc::intParam("pocket_guide_selection", "Pocket guide selection", 0, 6, 0));
@@ -2761,14 +2761,24 @@ private:
         return static_cast<int>(count);
     }
 
+    static int pocketGuideSymbol(const std::string& label)
+    {
+        // Frame order matches schema-pocket-symbols in patch_mpc_skin.py. Zero leaves room for text.
+        const std::pair<const char*, int> symbols[] = {
+            {"Edit",1},{"Remove",2},{"Cancel",2},{"Left",3},{"Right",4},{"Up",5},{"Down",6},
+            {"Back",7},{"Undo",7},{"Undo recall",7},{"Shift",8},{"Record",9},{"Stop",10},
+            {"Next page",11},{"Page back",12},{"Marker",13}
+        };
+        for (const auto& [name, frame] : symbols) if (label == name) return frame;
+        return 0;
+    }
+
     static std::string shortPocketLabel(const std::string& label)
     {
+        if (pocketGuideSymbol(label)) return {};
         const std::pair<const char*,const char*> abbreviations[] = {
             {"Stack","Stk"},{"Author","Aut"},{"Fixtures","Fix"},{"Parameters","Map"},{"Recorder","Rec"},
             {"Subcategories","Sub"},{"Modify","Mod"},{"Combine","Cmb"},{"Other","Oth"},{"Properties","Prp"},
-            {"Edit","+"},{"Remove","×"},{"Left","←"},{"Right","→"},{"Up","↑"},{"Down","↓"},
-            {"Back","↶"},{"Cancel","×"},{"Undo","↶"},{"Shift","⇧"},{"Record","●"},{"Stop","■"},
-            {"Next page","›"},{"Page back","‹"},{"Marker","⚑"},{"Undo recall","↶"}
         };
         for (const auto& [name, shortName] : abbreviations) if (label == name) return shortName;
         const auto length = std::min<std::size_t>(3, label.find(' '));
@@ -3192,6 +3202,7 @@ private:
             }
         }
         std::array<bool,16> labelsChanged{};
+        std::array<int,16> symbols{};
         bool actionChanged = false, detailChanged = false;
         const auto lastAction = pocketLastPad_ >= 0 &&
             std::chrono::steady_clock::now() - pocketLastPress_ < std::chrono::milliseconds(1400)
@@ -3200,6 +3211,7 @@ private:
             std::scoped_lock lock(pocketLabelMutex_);
             for (int pad = 0; pad < 16; ++pad) {
                 labelsChanged[pad] = pocketLabels_[pad] != labels[pad];
+                symbols[pad] = pocketGuideSymbol(labels[pad]);
                 pocketLabels_[pad] = std::move(labels[pad]);
             }
             pocketModeLabel_ = std::string(modes[mode])+(shift?" · Shift":"");
@@ -3230,7 +3242,10 @@ private:
             const int parameter = PocketControls + pad*3;
             publishPanel(parameter, static_cast<float>(colors[pad]));
             if (labelsChanged[pad]) {
-                notifyHostParameterChanged(parameter+1);
+                if (getInt(parameter + 1) != symbols[pad])
+                    publishPanel(parameter + 1, static_cast<float>(symbols[pad]));
+                else
+                    notifyHostParameterChanged(parameter+1);
                 notifyHostParameterChanged(parameter+2);
             }
         }
