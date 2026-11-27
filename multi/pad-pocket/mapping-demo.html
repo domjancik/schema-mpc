@@ -22,6 +22,10 @@
   .pad{--led:#35463d;min-width:0;min-height:82px;aspect-ratio:1.09;border:1px solid color-mix(in srgb,var(--led),#242e29 55%);border-radius:10px;padding:8px;display:flex;flex-direction:column;justify-content:space-between;align-items:flex-start;gap:4px;text-align:left;color:var(--text);background:linear-gradient(145deg,color-mix(in srgb,var(--led),#18211c 83%),#18211c 72%);box-shadow:inset 0 -3px 0 #0005;touch-action:none;user-select:none}
   .pad:hover{border-color:var(--led)}
   .pad[data-active="true"]{border-color:var(--led);box-shadow:inset 0 0 16px color-mix(in srgb,var(--led),transparent 83%)}
+  .pad[data-role="empty"]{background:#161e1a;border:1px dashed #344239;color:var(--muted)}
+  .pad[data-role="empty"] .led{box-shadow:none}
+  .pad[data-active="true"] .pad-top::after{content:"✓";color:var(--led);font-size:12px;margin-left:auto}
+  .pad[data-active="true"] .led{display:none}
   .pad[data-pressed="true"]{transform:translateY(2px);box-shadow:inset 0 0 18px color-mix(in srgb,var(--led),transparent 73%)}
   .pad[data-role="mode"],.pad[data-role="control"]{background:linear-gradient(145deg,color-mix(in srgb,var(--led),#202822 87%),#202822 72%)}
   .pad-top{display:flex;align-items:center;justify-content:space-between;width:100%;gap:3px}
@@ -42,6 +46,10 @@
   .strips label{display:grid;gap:5px}.strips input{width:100%;margin:0;accent-color:var(--mint)}
   output{font-variant-numeric:tabular-nums}.take{margin-top:12px;background:var(--field);border:1px solid var(--line);border-radius:8px;padding:9px 11px;flex-wrap:wrap}
   .recording{color:#ff9c91}.status{min-height:2.8em;margin-top:12px;font-size:13px;color:var(--muted)}
+  .author-list{display:grid;gap:4px;list-style:none;padding:0;margin:9px 0 0}
+  .author-list button{width:100%;padding:6px 9px;text-align:left;color:var(--text);background:var(--field);border:1px solid var(--line);border-radius:6px}
+  .author-list button[aria-current="true"]{color:var(--mint);border-color:var(--mint)}
+  .author-list .branch{color:var(--muted)}
   .usb{display:grid;justify-items:end;gap:5px;text-align:right}
   @media(max-width:760px){main{padding:23px 12px}.layout{grid-template-columns:1fr;gap:12px}.deck,.inspector{padding:12px}.pad{min-height:67px}.pads{gap:6px}.pad-label{font-size:12px}}
   @media(prefers-reduced-motion:no-preference){.pad{transition:background .10s,border-color .10s,transform .08s}}
@@ -60,6 +68,10 @@
       <div class="inspector-header"><h2 id="mode-name"></h2><span class="badge" id="fixture"></span></div>
       <p class="readout" id="selection"></p>
       <p class="muted" id="hint"></p>
+      <div class="section" id="author-panel" hidden>
+        <div class="row"><h2 id="author-title"></h2><small id="author-scope"></small></div>
+        <ul class="author-list" id="author-list"></ul>
+      </div>
       <div class="section" id="parameter-panel" hidden>
         <label class="field" for="target">Property to map<select id="target"></select></label>
         <div class="assign">
@@ -81,8 +93,7 @@
 /* POCKET_ACCESS */
 const $ = id => document.getElementById(id);
 const printed = [13,14,15,16,9,10,11,12,5,6,7,8,1,2,3,4];
-const modeLabels = {stack:'Stack', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder'};
-const blocks = ['Dim','Gain','AttackDecay','Tap 1','LFO','Color','Multiply','Macro','Running Map','Input','Clamp','Add'];
+const modeLabels = {stack:'Stack', author:'Author', fixtures:'Fixtures', parameters:'Parameters', recorder:'Recorder'};
 const fixtures = ['Key dimmer','Back pixels','Wash','Desk RGB','Fill'];
 const properties = [
   {label:'Dim · Amount',name:'Amount',min:0,max:1,value:.35},
@@ -92,12 +103,28 @@ const properties = [
   {label:'LFO · Sync',name:'Sync',min:0,max:1,value:0,choices:['Off','On']},
   {label:'LFO · Waveform',name:'Waveform',min:0,max:2,value:0,choices:['Sine','Triangle','Sawtooth']}
 ];
-const colors = {mint:'#72dec2',violet:'#b79ef3',amber:'#ffc078',dim:'#58635d',green:'#426d60',red:'#e36162',white:'#dce8e2'};
+const catalog = [
+  {name:'Create',blocks:[['Tap 1',['Slot',1,8,1]],['LFO',['Period',.1,8,2,' s'],['Waveform',0,2,0,'',['Sine','Triangle','Sawtooth']]],['Color',['Intensity',0,1,1]],['Macro',['Lane',1,8,1]]]},
+  {name:'Modify',blocks:[['Dim',['Amount',0,1,.35]],['Gain',['Gain',0,2,1]],['AttackDecay',['Attack',0,3,.4,' s'],['Decay',0,3,.7,' s']],['Running Map',['Amount',0,1,1]],['Clamp',['Maximum',0,1,1]]]},
+  {name:'Combine',blocks:[['Multiply',['Amount',0,1,1]],['Add',['Gain',0,2,1]]]}
+];
+const children = (name, inputs=[], props=[]) => ({name,inputs,props});
+const sample = () => children('Dim',[
+  children('Gain',[children('AttackDecay',[children('Tap 1')],[2])],[1]),
+  children('LFO',[],[3,4,5]),
+  children('Color'),
+  children('Multiply',[children('Macro'),children('Running Map')]),
+  children('Input'),
+  children('Clamp',[children('Add')])
+],[0]);
+const colors = {mint:'#72dec2',violet:'#b79ef3',amber:'#ffc078',dim:'#0c110f',green:'#4c907b',red:'#e36162',white:'#dce8e2'};
 const state = {
-  mode:'stack', page:0, block:0, fixture:0, mapNext:false, focus:0, held:null,
+  mode:'stack', page:0, fixture:0, mapNext:false, focus:0, held:null,
   latched:null, shift:false, keyboardShift:false, hardwareShift:false, bindings:new Map([[0,0],[1,1],[3,3]]),
-  pressed:new Set(), recording:null, elapsed:0, markers:0
+  pressed:new Set(), recording:null, elapsed:0, markers:0,
+  root:null, node:null, author:'graph', property:0, picker:null, modifier:null, undo:[]
 };
+state.root = state.node = sample();
 const shifted = () => state.shift || state.keyboardShift || state.hardwareShift;
 const activeSlot = () => state.held ?? state.latched;
 const slotFor = index => Math.floor(index/4)*3+index%4;
@@ -106,11 +133,164 @@ const pct = prop => (prop.value-prop.min)/(prop.max-prop.min);
 const formatted = prop => prop.choices ? prop.choices[prop.value] : prop.value.toFixed(2)+(prop.unit||'');
 const report = text => { $('status').textContent = text; };
 const padForSlot = slot => printed[Math.floor(slot/3)*4+slot%3];
-const pages = () => state.mode === 'stack' ? Math.ceil(blocks.length/9) : 1;
+const flatten = (node=state.root,depth=0,parent=null) => [
+  {node, depth, parent}, ...node.inputs.flatMap(child=>flatten(child,depth+1,node))
+];
+const pages = () => state.mode === 'stack' ? Math.ceil(flatten().length/9) : 1;
 
 function setMode(mode) {
-  Object.assign(state, {mode,page:0,held:null,latched:null,mapNext:false});
+  Object.assign(state, {mode,page:0,held:null,latched:null,mapNext:false,modifier:null,picker:null,author:'graph'});
   report(modeLabels[mode]+' selected.');
+}
+
+const directions = {1:'up',4:'left',5:'center',6:'right',9:'down'};
+const directionLabels = {up:'↑',left:'←',center:'●',right:'→',down:'↓'};
+const operation = {up:'input',down:'wrap',left:'before',right:'after',center:'exchange'};
+const operationNames = {input:'Add input',wrap:'Insert below',before:'Insert left',after:'Insert right',exchange:'Exchange block'};
+const activeProperty = () => state.node.props[state.property];
+const clampIndex = (index,length) => Math.max(0,Math.min(index,length-1));
+
+function chooseNode(node) {
+  state.node = node;
+  state.property = 0;
+}
+
+function parentOf(node) {
+  return flatten().find(entry=>entry.node===node)?.parent;
+}
+
+function undoable() {
+  const nodes = flatten();
+  state.undo.push({root:structuredClone(state.root), selected:nodes.findIndex(entry=>entry.node===state.node), bindings:[...state.bindings]});
+}
+
+function undoAuthor() {
+  const previous = state.undo.pop();
+  if (!previous) { report('No authoring edits to undo.'); return; }
+  state.root = previous.root;
+  state.bindings = new Map(previous.bindings);
+  chooseNode(flatten()[previous.selected].node);
+  Object.assign(state,{modifier:null,picker:null,author:'graph'});
+  report('Last authoring edit undone.');
+}
+
+function clearNodeBindings(node) {
+  for (const [slot,id] of state.bindings) if (node.props.includes(id)) state.bindings.delete(slot);
+}
+
+function applyBlock() {
+  const {type,category,item} = state.picker;
+  const [name,...fields] = catalog[category].blocks[item];
+  const old = state.node;
+  const parent = parentOf(old);
+  const position = parent?.inputs.indexOf(old);
+  const props = fields.map(([key,min,max,value,unit,choices])=>{
+    properties.push({label:name+' · '+key,name:key,min,max,value,unit,choices});
+    return properties.length-1;
+  });
+  const next = children(name,[],props);
+  undoable();
+  if (type==='input') old.inputs.push(next);
+  else if (type==='before'||type==='after') parent.inputs.splice(position+(type==='after'?1:0),0,next);
+  else {
+    next.inputs = type==='wrap'?[old]:old.inputs;
+    if (type==='exchange') clearNodeBindings(old);
+    if (parent) parent.inputs[position] = next;
+    else state.root = next;
+  }
+  chooseNode(next);
+  Object.assign(state,{author:'graph',modifier:null,picker:null});
+  report(operationNames[type]+' · '+name+' selected.');
+}
+
+function removeBlock() {
+  const node = state.node;
+  const parent = parentOf(node);
+  if (!parent && node.inputs.length!==1) {
+    report('Select a child to remove. This root needs one input to promote.');
+    return;
+  }
+  undoable();
+  clearNodeBindings(node);
+  if (parent) {
+    parent.inputs.splice(parent.inputs.indexOf(node),1,...node.inputs);
+    chooseNode(parent);
+  } else {
+    state.root = node.inputs[0];
+    chooseNode(state.root);
+  }
+  state.modifier = null;
+  report(node.name+' removed. Its inputs were kept.');
+}
+
+function backAuthor() {
+  if (state.author!=='graph'||state.modifier) {
+    Object.assign(state,{author:'graph',modifier:null,picker:null});
+    report('Back to the stack.');
+  } else {
+    const parent = parentOf(state.node);
+    if (parent) chooseNode(parent);
+    else setMode('stack');
+  }
+}
+
+function authorPad(index) {
+  if (index===13) {undoAuthor();return;}
+  if (index===2||index===14) {backAuthor();return;}
+  if (index===10) {
+    if (state.author==='properties') {backAuthor();return;}
+    Object.assign(state,{author:'properties',property:0,modifier:null,picker:null});
+    return;
+  }
+  if ((index===0||index===8)&&state.author==='graph') {
+    const modifier = index===0?'edit':'remove';
+    state.modifier = state.modifier===modifier?null:modifier;
+    if (state.modifier) report(modifier==='edit'?'Choose a direction, or press the center to exchange.':'Press the center to remove the block and keep its inputs.');
+    return;
+  }
+  const direction = directions[index];
+  if (!direction) return;
+  if (state.author==='picker') {
+    const picker = state.picker;
+    if (direction==='center') applyBlock();
+    else if (direction==='left'||direction==='right') {
+      picker.category = (picker.category+(direction==='right'?1:-1)+catalog.length)%catalog.length;
+      picker.item = 0;
+    } else picker.item = clampIndex(picker.item+(direction==='down'?1:-1),catalog[picker.category].blocks.length);
+    return;
+  }
+  if (state.author==='properties') {
+    const id = activeProperty();
+    if (direction==='center') {
+      if (id===undefined) {report('This block has no editable properties.');return;}
+      setMode('parameters');
+      refreshTargets();
+      $('target').value = id;
+      state.mapNext = true;
+      report('Choose a pad for '+properties[id].label+'.');
+    } else if (direction==='left'||direction==='right') {
+      state.property = clampIndex(state.property+(direction==='right'?1:-1),state.node.props.length);
+    } else if (id!==undefined) {
+      const prop = properties[id];
+      changeProperty(prop,pct(prop)+(direction==='up'?1:-1)*(prop.choices?1/(prop.max-prop.min):.02));
+    }
+    return;
+  }
+  if (state.modifier==='remove') {
+    if (direction==='center') removeBlock();
+    return;
+  }
+  const node = state.node;
+  const parent = parentOf(node);
+  if (state.modifier==='edit') {
+    if (!parent&&(direction==='left'||direction==='right')) {report('The root has no sibling slots.');return;}
+    state.picker = {type:operation[direction],category:direction==='up'?0:1,item:0};
+    Object.assign(state,{author:'picker',modifier:null});
+    return;
+  }
+  const sibling = parent?.inputs[parent.inputs.indexOf(node)+(direction==='left'?-1:1)];
+  const target = direction==='up'?node.inputs[0]:direction==='down'?parent:sibling;
+  if (direction!=='center'&&target) chooseNode(target);
 }
 
 function record() {
@@ -138,15 +318,16 @@ function press(index, physical=false) {
     if (physical) state.hardwareShift = true;
     else state.shift = !state.shift;
     report(shifted() ? 'Shift on.' : 'Shift off.');
-  } else if (index === 13) {
-    record();
-  } else if (index === 14) {
-    stop();
+  } else if (index === 13 || index === 14) {
+    if (state.mode==='author') authorPad(index);
+    if (state.mode==='recorder') index===13?record():stop();
   } else if (index === 15) {
     state.page = (state.page+(shifted()?-1:1)+pages())%pages();
     if (pages()>1) report('Stack page '+(state.page+1)+' of '+pages()+'.');
   } else if (index%4 === 3) {
-    setMode(index === 3 ? 'stack' : index === 7 ? 'fixtures' : shifted() ? 'recorder' : 'parameters');
+    setMode(index === 3 ? (state.mode==='stack'?'author':'stack') : index === 7 ? 'fixtures' : shifted() ? 'recorder' : 'parameters');
+  } else if (state.mode==='author') {
+    authorPad(index);
   } else {
     const slot = slotFor(index);
     const item = state.page*9+slot;
@@ -154,6 +335,7 @@ function press(index, physical=false) {
       state.focus = slot;
       if (state.latched !== slot) state.latched = null;
       if (state.mapNext || shifted()) {
+        if ($('target').value==='') {report('Choose a property first.');render();return;}
         state.bindings.set(slot,Number($('target').value));
         state.mapNext = false;
         report('PAD '+printed[index]+' mapped to '+mapped(slot).label+'.');
@@ -161,11 +343,12 @@ function press(index, physical=false) {
         state.held = slot;
         report('PAD '+printed[index]+' targets '+mapped(slot).label+'.');
       } else report('Choose a property and use Map next pad to bind this pad.');
-    } else if (state.mode === 'stack' && blocks[item]) {
-      if (!shifted()) state.block = item;
-      report(shifted() ? 'Alternate selection · '+blocks[item] : 'Selected '+blocks[item]+'.');
+    } else if (state.mode === 'stack' && flatten()[item]) {
+      const node = flatten()[item].node;
+      if (!shifted()) chooseNode(node);
+      report(shifted() ? 'Alternate selection · '+node.name : 'Selected '+node.name+'.');
     } else if (state.mode === 'fixtures' && fixtures[item]) {
-      if (!shifted()) Object.assign(state,{fixture:item,block:0});
+      if (!shifted()) {state.fixture=item;chooseNode(state.root);}
       report(shifted() ? 'Alternate selection · '+fixtures[item] : 'Selected '+fixtures[item]+'.');
     }
   }
@@ -175,35 +358,94 @@ function press(index, physical=false) {
 function release(index, physical=false) {
   state.pressed.delete(index);
   if (physical && index===12) state.hardwareShift = false;
+  if (physical && ((index===0&&state.modifier==='edit')||(index===8&&state.modifier==='remove'))) state.modifier = null;
   if (index < 12 && index%4 < 3 && state.held === slotFor(index)) state.held = null;
   render();
 }
 
 function padInfo(index) {
   if (index === 12) return ['Shift','Tap to latch',shifted()?colors.amber:'#786849',shifted(),'control'];
+  if (state.mode==='author' && index===13) return ['Undo','',state.undo.length?colors.amber:colors.dim,false,state.undo.length?'control':'empty'];
+  if (state.mode==='author' && index===14) return ['Back','',colors.green,false,'control'];
+  if (state.mode!=='recorder' && (index===13||index===14)) return ['—','',colors.dim,false,'empty'];
   if (index === 13) return [shifted()?'Marker':'Record','',shifted()?colors.amber:colors.red,state.recording!==null,'control'];
-  if (index === 14) return ['Stop','',colors.white,false,'control'];
-  if (index === 15) return [shifted()?'Page back':'Page','',pages()>1?colors.violet:colors.dim,false,'control'];
+  if (index === 14) return ['Stop','',state.recording!==null?colors.white:colors.dim,false,state.recording!==null?'control':'empty'];
+  if (index === 15) return [pages()>1?(shifted()?'Page back':'Page'):'—','',pages()>1?colors.violet:colors.dim,false,pages()>1?'control':'empty'];
   if (index%4 === 3) {
-    const mode = index===3?'stack':index===7?'fixtures':shifted()?'recorder':'parameters';
-    const active = state.mode===mode || (index===11 && state.mode==='recorder');
-    return [modeLabels[mode],index===11&&!shifted()?'Shift · Recorder':'',active?colors.mint:colors.green,active,'mode'];
+    const mode = index===3?(state.mode==='stack'?'author':'stack'):index===7?'fixtures':shifted()?'recorder':'parameters';
+    const active = state.mode===mode || (index===3&&['author','stack'].includes(state.mode)) || (index===11 && state.mode==='recorder');
+    const label = index===3&&state.mode==='author'?'Author':modeLabels[mode];
+    const hint = index===3?(state.mode==='author'?'Tap for Stack':state.mode==='stack'?'Tap for Author':''):index===11&&!shifted()?'Shift · Recorder':'';
+    return [label,hint,active?colors.mint:colors.green,active,'mode'];
   }
+  if (state.mode==='author') return authorPadInfo(index);
   const slot = slotFor(index);
   if (state.mode === 'parameters') {
     const prop = mapped(slot);
-    if (!prop) return ['Unmapped',String(slot+1),colors.dim,false,'slot'];
+    if (!prop) return ['Unmapped',String(slot+1),colors.dim,false,'empty'];
     const held = activeSlot()===slot;
     const brightness = Math.round(32+pct(prop)*68);
     const hue = held?colors.mint:colors.violet;
-    return [prop.name,formatted(prop),blend(hue,'#282637',brightness/100),state.focus===slot||held,'slot'];
+    const focused = state.focus===slot;
+    return [prop.name,formatted(prop),blend(hue,'#493567',brightness/100),focused||held,'slot'];
   }
   const item = state.page*9+slot;
-  const list = state.mode==='stack'?blocks:state.mode==='fixtures'?fixtures:[];
-  const selected = list[item] && (state.mode==='stack'?state.block:state.fixture)===item;
-  return [list[item]||'—',list[item]?String(item+1):'',selected?colors.mint:list[item]?(shifted()?'#a47556':colors.green):colors.dim,Boolean(selected),'slot'];
+  const node = state.mode==='stack'?flatten()[item]?.node:null;
+  const label = node?.name || (state.mode==='fixtures'?fixtures[item]:null);
+  const selected = node ? node===state.node : state.mode==='fixtures'&&item===state.fixture;
+  return [label||'—',label&&selected?'Selected':label?String(item+1):'',label&&selected?colors.mint:label?(shifted()?'#a47556':colors.green):colors.dim,Boolean(label&&selected),label?'slot':'empty'];
 }
 
+function authorPadInfo(index) {
+  if (index===2) return ['Back','',colors.green,false,'control'];
+  if (index===10) return ['Properties','',state.author==='properties'?colors.mint:colors.violet,state.author==='properties','control'];
+  if (index===0||index===8) {
+    if (state.author!=='graph') return ['—','',colors.dim,false,'empty'];
+    const modifier = index===0?'edit':'remove';
+    const active = state.modifier===modifier;
+    return [index===0?'Edit':'Remove','Hold + cross',active?colors.amber:index===0?colors.violet:colors.red,active,'control'];
+  }
+  const direction = directions[index];
+  let label;
+  if (state.author==='picker') label = {up:'Previous block',down:'Next block',left:'Prev category',right:'Next category',center:'Insert'}[direction];
+  else if (state.author==='properties') label = {left:'Prev property',right:'Next property',up:'Increase',down:'Decrease',center:'Map to pad'}[direction];
+  else if (state.modifier==='edit') label = operationNames[operation[direction]];
+  else if (state.modifier==='remove') label = direction==='center'?'Remove block':'—';
+  else label = {up:'Input',down:'Parent',left:'Left sibling',right:'Right sibling',center:state.node.name}[direction];
+  return [label,directionLabels[direction],label==='—'?colors.dim:direction==='center'?colors.mint:colors.green,direction==='center',label==='—'?'empty':'slot'];
+}
+
+function refreshTargets() {
+  const select = $('target');
+  const selected = select.value;
+  const ids = [...new Set(flatten().flatMap(({node})=>node.props))].sort((a,b)=>a-b);
+  if (ids.join(',')===select.dataset.ids) return;
+  select.dataset.ids = ids.join(',');
+  select.replaceChildren(...ids.map(id=>new Option(properties[id].label,id)));
+  if (ids.includes(Number(selected))) select.value = selected;
+}
+
+function renderAuthor() {
+  const list = $('author-list');
+  const picker = state.picker;
+  const rows = state.author==='picker'
+    ? catalog[picker.category].blocks.map(([name],index)=>[name,index===picker.item,0,()=>{picker.item=index;render();}])
+    : state.author==='properties'
+      ? state.node.props.map((id,index)=>[properties[id].name+' · '+formatted(properties[id]),index===state.property,0,()=>{state.property=index;render();}])
+      : flatten().map(({node,depth})=>[node.name,node===state.node,depth,()=>{chooseNode(node);render();}]);
+  $('author-title').textContent = state.author==='picker'?'Choose a block':state.author==='properties'?'Properties':'Stack';
+  $('author-scope').textContent = picker ? catalog[picker.category].name+' · '+operationNames[picker.type] : '';
+  list.replaceChildren(...rows.map(([name,active,depth,action])=>{
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.style.paddingLeft = 9+depth*14+'px';
+    button.textContent = (depth?'↳ ':'')+name;
+    button.setAttribute('aria-current',String(active));
+    button.addEventListener('click',action);
+    item.append(button);
+    return item;
+  }));
+}
 function blend(from,to,fraction) {
   return '#'+[1,3,5].map(index=>{
     const start = parseInt(from.slice(index,index+2),16);
@@ -232,15 +474,20 @@ function render() {
     if (index===12) button.setAttribute('aria-pressed',shifted());
   }
   const params = state.mode==='parameters';
+  const author = state.mode==='author';
   const prop = mapped(activeSlot()??state.focus);
   $('mode-name').textContent = modeLabels[state.mode];
   $('fixture').textContent = fixtures[state.fixture];
   $('page').textContent = state.mode==='stack'?'Page '+(state.page+1)+' / '+pages():'';
   $('selection').textContent = params ? (prop?prop.label:'Choose a mapped pad') :
-    state.mode==='stack'?blocks[state.block]:state.mode==='fixtures'?fixtures[state.fixture]:'Transport controls';
+    author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:'Transport controls';
   $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
-    state.mode==='stack'?'Select a block. Page shows more of the stack.':state.mode==='fixtures'?'Select the active fixture.':'Record starts a demo take. Shift + Record adds a marker.';
+    author ? ({graph:'Use the cross to navigate. Hold Edit and press a direction or the center. On screen, tap Edit to latch it.',picker:'Left and right browse categories. Up and down browse blocks. Press the center to choose.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
+    state.mode==='stack'?'Select a block. Tap PAD 16 to author.':state.mode==='fixtures'?'Select the active fixture.':'Record starts a demo take. Shift + Record adds a marker.';
   $('parameter-panel').hidden = !params;
+  $('author-panel').hidden = !author;
+  if (author) renderAuthor();
+  if (params) refreshTargets();
   $('map').setAttribute('aria-pressed',state.mapNext);
   $('map').textContent = state.mapNext?'Cancel mapping':'Map next pad';
   $('hold').disabled = state.latched===null && !mapped(state.focus);
@@ -250,18 +497,22 @@ function render() {
   $('expression').disabled = $('pitch').disabled = activeSlot()===null || !prop;
   $('value').textContent = prop?formatted(prop):'';
   if (prop) $('expression').value = Math.round(pct(prop)*127);
-  $('legend').innerHTML = params
-    ? '<span style="--key:#58635d">Unmapped</span><span style="--key:#b79ef3">Mapped · brightness follows value</span><span style="--key:#72dec2">Held</span>'
-    : '<span style="--key:#72dec2">Selected</span><span style="--key:#426d60">Available</span><span style="--key:#58635d">Empty</span>';
+  $('legend').innerHTML = author ? '' : params
+    ? '<span style="--key:#35463d">Unmapped</span><span style="--key:#b79ef3">Mapped · brightness follows value</span><span style="--key:#72dec2">Held</span>'
+    : '<span style="--key:#72dec2">Selected</span><span style="--key:#4c907b">Available</span><span style="--key:#35463d">Empty</span>';
   renderTake();
 }
 
 function setValue(fraction) {
   const prop = mapped(activeSlot());
   if (!prop) return;
+  changeProperty(prop,fraction);
+  render();
+}
+
+function changeProperty(prop,fraction) {
   const raw = prop.min+Math.max(0,Math.min(1,fraction))*(prop.max-prop.min);
   prop.value = prop.choices ? Math.round(raw) : raw;
-  render();
 }
 
 for (const [index,number] of printed.entries()) {
@@ -278,7 +529,7 @@ for (const [index,number] of printed.entries()) {
   button.addEventListener('click',event=>{if (event.detail===0) {press(index);release(index);}});
   $('pads').append(button);
 }
-for (const [index,prop] of properties.entries()) $('target').append(new Option(prop.label,index));
+refreshTargets();
 $('map').onclick = () => {state.mapNext=!state.mapNext; report(state.mapNext?'Choose the destination Pocket pad.':'Mapping canceled.'); render();};
 $('hold').onclick = () => {state.latched=state.latched===null?state.focus:null; render();};
 $('clear').onclick = () => {state.bindings.delete(state.focus); state.latched=null; report('Mapping cleared.'); render();};
@@ -303,7 +554,8 @@ render();
 
 if (typeof pocketAccess !== 'undefined') {
   $('usb').hidden = false;
-  const client = crypto.randomUUID();
+  const client = sessionStorage.getItem('pocket-demo-client') || crypto.randomUUID();
+  sessionStorage.setItem('pocket-demo-client',client);
   let enabled = false;
   let request = Promise.resolve();
   let next;
