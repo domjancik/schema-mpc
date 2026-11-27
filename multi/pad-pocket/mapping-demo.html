@@ -129,6 +129,7 @@
       </div>
       <div class="section" id="author-panel" hidden>
         <div class="row"><h2 id="author-title"></h2><small id="author-scope"></small></div>
+        <small id="author-destination" hidden></small>
         <div id="stack-viewport"><svg id="stack-grid" aria-label="Schéma stack grid"></svg></div>
         <ul class="author-list" id="author-list"></ul>
       </div>
@@ -172,9 +173,20 @@ const properties = [
   {label:'LFO · Waveform',name:'Waveform',min:0,max:2,value:0,choices:['Sine','Triangle','Sawtooth']}
 ];
 const catalog = [
-  {name:'Create',blocks:[['Tap 1',['Slot',1,8,1]],['LFO',['Period',.1,8,2,' s'],['Waveform',0,2,0,'',['Sine','Triangle','Sawtooth']]],['Color',['Intensity',0,1,1]],['Macro',['Lane',1,8,1]]]},
-  {name:'Modify',blocks:[['Dim',['Amount',0,1,.35]],['Gain',['Gain',0,2,1]],['AttackDecay',['Attack',0,3,.4,' s'],['Decay',0,3,.7,' s']],['Running Map',['Amount',0,1,1]],['Clamp',['Maximum',0,1,1]]]},
-  {name:'Combine',blocks:[['Multiply',['Amount',0,1,1]],['Add',['Gain',0,2,1]]]}
+  {name:'Create',color:'#77a394',blocks:[
+    ['Tap 1','Audio',['Slot',1,8,1]],['LFO','Timing',['Period',.1,8,2,' s'],['Waveform',0,2,0,'',['Sine','Triangle','Sawtooth']]],
+    ['Color','Color',['Intensity',0,1,1]],['Macro','Automation',['Lane',1,8,1]],
+    ['Peak Power','Audio',['Slot',1,8,1]],['RMS','Audio',['Slot',1,8,1]],
+    ['Constant value','Value',['Value',0,1,1]],['Clock','Timing'],['MIDI Velocity','MIDI'],['Fixture reference','Reference']
+  ]},
+  {name:'Modify',color:'#a58abb',blocks:[
+    ['Dim','Color',['Amount',0,1,.35]],['Gain','Value',['Gain',0,2,1]],
+    ['AttackDecay','Timing',['Attack',0,3,.4,' s'],['Decay',0,3,.7,' s']],
+    ['Running Map','Value',['Amount',0,1,1]],['Clamp','Value',['Maximum',0,1,1]],
+    ['Invert color','Color'],['Steps','Value',['Count',1,16,4]],['Sample and hold','Timing']
+  ]},
+  {name:'Combine',color:'#6a9da2',blocks:[['Multiply','Value',['Amount',0,1,1]],['Add','Value',['Gain',0,2,1]],['Crossfade','Value',['Fader',0,1,0]]]},
+  {name:'Other',color:'#a6ac87',blocks:[['Value to Color','Color'],['Manual filter','Utility'],['Merge','Utility'],['Spatial distance','Spatial']]}
 ];
 let nextBlockId = 1;
 const children = (name, children=[], props=[]) => ({id:nextBlockId++,name,children,props});
@@ -379,7 +391,7 @@ function backToProperties() {
 }
 
 const directions = {1:'up',4:'left',5:'center',6:'right',9:'down'};
-const pickerCategories = [0,1,2];
+const pickerCategories = [0,1,2,3];
 const pickerChoices = [4,5,6,8,9,10];
 const directionLabels = {up:'↑',left:'←',center:'●',right:'→',down:'↓'};
 const operation = {up:'input',down:'wrap',left:'before',right:'after',center:'exchange'};
@@ -431,8 +443,8 @@ function clearNodeBindings(node) {
 }
 
 function applyBlock() {
-  const {type,category,item,target,input} = state.picker;
-  const [name,...fields] = catalog[category].blocks[item];
+  const {type,item,target,input} = state.picker;
+  const [name,,...fields] = item;
   const old = nodeById(target);
   const parent = parentOf(old);
   const position = parent?.children.indexOf(old);
@@ -487,22 +499,46 @@ function backAuthor() {
   }
 }
 
-function authorPad(index) {
-  if (index===13) {undoAuthor();return;}
-  if (state.author==='picker') {
-    if (index===14) {backAuthor();return;}
-    const category = pickerCategories.indexOf(index);
-    if (category>=0) {
-      Object.assign(state.picker,{category,item:0});
-      return;
-    }
-    const item = pickerChoices.indexOf(index);
-    if (item>=0&&catalog[state.picker.category].blocks[item]) {
-      state.picker.item = item;
-      applyBlock();
-    }
+function pickerItems(picker=state.picker) {
+  const blocks = catalog[picker.category].blocks;
+  if (picker.filter) return ['All',...new Set(blocks.map(([,domain])=>domain))].map(domain=>[domain]);
+  return picker.domain==='All'?blocks:blocks.filter(([,domain])=>domain===picker.domain);
+}
+
+function choosePickerItem(item) {
+  const picker = state.picker;
+  if (picker.filter) Object.assign(picker,{domain:item[0],filter:false,page:0});
+  else {picker.item=item;applyBlock();}
+}
+
+function blockPickerPad(index) {
+  const picker = state.picker;
+  if (index===14) {
+    if (picker.filter) Object.assign(picker,{filter:false,page:0});
+    else backAuthor();
     return;
   }
+  const category = pickerCategories.indexOf(index);
+  if (category>=0) {
+    Object.assign(picker,{category,domain:'All',filter:false,page:0});
+    return;
+  }
+  if (index===7) {
+    Object.assign(picker,{filter:!picker.filter,page:0});
+    return;
+  }
+  if (index===15) {
+    const pages = Math.max(1,Math.ceil(pickerItems().length/pickerChoices.length));
+    picker.page = (picker.page+(shifted()?-1:1)+pages)%pages;
+    return;
+  }
+  const offset = pickerChoices.indexOf(index);
+  const item = offset>=0&&pickerItems()[picker.page*pickerChoices.length+offset];
+  if (item) choosePickerItem(item);
+}
+
+function authorPad(index) {
+  if (index===13) {undoAuthor();return;}
   if (index===2||index===14) {backAuthor();return;}
   if (index===10) {
     if (state.author==='properties') {backAuthor();return;}
@@ -546,7 +582,7 @@ function authorPad(index) {
     if (state.node===state.root&&(direction==='left'||direction==='right')) {report('The root has no sibling slots.');return;}
     const destination = grid.destination(state.root,state.cursor,direction==='down');
     state.picker = {type:operation[direction],target: ['up','down'].includes(direction)?destination.target:slot.nodeId,
-      input:slot.index,category:direction==='up'?0:1,item:0};
+      input:slot.index,category:direction==='up'?0:1,domain:'All',filter:false,page:0};
     Object.assign(state,{author:'picker',modifier:null});
     return;
   }
@@ -581,6 +617,8 @@ function press(index, physical=false) {
     if (physical) state.hardwareShift = true;
     else state.shift = !state.shift;
     report(shifted() ? 'Shift on.' : 'Shift off.');
+  } else if (state.author==='picker') {
+    blockPickerPad(index);
   } else if (index === 13 || index === 14) {
     if (state.mode==='author') authorPad(index);
     if (state.mode==='recorder') index===13?record():stop();
@@ -633,6 +671,7 @@ function release(index, physical=false) {
 
 function padInfo(index) {
   if (index === 12) return ['Shift','Tap to latch',shifted()?colors.amber:'#786849',shifted(),'control'];
+  if (state.author==='picker') return pickerPadInfo(index);
   if (state.mode==='author' && index===13) return ['Undo','',state.undo.length?colors.amber:colors.dim,false,state.undo.length?'control':'empty'];
   if (state.mode==='author' && index===14) return ['Back','',colors.green,false,'control'];
   if (state.returnToProperties && index===14) return ['Back','Properties',modeColors.author,false,'control'];
@@ -678,16 +717,25 @@ function padInfo(index) {
   return [label||'—',label&&selected?'Selected':label?String(item+1):'',label&&selected?accent:label?(shifted()?'#a47556':blend(accent,colors.dim,.54)):colors.dim,Boolean(label&&selected),label?'slot':'empty'];
 }
 
-function authorPadInfo(index) {
-  if (state.author==='picker') {
-    const category = pickerCategories.indexOf(index);
-    if (category>=0) {
-      const active = category===state.picker.category;
-      return [catalog[category].name,active?'Selected':'Category',active?modeColors.author:blend(modeColors.author,colors.dim,.54),active,'slot'];
-    }
-    const block = catalog[state.picker.category].blocks[pickerChoices.indexOf(index)];
-    return block?[block[0],'Add',colors.violet,false,'slot']:['—','',colors.dim,false,'empty'];
+function pickerPadInfo(index) {
+  const picker = state.picker;
+  const category = pickerCategories.indexOf(index);
+  if (category>=0) {
+    const active = category===picker.category;
+    const family = catalog[category];
+    return [family.name,active?'Selected':'Category',active?family.color:blend(family.color,colors.dim,.54),active,'slot'];
   }
+  if (index===7) return ['Subcategories',picker.filter?'Choose one':picker.domain,modeColors.author,picker.filter,'control'];
+  if (index===14) return [picker.filter?'Back':'Cancel','',colors.green,false,'control'];
+  if (index===15&&pickerItems().length>pickerChoices.length) {
+    return [shifted()?'Page back':'Page','',colors.violet,false,'control'];
+  }
+  const offset = pickerChoices.indexOf(index);
+  const item = offset>=0&&pickerItems()[picker.page*pickerChoices.length+offset];
+  return item?[item[0],picker.filter?'Filter':'Choose',colors.violet,false,'slot']:['—','',colors.dim,false,'empty'];
+}
+
+function authorPadInfo(index) {
   if (index===2) return ['Back','',colors.green,false,'control'];
   if (index===10) return ['Properties','',state.author==='properties'?colors.mint:colors.violet,state.author==='properties','control'];
   if (index===0||index===8) {
@@ -788,19 +836,25 @@ function renderGrid() {
 function renderAuthor() {
   const list = $('author-list');
   const picker = state.picker;
-  const rows = state.author==='picker'
-    ? catalog[picker.category].blocks.map(([name],index)=>[
-      'PAD '+printed[pickerChoices[index]]+' · '+name,false,0,()=>{picker.item=index;applyBlock();render();}
+  const items = picker ? pickerItems(picker) : [];
+  const first = picker ? picker.page*pickerChoices.length : 0;
+  const rows = picker
+    ? items.slice(first,first+pickerChoices.length).map((item,index)=>[
+      'PAD '+printed[pickerChoices[index]]+' · '+item[0],false,0,()=>{choosePickerItem(item);render();}
     ])
     : state.author==='properties'
       ? state.node.props.map((id,index)=>[properties[id].name+' · '+formatted(properties[id]),index===state.property,0,()=>{state.property=index;render();}])
       : [];
-  $('author-title').textContent = state.author==='picker'?'Choose a block':state.author==='properties'?'Properties':'Stack';
+  $('author-title').textContent = picker ? (picker.filter?'Choose a subcategory':'Choose a block') :
+    state.author==='properties'?'Properties':'Stack';
   const target = cursorTarget();
   const slot = !target ? 'Empty grid cell' : target.childId
     ? 'Input '+(target.index+1)+' · '+nodeById(target.childId).name : 'Append input';
-  $('author-scope').textContent = picker ? catalog[picker.category].name+' · '+operationNames[picker.type]+
-    (picker.type==='input'?' · '+slot:'') : slot;
+  $('author-scope').textContent = picker ? catalog[picker.category].name+' / '+picker.domain+
+    ' · '+(picker.page+1)+' / '+Math.max(1,Math.ceil(items.length/pickerChoices.length)) : slot;
+  $('author-destination').hidden = !picker;
+  $('author-destination').textContent = picker ? operationNames[picker.type]+' · '+
+    (picker.type==='input'?slot:nodeById(picker.target)?.name) : '';
   renderGrid();
   list.replaceChildren(...rows.map(([name,active,depth,action])=>{
     const item = document.createElement('li');
@@ -832,7 +886,7 @@ function renderTake() {
 
 function pocketAction() {
   if (state.mode==='author') {
-    if (state.author==='picker') return 'Tap a block pad';
+    if (state.author==='picker') return state.picker.filter ? 'Tap a subcategory' : 'Tap a block pad';
     if (state.author==='properties') return 'Center · Map to pad';
     if (state.modifier==='remove') return 'Center · Remove block';
     if (state.modifier==='edit') return 'Up · Add input';
@@ -923,7 +977,10 @@ function render() {
   $('selection').textContent = params ? (prop?prop.label:'Choose a mapped pad') :
     author||state.mode==='stack'?state.node.name:state.mode==='fixtures'?fixtures[state.fixture]:showingLooks?'Capture and recall':'Transport controls';
   $('hint').textContent = params ? 'Hold a pad with 1–9, or use the Hold button to try the MiniLab strips with a mouse.' :
-    author ? ({graph:'The cross moves one grid cell. Hold Edit + Up to insert at the highlighted input.',picker:'Choose a category on the top row. Tap a lit block pad to confirm. PAD 3 cancels.',properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
+    author ? ({graph:'The cross moves one grid cell. Hold Edit + Up to insert at the highlighted input.',
+      picker:state.picker?.filter?'Tap a subcategory or All. PAD 3 goes back.':
+        'Top row · Categories. PAD 12 · Subcategories. Tap a block to confirm.',
+      properties:'Left and right select a property. Press the center to map it to a pad.'})[state.author] :
     state.mode==='stack'?'Select a block. Shift + PAD 16 opens Author.':state.mode==='fixtures'?'Select the active fixture. Shift + PAD 12 opens Looks.':
     showingLooks?'Tap a slot to recall. Hold Shift and tap an empty slot to capture.':'Record starts a demo take. Shift + Record adds a marker.';
   $('parameter-panel').hidden = !params;
