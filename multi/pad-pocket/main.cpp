@@ -3,6 +3,7 @@
 #include "map.h"
 #include "../../live-recorder/mpc-plugin/src/RecorderWire.h"
 #include <charconv>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -48,6 +49,7 @@ struct Options {
     bool list = false;
     bool compact = false;
     bool feedback = false;
+    bool nativePads = false;
     int channel = 10;
     int pages = 4;
     int client = -1;
@@ -71,6 +73,10 @@ Options options(int argc, char** argv) {
         }
         if (flag == "--feedback-json") {
             result.feedback = true;
+            continue;
+        }
+        if (flag == "--native-pads") {
+            result.nativePads = true;
             continue;
         }
         if (++i == argc) throw std::runtime_error("Option requires an argument");
@@ -123,6 +129,8 @@ Options options(int argc, char** argv) {
         throw std::runtime_error("Recorder control requires a live ALSA source");
     if (result.editor && result.client < 0)
         throw std::runtime_error("Editor control requires a live ALSA source");
+    if (result.nativePads && result.editor != Editor::Session)
+        throw std::runtime_error("--native-pads requires --editor session");
     if (result.miniClient >= 0 && (result.client < 0 || result.editor != Editor::Session ||
         (result.client == result.miniClient && result.port == result.miniPort)))
         throw std::runtime_error("MiniLab requires a separate port and the Session editor");
@@ -175,18 +183,19 @@ public:
     }
     ~RecorderRemote() { close(socket_); }
 
-    void accept(Action action) {
+    bool accept(Action action) {
         recorder::Command command;
         switch (action) {
             case Action::Record: command = recorder::Command::Start; break;
             case Action::Stop: command = recorder::Command::Stop; break;
             case Action::Mark: command = recorder::Command::Mark; break;
-            default: return;
+            default: return false;
         }
         if (++id_ == 0) ++id_;
         const auto request = recorder::makeRequest(command, id_, token_);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(200);
         const char* status = "timeout";
+        bool accepted = false;
         if (send(socket_, request.data(), request.size(), 0) != static_cast<ssize_t>(request.size())) {
             status = "unreachable";
         } else {
@@ -204,12 +213,14 @@ public:
                 recorder::Response response{};
                 if (count > 0 && recorder::decodeResponse(buffer.data(), count, command, id_, response)) {
                     status = response.code == 0 ? "accepted" : response.code == 1 ? "unavailable" : "busy";
+                    accepted = response.code == 0;
                     break;
                 }
             }
         }
         std::cout << "{\"recorder\":\"" << actions[static_cast<int>(action)]
                   << "\",\"status\":\"" << status << "\"}\n" << std::flush;
+        return accepted;
     }
 };
 #endif
@@ -245,7 +256,7 @@ int main(int argc, char** argv) {
                       << "--list | --source CLIENT:PORT [--alsa-device default]\n"
                       << "--layout 3x4|3x3 --mode stack|fixtures|recorder|parameters --pages COUNT\n"
                       << "--channel 1..16|any --notes TOP-TO-BOTTOM CSV --feedback-json\n"
-                      << "Optional live editor: --editor session|audio [--minilab CLIENT:PORT]\n"
+                      << "Optional live editor: --editor session|audio [--minilab CLIENT:PORT] [--native-pads]\n"
                       << "Optional live recorder: --recorder-ip ADDRESS --recorder-token-file FILE\n";
             return 0;
         }
@@ -299,13 +310,38 @@ int main(int argc, char** argv) {
                 }
                 if (remote) remote->accept(event.action);
             };
-            if (flags.mode == Mode::Parameters)
+            if (!flags.nativePads && flags.mode == Mode::Parameters)
                 emit({Action::Mode, Mode::Parameters, 0, -1, -1, false});
+            std::chrono::steady_clock::time_point nextPulse{};
+            EditorReceiver recorderCommands(Editor::Recorder);
             alsa.listen(flags.client, flags.port, flags.miniClient, flags.miniPort, [&](int channel, int note, bool pressed) {
-                if (const auto event = map.note(channel, note, pressed)) emit(*event);
+                if (flags.nativePads) {
+                    if (flags.channel && channel != flags.channel) return;
+                    const auto pad = std::find(flags.notes.begin(), flags.notes.end(), note);
+                    if (pad != flags.notes.end())
+                        editor->send({SelectionKind::Pad, static_cast<unsigned char>(pad-flags.notes.begin()), pressed});
+                } else if (const auto event = map.note(channel, note, pressed)) emit(*event);
             }, [&](int cc, int value) {
-                if (const auto event = cc < 0 ? map.pitch(value) : map.expression(cc, value)) emit(*event);
-            }, [&] { emit(map.reset()); });
+                if (flags.nativePads) {
+                    if (cc < 0 && std::abs(value) >= 256) editor->send({SelectionKind::Relative, 0, value});
+                    if (cc == 1 || cc == 11) editor->send({SelectionKind::Absolute, 0, value});
+                } else if (const auto event = cc < 0 ? map.pitch(value) : map.expression(cc, value)) emit(*event);
+            }, [&] {
+                if (flags.nativePads) editor->send({SelectionKind::Gone, 0});
+                else emit(map.reset());
+            }, [&] {
+                const auto now = std::chrono::steady_clock::now();
+                recorderCommands.poll(flags.nativePads && bool(remote), now, [&](Selection event) {
+                    if (event.kind != SelectionKind::RecorderCommand) return;
+                    constexpr Action controls[] = {Action::Record, Action::Stop, Action::Mark};
+                    const bool accepted = remote->accept(controls[event.slot]);
+                    editor->send({SelectionKind::RecorderReply, event.slot, accepted});
+                });
+                if (flags.nativePads && now >= nextPulse) {
+                    editor->send({SelectionKind::Present, 0, bool(remote)});
+                    nextPulse = now + std::chrono::milliseconds(500);
+                }
+            });
 #else
             throw std::runtime_error("Live MIDI requires a Linux ALSA sequencer");
 #endif

@@ -23,6 +23,11 @@ try {
     & multi/session_test.exe
     & $zig c++ -std=c++17 multi/usb_dmx_output_test.cpp -o .build/usb-dmx-output-test.exe
     & .build/usb-dmx-output-test.exe
+    foreach ($test in @('native_controls_test', 'editor_selection_test')) {
+        & $zig c++ -std=c++17 -UNDEBUG "multi/pad-pocket/$test.cpp" -o ".build/$test.exe"
+        & ".build/$test.exe"
+    }
+    & $zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 '-std=c++17' -O2 multi/pad-pocket/main.cpp -ldl -o .build/schema-pad-pocket
     & $Python sdk/tools/build.py multi/plugin --target arm32 --no-validate --zig $zig
     $package = Get-ChildItem multi/plugin/build -Directory -Filter 'Schema Lab*' |
         Select-Object -First 1 -ExpandProperty FullName

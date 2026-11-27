@@ -2,7 +2,23 @@
 
 This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON lines. It accepts one explicit ALSA source, independent of MPC MIDI track routing. It can send navigation to a stopped Session Master or Audio Stack over a local socket. Recorder commands can optionally go straight to the Schéma desktop recorder.
 
-## Pad map
+## Session 0.1.57 native controls
+
+Open the Session Master, press its Session soft key again for **Pocket**, and enable **Pocket control**. The Pocket page shows the sixteen actions in physical order. Connected Session, Stack, Scene and Patch views show a smaller 4×4 guide. The Stack cursor appears while the controller is in Author and disappears on touch authoring, transport start, or controller disconnect.
+
+| Right-column key | Tap | Hold Shift while tapping |
+| --- | --- | --- |
+| PAD 16 | Stack | Author |
+| PAD 12 | Fixtures | Looks |
+| PAD 8 | Parameters | Recorder |
+
+Hold PAD 1 for Shift. In Author, use the directional cross to traverse the native grid. Hold PAD 13 and press a direction to add at an input, wrap below, or insert before or after a sibling. Edit + center exchanges the block. Hold PAD 5 + center to remove a block and keep its inputs. PAD 2 undoes the last structural edit. PAD 7 opens Properties. Select a property with Left/Right, adjust it with Up/Down, and press center to map it. PAD 3 returns from the mapping bank to Properties.
+
+In Fixtures, Shift-tap fixtures to mark multiple capture or apply destinations. Shift + PAD 3 clears those marks. In Looks, PAD 2 switches between Look and Stack preset capture. Shift + a slot saves it, twice for a replacement. An ordinary slot press recalls it. PAD 3 undoes the last recall while its graph revision is current. Native slots store layer-one content and the captured source Tap values. Native saves retain both slots and parameter bindings in the MPC project.
+
+Launch the bridge with `SCHEMA_POCKET_MINILAB=1 sh run-pocket.sh ./schema-pad-pocket --editor session --native-pads`. Add the existing recorder IP and token-file flags to expose Record, Stop and Shift + Record for markers. The native guide reflects the active controller mode. The Windows USB demo can drive the controller LEDs. The Key 37 bridge currently uses MIDI input without hardware LED writes.
+
+## Legacy pad map
 
 The grid is three rows high and four columns wide by default. In 3×3 mode, the right column switches modes.
 
@@ -96,4 +112,4 @@ From Author, **PAD 7** opens Properties. Use left or right to choose one. Press 
 
 **Shift + PAD 12** opens Looks. Tap a saved slot to recall it or Shift-tap an empty slot to capture. For an occupied slot, repeat the Shift-tap to confirm replacement. A Stack preset can be previewed and applied to checked fixtures, with a destination layer and Tap policy. **Assign to pad** saves those destinations with the shortcut. **PAD 2** undoes the last Apply. The library and assignments persist locally in the demo browser.
 
-`--feedback-json` publishes the desired 16 pad colors and updates Shift, selection and mode state. These colors describe controller intent. The stock Pocket manual documents static RGB setup in MIDI Suite. There is currently no verified stock Pocket runtime RGB command in this prototype. Community source distinguishes the Pocket SK16 hardware from the full-size SMC-PAD. The listener sends no MIDI or SysEx to either model. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)
+`--feedback-json` publishes the legacy listener's desired 16 pad colors. The Windows USB demo uses the Pocket SK16 live editor protocol and restores its original RGB values. Key 37 Bluetooth hardware output remains open. [Pocket user manual](https://manualf.oss-cn-hongkong.aliyuncs.com/manual/MIDI-KEYBOARD/SMC-PAD-POCKET.pdf) · [Community Pocket SK16 project](https://github.com/DRCRecoveryData/open-smc-pad-pocket)

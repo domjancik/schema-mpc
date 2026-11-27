@@ -27,6 +27,16 @@ int main() {
     assert(!Selection::decode(badEdit.data(), badEdit.size()));
     badEdit = Selection{SelectionKind::Hold, 12}.encodeEdit();
     assert(!Selection::decode(badEdit.data(), badEdit.size()));
+    const auto physicalPad = Selection{SelectionKind::Pad, 15, 1}.encodeEdit();
+    assert(Selection::decode(physicalPad.data(), physicalPad.size())->value == 1);
+    badEdit = Selection{SelectionKind::Pad, 16, 1}.encodeEdit();
+    assert(!Selection::decode(badEdit.data(), badEdit.size()));
+    const auto ready = Selection{SelectionKind::Present, 0, 1}.encodeEdit();
+    assert(Selection::decode(ready.data(), ready.size())->value == 1);
+    const auto recorder = Selection{SelectionKind::RecorderReply, 2, 1}.encodeEdit();
+    assert(Selection::decode(recorder.data(), recorder.size())->value == 1);
+    badEdit = Selection{SelectionKind::RecorderCommand, 3}.encodeEdit();
+    assert(!Selection::decode(badEdit.data(), badEdit.size()));
 
     const auto clamped = [](int slot) { return slot > 2 ? 12 : 8 + slot * 2; };
     assert(unclampedSelection(-1, clamped) == -1);

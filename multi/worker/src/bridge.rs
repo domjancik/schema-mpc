@@ -1,4 +1,4 @@
-use crate::{ClockInput, Result, Session, CHANNELS, DEFAULT_ARTNET_TARGET, EXPORT_NAMES, MACRO_NAMES, METERS, MIDI_INPUT_NAMES};
+use crate::{ClockInput, Result, Session, CHANNELS, EXPORT_NAMES, MACRO_NAMES, METERS, MIDI_INPUT_NAMES};
 use schema_rs::model::Project;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -55,6 +55,8 @@ impl Shared {
                 Err("The graph revision has changed".into())
             } else if let Some(next) = live.revision().checked_add(1) {
                 pending.session.revision = next;
+                pending.session.pocket_looks = std::mem::take(&mut live.pocket_looks);
+                pending.session.pocket = std::mem::take(&mut live.pocket);
                 *live = pending.session;
                 self.web_changed.store(true, Ordering::Release);
                 Ok(next)
@@ -73,10 +75,7 @@ impl Shared {
 
     fn restore(&self, bytes: &[u8], legacy: bool) -> Result<()> {
         let mut replacement = Session::new()?;
-        let mut project: Project = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
-        // Older builds routed solely through Content/target.txt.
-        if legacy { project.output.target = DEFAULT_ARTNET_TARGET.into(); }
-        replacement.restore(project)?;
+        crate::pocket_looks::Looks::decode(bytes, &mut replacement, legacy)?;
         let mut current = self.session.lock().unwrap();
         replacement.revision = current.revision().checked_add(1).ok_or("Revision limit was reached")?;
         *current = replacement;
@@ -112,8 +111,8 @@ pub unsafe extern "C" fn schema_session_write_state(
     handle: *const Handle, destination: *mut u8, capacity: usize,
 ) -> usize {
     let Some(handle) = handle.as_ref() else { return 0 };
-    let (_, project) = handle.shared.state();
-    let Ok(bytes) = serde_json::to_vec(&project) else { return 0 };
+    let Ok(bytes) = handle.shared.with_session(|session| session.pocket_looks.encode(session.document(), &session.pocket))
+        else { return 0 };
     if destination.is_null() || bytes.len() > capacity || bytes.len() > MAX_STATE {
         return 0;
     }

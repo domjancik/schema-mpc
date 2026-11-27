@@ -313,8 +313,14 @@ impl Session {
             let parent = tree[ancestor].parent?;
             ancestor = tree.iter().position(|row| std::ptr::eq(row.node, parent))?;
         };
-        let left = selection.column.min(cards[0].width.saturating_sub(columns));
-        let bottom = selection.depth.saturating_sub(rows - 1);
+        let mut left = selection.column.min(cards[0].width.saturating_sub(columns));
+        let mut bottom = selection.depth.saturating_sub(rows - 1);
+        if let Some((owner, x, depth)) = self.pocket_cursor {
+            if owner == fixture {
+                left = left.max(x.saturating_sub(columns - 1)).min(x);
+                bottom = bottom.max(depth.saturating_sub(rows - 1)).min(depth);
+            }
+        }
         Some(GridLayout { cards, selection, left, bottom })
     }
 
@@ -324,6 +330,7 @@ impl Session {
         };
         if self.folded_branches.contains(&(fixture, selection.node.id)) { return 0; }
         let (columns, rows) = view.size();
+        if !(bottom..bottom + rows).contains(&selection.depth) { return 0; }
         let row = bottom + rows - 1 - selection.depth;
         let gap = if selection.node.children.is_empty() {
             2 * selection.column + selection.width
@@ -657,7 +664,7 @@ impl Session {
         rows(&stack.root, None, 0, &mut tree);
         let row = slot(&tree, block).ok_or("Choose a block")?;
         let block = block.min(tree.len() - 1);
-        let node = row.node.id;
+        let mut node = row.node.id;
         if action == 12 {
             let key = behavior()?;
             let mut stack = stack.clone();
@@ -696,7 +703,17 @@ impl Session {
             self.replace(self.revision(), draft)?;
             return Ok(selection);
         }
-        let input_index = if action == 11 { field.min(row.node.children.len()) } else { row.node.children.len() };
+        let input_index = match action {
+            11 => field.min(row.node.children.len()),
+            13 | 14 => {
+                let parent = row.parent.ok_or("The root has no siblings")?;
+                let index = parent.children.iter().position(|candidate| candidate.id == node)
+                    .ok_or("Choose a sibling")?;
+                node = parent.id;
+                index + usize::from(action == 14)
+            }
+            _ => row.node.children.len(),
+        };
         let command = match action {
             0 => {
                 if !value.is_finite() {
@@ -710,7 +727,7 @@ impl Session {
                 };
                 Command::SetProperty { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), value }
             }
-            1 | 11 => Command::AddInput { index: Some(input_index), fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
+            1 | 11 | 13 | 14 => Command::AddInput { index: Some(input_index), fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
             2 | 7 => Command::WrapNode { fixture: fixture_id.clone(), layer: 0, node, behavior: behavior()? },
             3 => Command::DeleteNode { fixture: fixture_id.clone(), layer: 0, node, branch: false },
             8 | 9 if row.node.behavior == "Modify.Value.Clamp" && value.is_finite() => {
@@ -727,7 +744,7 @@ impl Session {
         if let Some(stack) = draft.project().content.get(&fixture_id).and_then(|layers| layers.first()).and_then(Option::as_ref) {
             rows(&stack.root, None, 0, &mut edited);
         }
-        let selection = if matches!(action, 1 | 11) {
+        let selection = if matches!(action, 1 | 11 | 13 | 14) {
             edited.iter().position(|entry| {
                 entry.parent.is_some_and(|parent| parent.id == node &&
                     parent.children.get(input_index).is_some_and(|child| entry.node.id == child.id))
@@ -1069,6 +1086,69 @@ pub unsafe extern "C" fn schema_session_grid_fold(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_nudge(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, direction: f32,
+) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
+        let rows = stack_rows(session, fixture);
+        let Some(node) = slot(&rows, block).map(|row| row.node) else { return false; };
+        let Some(property) = properties(node).nth(field) else { return false; };
+        let value = (property.value + f64::from(direction) * property.step).clamp(property.min, property.max);
+        session.edit_grid_property(fixture, block, field, value as f32, true).is_ok()
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_cursor(
+    handle: *const Handle, fixture: usize, selected: usize, level: u32, action: i32,
+    destination: *mut [usize; 4],
+) {
+    let (Some(handle), Some(result)) = (handle.as_ref(), destination.as_mut()) else { return };
+    *result = [usize::MAX, 0, 0, usize::MAX];
+    handle.shared.with_session(|session| {
+        if action == -2 {
+            session.pocket_cursor = None;
+            return;
+        }
+        let view = GridView::from_level(level);
+        let Some(layout) = session.grid_layout(fixture, selected, view) else { return };
+        let selection = layout.selection;
+        let maximum_x = layout.cards[0].width - 1;
+        let maximum_depth = layout.cards.iter().map(|card| card.depth).max().unwrap_or(0);
+        let (mut column, mut depth) = session.pocket_cursor
+            .filter(|(owner, _, _)| *owner == fixture && action != -1)
+            .map(|(_, column, depth)| (column, depth))
+            .unwrap_or((selection.column, selection.depth));
+        match action {
+            0 => column = column.saturating_sub(1),
+            1 => column += 1,
+            2 => depth += 1,
+            3 => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        column = column.min(maximum_x);
+        depth = depth.min(maximum_depth);
+        let target = layout.cards.iter().find(|card| card.depth == depth &&
+            (card.column..card.column + card.width).contains(&column));
+        if let Some(target) = target.filter(|card| card.block < 64) {
+            result[0] = target.block;
+            result[1] = target.node.children.len();
+            if let Some((index, child)) = layout.cards.iter().filter(|card| card.parent == Some(target.block))
+                .enumerate().find(|(_, child)| (child.column..child.column + child.width).contains(&column)) {
+                result[1] = index;
+                result[3] = child.block;
+            }
+        }
+        session.pocket_cursor = Some((fixture, column, depth));
+        let selected = if result[0] == usize::MAX { selected } else { result[0] };
+        if let Some(layout) = session.grid_layout(fixture, selected, view) {
+            let (columns, rows) = view.size();
+            result[2] = 1 + (layout.bottom + rows - 1 - depth) * columns + column - layout.left;
+        }
+    });
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_step(
     handle: *const Handle, fixture: usize, selected: usize, step: i32,
 ) -> usize {
@@ -1116,6 +1196,7 @@ pub unsafe extern "C" fn schema_session_grid_feedback(
     *frames = handle.shared.with_session(|session| session.grid_feedback(fixture, selected, GridView::from_level(level)));
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct PocketTarget {
     fixture: String,
     node: u64,
@@ -1369,6 +1450,33 @@ pub extern "C" fn schema_session_candidate(category: u32, position: f32) -> usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pocket_cursor_crosses_branches_and_yields_the_viewport_on_exit() {
+        use crate::bridge::{schema_session_create, schema_session_destroy};
+        unsafe {
+            let graph = schema_session_create();
+            (*graph).shared.with_session(|session| {
+                let mut project = session.document().clone();
+                let id = project.fixtures[0].id.clone();
+                project.content.get_mut(&id).unwrap()[0] = Some(scenic::parse(
+                    "name: Cursor\nstack:\n  Combine.Add:\n    in:\n      - Modify.Value.Clamp:\n          in:\n            - Create.Value.Constant: {}\n      - Create.Value.Constant: {}\n",
+                ).unwrap());
+                session.replace(0, project).unwrap();
+            });
+            let mut cell = [0_usize; 4];
+            schema_session_pocket_cursor(graph, 0, 1, 0, -1, &mut cell);
+            assert_eq!(cell[0], 1);
+            schema_session_pocket_cursor(graph, 0, 1, 0, 1, &mut cell);
+            assert_eq!(cell[0], 3);
+            schema_session_pocket_cursor(graph, 0, 3, 0, 3, &mut cell);
+            assert_eq!((cell[0], cell[1], cell[3]), (0, 1, 3));
+            schema_session_pocket_cursor(graph, 0, 0, 2, -2, &mut cell);
+            assert_eq!(cell[2], 0);
+            assert!((*graph).shared.with_session(|session| session.pocket_cursor.is_none()));
+            schema_session_destroy(graph);
+        }
+    }
 
     #[test]
     fn folding_hides_only_descendants_and_preserves_native_block_indices() {

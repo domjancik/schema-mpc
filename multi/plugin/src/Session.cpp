@@ -23,6 +23,7 @@
 #include "../../alsa_midi_io.h"
 #include "../../dmx_mirror.h"
 #include "../../pad-pocket/editor_socket_linux.h"
+#include "../../pad-pocket/native_controls.h"
 #include "../../../audio/transport/session_sender_linux.h"
 #include "../../../stack_pad_input.h"
 #include <arpa/inet.h>
@@ -92,6 +93,9 @@ extern "C" bool schema_session_grid_edit_macro(const GraphHandle*, size_t, size_
 extern "C" bool schema_session_pocket_bind(const GraphHandle*, size_t, size_t, size_t, size_t);
 extern "C" bool schema_session_pocket_target(const GraphHandle*, size_t, size_t*, float*);
 extern "C" bool schema_session_pocket_move(const GraphHandle*, size_t, float*, int32_t, bool);
+extern "C" void schema_session_pocket_cursor(const GraphHandle*, size_t, size_t, uint32_t, int32_t, size_t*);
+extern "C" bool schema_session_pocket_nudge(const GraphHandle*, size_t, size_t, size_t, float);
+extern "C" uint32_t schema_session_pocket_look(const GraphHandle*, uint32_t, size_t, size_t, uint8_t);
 extern "C" bool schema_session_grid_set_field(const GraphHandle*, size_t, size_t, size_t, float, bool);
 extern "C" bool schema_session_grid_color(const GraphHandle*, size_t, size_t, size_t, uint32_t*, uint64_t*);
 extern "C" bool schema_session_grid_set_color(const GraphHandle*, size_t, size_t, size_t, uint32_t, uint64_t);
@@ -459,6 +463,16 @@ public:
         }
         addPanelParam(mpc::boolParam("pocket_arm", "Pocket control", false));
         addPanelParam(mpc::boolParam("pocket_learn", "Map next Pocket pad", false));
+        addPanelParam(mpc::boolParam("pocket_connected", "Pocket connected", false));
+        addPanelParam(mpc::intParam("pocket_cursor", "Pocket cursor cell", 0, 42, 0));
+        addPanelParam(mpc::intParam("pocket_accessory_mode", "Pocket accessory mode", 0, 5, 0));
+        addPanelParam(mpc::intParam("pocket_action_text", "Pocket action", 0, 16, 0));
+        for (int pad = 0; pad < 16; ++pad) {
+            const auto suffix = std::to_string(pad + 1);
+            addPanelParam(mpc::intParam(("pocket_rgb_"+suffix).c_str(), ("Pocket color "+suffix).c_str(), 0, 9, 0));
+            addPanelParam(mpc::intParam(("pocket_text_"+suffix).c_str(), ("Pocket short label "+suffix).c_str(), 0, 127, 0));
+            addPanelParam(mpc::intParam(("pocket_full_"+suffix).c_str(), ("Pocket full label "+suffix).c_str(), 0, 127, 0));
+        }
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -546,6 +560,14 @@ public:
         set(PocketArm, 0);
         set(PocketLearn, 0);
         set(PocketMode, 0);
+        set(PocketConnected, 0);
+        set(PocketCursorCell, 0);
+        set(PocketAccessoryMode, 0);
+        set(PocketActionText, 0);
+        for (int pad = 0; pad < 16; ++pad)
+            for (int field = 0; field < 3; ++field)
+                set(PocketControls + pad * 3 + field, 0);
+        pocketClear_.store(true, std::memory_order_release);
         for (int index : {MacroMappingOpen, MacroMappingApply, MacroMappingClear, MacroMappingUndo, MacroMappingCancel})
             set(index, 0);
         for (int index = GridOpenEntry; index <= GridKeyLast; ++index)
@@ -575,6 +597,15 @@ public:
 
     void parameterChanged(int index, float value) override
     {
+        if (index == Block || index == Fixture || index == StackBlockDial || index == StackInputDial ||
+            index == StackFieldDial || index == GridFieldProgress ||
+            index == GridValue || index == GridEnumScrub ||
+            (value >= .5f && (gridCellControl(index) >= 0 ||
+                (index >= OverviewHitFirst && index < OverviewWidthFirst) ||
+                (index >= CompactHitFirst && index < CompactWidthFirst) ||
+                index == GridAdd || index == GridInsert || index == GridExchange || index == GridDelete))) {
+            pocketClear_.store(true, std::memory_order_release);
+        }
 #ifdef SCHEMA_SESSION_ARM
         if (index == SceneDragX || index == SceneDragY) {
             using Clock = std::chrono::steady_clock;
@@ -716,6 +747,19 @@ public:
             return true;
         }
 #ifdef SCHEMA_SESSION_ARM
+        if (index == PocketAccessoryMode || index == PocketActionText ||
+            (index >= PocketControls && index < PocketControls + 48)) {
+            std::scoped_lock lock(pocketLabelMutex_);
+            if (index == PocketAccessoryMode) out = pocketModeLabel_;
+            else if (index == PocketActionText) out = pocketActionLabel_;
+            else {
+                const int field = (index - PocketControls) % 3;
+                if (field != 1 && field != 2) return false;
+                const auto& label = pocketLabels_[(index - PocketControls) / 3];
+                out = field == 2 ? label : shortPocketLabel(label);
+            }
+            return true;
+        }
         if (index == Fixture || index == PatchDraft || index == SceneZoom || index == CurrentDmx ||
             index == PatchModel || index == ModelTitle || index == ModelPage ||
             (index >= ModelRowFirst && index < ModelRowAvailable) ||
@@ -1097,7 +1141,8 @@ private:
            PatchNumberTarget = PatchStepFirst + 4, PatchNumberDisplay,
            PatchNumberOpenFirst, PatchNumberKeyFirst = PatchNumberOpenFirst + 6,
            PatchNumberKeyLast = PatchNumberKeyFirst + 12, PocketMode, PocketFirst,
-           PocketArm = PocketFirst + 12, PocketLearn };
+           PocketArm = PocketFirst + 12, PocketLearn, PocketConnected, PocketCursorCell, PocketAccessoryMode,
+           PocketActionText, PocketControls };
     static constexpr int PocketPads = 12;
     static constexpr int FieldCursorSteps = 208;
     static_assert(GridFieldCursor - GridCardValueFirst == GridCells * CardValueRows);
@@ -1534,6 +1579,7 @@ private:
     {
         int mode = getInt(GridPicker);
         if (control == GridAdd || control == GridInsert || control == GridExchange) {
+            pocketSiblingAction_ = 0;
             if (control == GridAdd && getInt(FoldState) == 2) {
                 schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), true);
                 refreshGridView();
@@ -1577,8 +1623,10 @@ private:
                 }
             } else if (!choosingSubcategory && control >= GridTypeFirst && control <= GridTypeLast) {
                 const auto candidate = gridCandidate(page, control - GridTypeFirst);
+                const auto action = pocketOwnsPicker_ && pocketSiblingAction_ ?
+                    pocketSiblingAction_ : mode == 1 ? 11 : mode == 4 ? 12 : 2;
                 const auto selection = schema_session_edit(graph_, pickerFixture_, pickerBlock_, pickerInput_,
-                                                           candidate, mode == 1 ? 11 : mode == 4 ? 12 : 2, 0, 0);
+                                                           candidate, action, 0, 0);
                 if (selection >= 0) {
                     set(Block, static_cast<float>(selection));
                     notifyHostParameterChanged(Block);
@@ -2562,6 +2610,7 @@ private:
         return sample;
     }
 
+    std::atomic<bool> pocketClear_{false};
 #ifdef SCHEMA_SESSION_ARM
     static constexpr size_t GraphBytes = 256 * 1024;
 
@@ -2652,6 +2701,448 @@ private:
     int pocketHeld_ = -1;
     bool pocketWasArmed_ = false;
     float pocketPosition_ = 0;
+    std::chrono::steady_clock::time_point pocketLastSeen_{};
+    std::chrono::steady_clock::time_point nextPocketLegend_{};
+    pocket::PanelMode pocketMode_ = pocket::PanelMode::Stack;
+    std::array<bool, 16> pocketDown_{};
+    int pocketPage_ = 0;
+    int pocketLastPad_ = -1;
+    std::chrono::steady_clock::time_point pocketLastPress_{};
+    bool pocketProperties_ = false;
+    bool pocketReturn_ = false;
+    bool pocketOwnsPicker_ = false;
+    unsigned pocketSiblingAction_ = 0;
+    bool pocketRecorderConfigured_ = false;
+    std::string pocketRecorderStatus_;
+    pocket::EditorSender pocketRecorder_{pocket::Editor::Recorder};
+    size_t pocketSubcategoryPage_ = 0;
+    uint8_t pocketFixtureMask_ = 0;
+    bool pocketCapturePreset_ = false;
+    int pocketOverwrite_ = -1;
+    std::chrono::steady_clock::time_point pocketOverwriteDeadline_{};
+    std::string pocketLookStatus_;
+    std::array<size_t, 4> pocketCursor_{SIZE_MAX, 0, 0, SIZE_MAX};
+    std::mutex pocketLabelMutex_;
+    std::array<std::string, 16> pocketLabels_{};
+    std::string pocketModeLabel_, pocketActionLabel_;
+
+    static std::string shortPocketLabel(const std::string& label)
+    {
+        const std::pair<const char*,const char*> abbreviations[] = {
+            {"Stack","Stk"},{"Author","Aut"},{"Fixtures","Fix"},{"Parameters","Map"},{"Recorder","Rec"},
+            {"Subcategories","Sub"},{"Modify","Mod"},{"Combine","Cmb"},{"Other","Oth"},{"Properties","Prp"},
+            {"Edit","+"},{"Remove","×"},{"Left","←"},{"Right","→"},{"Up","↑"},{"Down","↓"},
+            {"Back","↶"},{"Cancel","×"},{"Undo","↶"},{"Shift","⇧"},{"Record","●"},{"Stop","■"},
+            {"Page","›"},{"Page back","‹"},{"Marker","⚑"},{"Undo recall","↶"}
+        };
+        for (const auto& [name, shortName] : abbreviations) if (label == name) return shortName;
+        const auto length = std::min<std::size_t>(3, label.find(' '));
+        std::size_t end = 0, glyphs = 0;
+        while (end < label.size() && glyphs < length && label[end] != ' ') {
+            ++end;
+            while (end < label.size() && (static_cast<unsigned char>(label[end]) & 0xc0) == 0x80) ++end;
+            ++glyphs;
+        }
+        return label.substr(0,end);
+    }
+
+    void updatePocketCursor(int action)
+    {
+        schema_session_pocket_cursor(graph_, getInt(Fixture), getInt(Block), getInt(GridOverview), action, pocketCursor_.data());
+        if (pocketCursor_[0] != SIZE_MAX && pocketCursor_[0] != static_cast<size_t>(getInt(Block))) {
+            publishPanel(Block, static_cast<float>(pocketCursor_[0]));
+            refreshBlockLabels();
+        } else refreshGridView();
+        if (pocketCursor_[0] != SIZE_MAX)
+            publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
+        publishPanel(PocketCursorCell, static_cast<float>(pocketCursor_[2]));
+    }
+
+    void leavePocketAuthor()
+    {
+        if (pocketOwnsPicker_) updatePicker(0);
+        pocketOwnsPicker_ = pocketProperties_ = pocketReturn_ = false;
+        if (getInt(PocketCursorCell)) updatePocketCursor(-2);
+        if (pocketMode_ == pocket::PanelMode::Author) pocketMode_ = pocket::PanelMode::Stack;
+    }
+
+    void enterPocketMode(pocket::PanelMode mode)
+    {
+        leavePocketAuthor();
+        leavePocketParameters();
+        pocketMode_ = mode;
+        pocketPage_ = 0;
+        pocketOverwrite_ = -1;
+        pocketLookStatus_.clear();
+        if (mode == pocket::PanelMode::Author) updatePocketCursor(-1);
+        if (mode == pocket::PanelMode::Parameters) {
+            publishPanel(PocketMode, 1);
+            refreshPocketColors();
+        }
+    }
+
+    void runPocketPicker(int pad)
+    {
+        using Action = pocket::PickerAction;
+        const auto action = pocket::pickerPad(pad);
+        const bool filtering = getBool(GridSubcategoryMenu);
+        auto& page = filtering ? subcategoryPage_ : gridCatalogPage_;
+        const size_t items = filtering ? SubcategoryRows : PickerRows;
+        const size_t groupCount = schema_session_grid_subcategory_count(getInt(GridSelectedCategory));
+        switch (action) {
+            case Action::Create: case Action::Modify: case Action::Combine: case Action::Other:
+                pocketSubcategoryPage_ = 0;
+                runPicker(GridCategoryFirst + static_cast<int>(action));
+                break;
+            case Action::Subcategories:
+                pocketSubcategoryPage_ = 0;
+                runPicker(GridSubcategoryToggle);
+                break;
+            case Action::Back: runPicker(GridCancel); break;
+            case Action::Page:
+                if (filtering && groupCount) {
+                    const size_t pages = (groupCount + 5) / 6;
+                    pocketSubcategoryPage_ = (pocketSubcategoryPage_ + (pocketDown_[12] ? pages - 1 : 1)) % pages;
+                } else runPicker(pocketDown_[12] ? GridTypePrevious : GridTypeNext);
+                break;
+            case Action::Choose: {
+                const int row = pocket::directSlot(pad) - 3;
+                if (row < 0) return;
+                const size_t group = pocketSubcategoryPage_ * 6 + row;
+                if (filtering && group < groupCount) {
+                    page.store(group / items, std::memory_order_relaxed);
+                    runPicker(GridSubcategoryFirst + group % items);
+                }
+                else if (!filtering && row < PickerRows && gridCandidate(pickerPage(), row) != SIZE_MAX) {
+                    schema_session_pocket_look(graph_, 6, 0, getInt(Fixture), 0);
+                    runPicker(GridTypeFirst + row);
+                }
+                break;
+            }
+            default: break;
+        }
+        if (!getInt(GridPicker)) {
+            pocketOwnsPicker_ = false;
+            updatePocketCursor(-1);
+        }
+    }
+
+    void runPocketAuthor(int pad)
+    {
+        using Direction = pocket::GridDirection;
+        using Mode = pocket::PanelMode;
+        const auto direction = pocket::directionForPad(pad);
+        if (pad == 13 && schema_session_pocket_look(graph_, 7, 0, 0, 0)) {
+            updatePocketCursor(-1);
+            refreshBlockLabels();
+            return;
+        }
+        if (pad == 2 || pad == 14) {
+            if (pocketProperties_) pocketProperties_ = false;
+            else enterPocketMode(Mode::Stack);
+            return;
+        }
+        if (pad == 10) {
+            if (pocketCursor_[0] != SIZE_MAX) pocketProperties_ = !pocketProperties_;
+            return;
+        }
+        if (direction == Direction::None) return;
+        if (pocketProperties_) {
+            if (direction == Direction::Center && getInt(GridFieldCount) > 0) {
+                pocketMode_ = Mode::Parameters;
+                pocketReturn_ = true;
+                publishPanel(PocketMode, 1);
+                publishPanel(PocketLearn, 1);
+                updatePocketCursor(-2);
+                refreshPocketColors();
+            } else if (direction == Direction::Left || direction == Direction::Right) {
+                const auto count = getInt(GridFieldCount);
+                if (count) publishPanel(GridField, (getInt(GridField) + count +
+                    (direction == Direction::Right ? 1 : -1)) % count);
+                refreshGridField(0, 0, true);
+            } else if (direction == Direction::Up || direction == Direction::Down) {
+                const float delta = direction == Direction::Up ? 1.f : -1.f;
+                if (schema_session_pocket_nudge(graph_, getInt(Fixture), getInt(Block), getInt(GridField), delta)) {
+                    refreshSelectedCardValues();
+                    refreshGridField();
+                }
+            }
+            return;
+        }
+        if (pocketDown_[8] && direction == Direction::Center && pocketCursor_[0] != SIZE_MAX) {
+            schema_session_pocket_look(graph_, 6, 0, getInt(Fixture), 0);
+            runGridAction(GridDelete);
+            runGridAction(GridDeleteYes);
+            updatePocketCursor(-1);
+        } else if (pocketDown_[0]) {
+            if (pocketCursor_[0] == SIZE_MAX) return;
+            if (direction == Direction::Up) {
+                publishPanel(GridInput, static_cast<float>(pocketCursor_[1]));
+                runPicker(GridAdd);
+            } else if (direction == Direction::Down) {
+                if (pocketCursor_[3] != SIZE_MAX) publishPanel(Block, static_cast<float>(pocketCursor_[3]));
+                runPicker(GridInsert);
+            } else if (direction == Direction::Center) {
+                runPicker(GridExchange);
+            } else if (pocketCursor_[0] != 0) {
+                runPicker(GridAdd);
+                pocketSiblingAction_ = direction == Direction::Left ? 13 : 14;
+            }
+            pocketOwnsPicker_ = getInt(GridPicker) != 0;
+        } else if (direction != Direction::Center) {
+            updatePocketCursor(static_cast<int>(direction));
+        }
+    }
+
+    void runNativePocket(pocket::Selection event)
+    {
+        using Kind = pocket::SelectionKind;
+        using Mode = pocket::PanelMode;
+        if (event.kind == Kind::Present) {
+            pocketLastSeen_ = std::chrono::steady_clock::now();
+            pocketRecorderConfigured_ = event.value != 0;
+            publishPanel(PocketConnected, 1);
+            return;
+        }
+        if (event.kind == Kind::Gone) {
+            pocketLastSeen_ = {};
+            return;
+        }
+        if (event.kind == Kind::RecorderReply) {
+            constexpr const char* statuses[] = {"Start accepted", "Stop accepted", "Marker accepted"};
+            pocketRecorderStatus_ = event.value ? statuses[event.slot] : "Recorder did not accept the command";
+            return;
+        }
+        if (event.kind != Kind::Pad) return;
+        if (!getBool(PocketConnected)) return;
+        const int pad = event.slot;
+        const bool down = event.value != 0;
+        if (pocketDown_[pad] == down) return;
+        pocketDown_[pad] = down;
+        const int slot = pocket::directSlot(pad);
+        if (!down) {
+            if (pocketMode_ == Mode::Parameters && slot >= 0 && slot == pocketHeld_)
+                selectFromPocket({Kind::Release, static_cast<unsigned char>(slot)});
+            return;
+        }
+        pocketLastPad_ = pad;
+        pocketLastPress_ = std::chrono::steady_clock::now();
+        if (pad == 12 || !getBool(PocketArm)) return;
+        if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) || getInt(ModelMode)) return;
+        if (pocketOwnsPicker_) {runPocketPicker(pad); return;}
+        if (getInt(GridPicker)) return;
+        const bool shift = pocketDown_[12];
+        const auto next = pocket::modeForPad(pad, shift);
+        if (next != Mode::None) {
+            if (next != Mode::Author || !playing_.load(std::memory_order_relaxed)) enterPocketMode(next);
+            return;
+        }
+        if (pocketMode_ == Mode::Author) {
+            if (!playing_.load(std::memory_order_relaxed)) runPocketAuthor(pad);
+        } else if (pocketMode_ == Mode::Parameters) {
+            if (pad == 14 && pocketReturn_) {
+                enterPocketMode(Mode::Author);
+                pocketProperties_ = true;
+            } else if (slot >= 0) selectFromPocket({shift ? Kind::Bind : Kind::Hold, static_cast<unsigned char>(slot)});
+        } else if (pocketMode_ == Mode::Recorder) {
+            if (pocketRecorderConfigured_ && (pad == 13 || pad == 14)) {
+                const auto command = static_cast<unsigned char>(pad == 14 ? 1 : shift ? 2 : 0);
+                pocketRecorderStatus_ = pocketRecorder_.send({Kind::RecorderCommand, command})
+                    ? "Waiting for recorder" : "Recorder bridge unavailable";
+            }
+        } else if (pocketMode_ == Mode::Looks) {
+            const auto now = std::chrono::steady_clock::now();
+            const bool replacing = pocketOverwrite_ == slot && now < pocketOverwriteDeadline_;
+            pocketOverwrite_ = -1;
+            if (pad == 13) {
+                pocketCapturePreset_ = !pocketCapturePreset_;
+                pocketLookStatus_ = pocketCapturePreset_ ? "Stack preset capture" : "Look capture";
+            } else if (pad == 14 && !shift) {
+                const bool ok = schema_session_pocket_look(graph_, 4, 0, 0, 0) != 0;
+                pocketLookStatus_ = ok ? "Recall undone" : "Undo unavailable";
+                if (ok) refreshBlockLabels();
+            } else if (slot >= 0 && shift) {
+                const size_t fixture = getInt(Fixture);
+                if (schema_session_pocket_look(graph_, 0, slot, 0, 0) && !replacing) {
+                    pocketOverwrite_ = slot;
+                    pocketOverwriteDeadline_ = now + std::chrono::seconds(4);
+                    pocketLookStatus_ = "Shift + slot again to replace";
+                } else {
+                    const auto mask = pocketFixtureMask_ ? pocketFixtureMask_ : static_cast<uint8_t>(1 << fixture);
+                    const bool ok = schema_session_pocket_look(graph_, pocketCapturePreset_ ? 2 : 1, slot, fixture, mask) != 0;
+                    pocketLookStatus_ = ok ? "Slot captured" : "Capture failed";
+                }
+            } else if (slot >= 0) {
+                const bool ok = schema_session_pocket_look(graph_, 3, slot, 0, 0) != 0;
+                pocketLookStatus_ = ok ? "Slot recalled" : "Slot unavailable";
+                if (ok) refreshBlockLabels();
+            }
+        } else if (pocketMode_ == Mode::Stack || pocketMode_ == Mode::Fixtures) {
+            if (pad == 15 && pocketMode_ == Mode::Stack)
+                pocketPage_ = (pocketPage_ + (shift ? 7 : 1)) % 8;
+            else if (pocketMode_ == Mode::Fixtures && pad == 14 && shift)
+                pocketFixtureMask_ = 0;
+            else if (pocketMode_ == Mode::Fixtures && shift && slot >= 0 && slot < fixtureCount_)
+                pocketFixtureMask_ ^= static_cast<uint8_t>(1 << slot);
+            else if (slot >= 0 && (pocketMode_ == Mode::Fixtures || pocketPage_*9 + slot < 64))
+                selectFromPocket({pocketMode_ == Mode::Fixtures ? Kind::Fixture : Kind::Block,
+                    static_cast<unsigned char>((pocketMode_ == Mode::Stack ? pocketPage_*9 : 0) + slot)});
+        }
+    }
+
+    void refreshPocketLegend()
+    {
+        using Mode = pocket::PanelMode;
+        using Action = pocket::PickerAction;
+        static constexpr const char* modes[] = {"Stack","Author","Fixtures","Looks","Parameters","Recorder"};
+        const auto mode = static_cast<int>(pocketMode_);
+        const bool picker = pocketOwnsPicker_ && getBool(GridPicker);
+        const bool filtering = picker && getBool(GridSubcategoryMenu);
+        const bool shift = pocketDown_[12];
+        std::array<std::string,16> labels{};
+        std::array<int,16> colors{};
+        for (int pad = 0; pad < 16; ++pad) {
+            auto& label = labels[pad];
+            auto& color = colors[pad];
+            const int slot = pocket::directSlot(pad);
+            const auto destination = pocket::modeForPad(pad, shift);
+            if (pad == 12) {label = "Shift";color = 7;}
+            else if (picker) {
+                const auto action = pocket::pickerPad(pad);
+                if (action >= Action::Create && action <= Action::Other) {
+                    static constexpr const char* families[] = {"Create","Modify","Combine","Other"};
+                    label = families[static_cast<int>(action)];
+                    color = getInt(GridSelectedCategory) == static_cast<int>(action) ? 2 : 9;
+                } else if (action == Action::Subcategories) {
+                    label = "Subcategories";color = filtering ? 2 : 9;
+                } else if (action == Action::Back) {
+                    label = filtering ? "Back" : "Cancel";color = 9;
+                } else if (action == Action::Page && (filtering
+                    ? schema_session_grid_subcategory_count(getInt(GridSelectedCategory)) > 6
+                    : gridCatalogPages_.load(std::memory_order_relaxed) > 1)) {
+                    label = shift ? "Page back" : "Page";color = 9;
+                } else if (action == Action::Choose && slot >= 3) {
+                    const int row = slot - 3;
+                    if (filtering && pocketSubcategoryPage_ * 6 + row <
+                        schema_session_grid_subcategory_count(getInt(GridSelectedCategory))) {
+                        size_t length = 0;
+                        const auto* name = schema_session_grid_subcategory_label(
+                            getInt(GridSelectedCategory), pocketSubcategoryPage_ * 6 + row, &length);
+                        label.assign(name, length);
+                    } else if (!filtering && row < PickerRows && gridCandidate(pickerPage(), row) != SIZE_MAX) {
+                        formatValue(GridTypeFirst + row, 0, label);
+                    }
+                    if (!label.empty()) color = 5;
+                }
+            } else if (destination != Mode::None) {
+                const auto alternate = pocket::modeForPad(pad,true);
+                label = modes[static_cast<int>(destination)];
+                if (destination == pocketMode_ || (!shift && alternate == pocketMode_))
+                    color = static_cast<int>(pocketMode_) + 1;
+                else color = 9;
+            } else if (pocketMode_ == Mode::Author) {
+                const auto direction = pocket::directionForPad(pad);
+                if (pad == 0) label = "Edit";
+                else if (pad == 8) label = "Remove";
+                else if (pad == 10) label = "Properties";
+                else if (pad == 2 || pad == 14) label = "Back";
+                else if (pad == 13 && schema_session_pocket_look(graph_, 8, 0, 0, 0)) label = "Undo";
+                else if (direction != pocket::GridDirection::None) {
+                    const char* arrows[] = {"Left","Right","Up","Down",""};
+                    const char* properties[] = {"Previous","Next","Increase","Decrease","Map to pad"};
+                    const char* editing[] = {"Insert before","Insert after","Add input","Insert below","Exchange"};
+                    if (pocketProperties_) label = properties[static_cast<int>(direction)];
+                    else if (pocketDown_[0]) label = editing[static_cast<int>(direction)];
+                    else if (direction == pocket::GridDirection::Center) {
+                        if (pocketCursor_[0] != SIZE_MAX) formatValue(GridTitle, 0, label);
+                    } else label = arrows[static_cast<int>(direction)];
+                }
+                if (!label.empty()) color = pocketDown_[pad] ? 8 : 2;
+            } else if (pocketMode_ == Mode::Parameters) {
+                if (pad == 14 && pocketReturn_) {label = "Back";color = 2;}
+                else if (slot >= 0) {
+                    size_t target[3]{};
+                    float value = 0;
+                    if (schema_session_pocket_target(graph_, slot, target, &value)) {
+                        uint8_t name[64]{};
+                        schema_session_editor_label(graph_, 1, target[0], target[1], target[2], 0, name, sizeof(name));
+                        label = reinterpret_cast<const char*>(name);
+                        if (label.empty()) label = "Mapped";
+                        color = pocketHeld_ == slot ? 8 : 5;
+                    } else if (getBool(PocketLearn)) {label = "Map";color = 5;}
+                }
+            } else if (pocketMode_ == Mode::Recorder && pocketRecorderConfigured_) {
+                if (pad == 13) {label = shift ? "Marker" : "Record";color = 6;}
+                if (pad == 14) {label = "Stop";color = 6;}
+            } else if (pocketMode_ == Mode::Looks) {
+                if (slot >= 0) {
+                    const auto saved = schema_session_pocket_look(graph_, 0, slot, 0, 0);
+                    label = saved == 0 ? "Empty" : ((saved % 2 == 0 ? "Preset " : "Look ") + std::to_string(slot + 1));
+                    color = saved == 0 ? 0 : saved >= 3 ? 8 : 4;
+                    if (pocketOverwrite_ == slot && std::chrono::steady_clock::now() < pocketOverwriteDeadline_) color = 7;
+                } else if (pad == 13) {
+                    label = pocketCapturePreset_ ? "Capture preset" : "Capture look"; color = 4;
+                } else if (pad == 14) {label = "Undo recall";color = 4;}
+            } else if (pocketMode_ == Mode::Fixtures && slot >= 0 && slot < fixtureCount_) {
+                formatValue(FixtureRowFirst + slot, 0, label);
+                color = pocketFixtureMask_ & (1 << slot) ? 8 : slot == getInt(Fixture) ? 3 : 9;
+            } else if (pocketMode_ == Mode::Fixtures && shift && pad == 14) {
+                label = "Clear targets";color = 7;
+            } else if (pocketMode_ == Mode::Stack && slot >= 0 && pocketPage_*9 + slot < 64) {
+                const auto fixture = getInt(Fixture);
+                const auto first = schema_session_grid_step(graph_, fixture, getInt(Block), -64);
+                const int block = pocket::unclampedSelection(pocketPage_*9 + slot,[&](int item) {
+                    return static_cast<int>(schema_session_grid_step(graph_,fixture,first,item));
+                });
+                if (block >= 0) {
+                    uint8_t name[64]{};
+                    schema_session_editor_label(graph_, 17, fixture, block, 0, 0, name, sizeof(name));
+                    label = reinterpret_cast<const char*>(name);
+                    color = block == getInt(Block) ? 1 : 9;
+                }
+            } else if (pocketMode_ == Mode::Stack && pad == 15) {
+                label = shift ? "Page back" : "Page"; color = 9;
+            }
+        }
+        std::array<bool,16> labelsChanged{};
+        bool actionChanged = false;
+        const auto lastAction = pocketLastPad_ >= 0 &&
+            std::chrono::steady_clock::now() - pocketLastPress_ < std::chrono::milliseconds(1400)
+            ? labels[pocketLastPad_] : std::string{};
+        {
+            std::scoped_lock lock(pocketLabelMutex_);
+            for (int pad = 0; pad < 16; ++pad) {
+                labelsChanged[pad] = pocketLabels_[pad] != labels[pad];
+                pocketLabels_[pad] = std::move(labels[pad]);
+            }
+            pocketModeLabel_ = std::string(modes[mode])+(shift?" · Shift":"");
+            const std::string action = picker ? (filtering ? "Choose a subcategory" : "Tap a block") :
+                getBool(PocketLearn) ? "Map to pad" :
+                pocketMode_ == Mode::Recorder ? (!pocketRecorderConfigured_ ? "Recorder not configured" :
+                    pocketRecorderStatus_.empty() ? "Record or stop" : pocketRecorderStatus_) :
+                pocketMode_ == Mode::Looks ? (pocketLookStatus_.empty() ? "Shift + slot to capture" : pocketLookStatus_) :
+                pocketMode_ == Mode::Fixtures && shift ? "Select recall targets" :
+                pocketMode_ == Mode::Author && pocketProperties_ ? "Center · Map to pad" : lastAction;
+            actionChanged = action != pocketActionLabel_;
+            pocketActionLabel_ = action;
+        }
+        publishPanel(PocketAccessoryMode, mode);
+        if (pocketDown_[12] != pocketShiftShown_) {
+            pocketShiftShown_ = pocketDown_[12];
+            notifyHostParameterChanged(PocketAccessoryMode);
+        }
+        if (actionChanged) notifyHostParameterChanged(PocketActionText);
+        for (int pad = 0; pad < 16; ++pad) {
+            const int parameter = PocketControls + pad*3;
+            publishPanel(parameter, static_cast<float>(colors[pad]));
+            if (labelsChanged[pad]) {
+                notifyHostParameterChanged(parameter+1);
+                notifyHostParameterChanged(parameter+2);
+            }
+        }
+    }
+
+    bool pocketShiftShown_ = false;
 
     void refreshPocketColors()
     {
@@ -2673,6 +3164,14 @@ private:
     void selectFromPocket(pocket::Selection selection)
     {
         using Kind = pocket::SelectionKind;
+        if (selection.kind >= Kind::Pad) {
+            runNativePocket(selection);
+            return;
+        }
+        if (getBool(PocketConnected) && (selection.kind == Kind::Absolute || selection.kind == Kind::Relative)) {
+            if (pocketHeld_ < 0) return;
+            selection.slot = static_cast<unsigned char>(pocketHeld_);
+        }
         if (selection.kind == Kind::Leave) {
             leavePocketParameters();
             return;
@@ -3186,18 +3685,35 @@ private:
                     refreshPocketColors();
                 } else {
                     leavePocketParameters();
+                    leavePocketAuthor();
                 }
             }
-            const bool pocketArmed = parameterArmed || (role == 0 && getBool(PadEdit) &&
-                !playing_.load(std::memory_order_relaxed) && !recording_.load(std::memory_order_relaxed));
-            pocketSelection.poll(pocketArmed, now, [&](pocket::Selection event) { selectFromPocket(event); });
+            if (pocketClear_.exchange(false, std::memory_order_acq_rel) ||
+                (pocketMode_ == pocket::PanelMode::Author && playing_.load(std::memory_order_relaxed)))
+                leavePocketAuthor();
+            pocketSelection.poll(role == 0, now, [&](pocket::Selection event) { selectFromPocket(event); });
+            const bool pocketConnected = role == 0 && pocketLastSeen_ != Clock::time_point{} &&
+                now - pocketLastSeen_ < std::chrono::seconds(2);
+            if (pocketConnected != getBool(PocketConnected)) {
+                if (!pocketConnected) {
+                    pocketDown_.fill(false);
+                    pocketLastPad_ = -1;
+                    enterPocketMode(pocket::PanelMode::Stack);
+                }
+                publishPanel(PocketConnected, pocketConnected);
+            }
+            if (pocketConnected && now >= nextPocketLegend_) {
+                nextPocketLegend_ = now + std::chrono::milliseconds(100);
+                refreshPocketLegend();
+            }
             if (role == 0)
                 runStackDials(ms);
             const bool zoomChanged = refreshGridView_.exchange(false, std::memory_order_acq_rel);
             if (refreshStack_.exchange(false, std::memory_order_acq_rel))
                 refreshBlockLabels();
             else if (zoomChanged) {
-                refreshGridView();
+                if (pocketMode_ == pocket::PanelMode::Author) updatePocketCursor(-3);
+                else refreshGridView();
                 requestDisplayUpdate();
             }
             if (refreshField_.exchange(false, std::memory_order_acq_rel))

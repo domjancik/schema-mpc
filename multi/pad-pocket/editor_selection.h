@@ -4,8 +4,11 @@
 #include <optional>
 
 namespace pocket {
-enum class Editor { Session, Audio };
-enum class SelectionKind : unsigned char { Block = 1, Fixture = 2, Parameters, Leave, Bind, Hold, Release, Absolute, Relative };
+enum class Editor { Session, Audio, Recorder };
+enum class SelectionKind : unsigned char {
+    Block = 1, Fixture, Parameters, Leave, Bind, Hold, Release, Absolute, Relative, Pad, Present, Gone,
+    RecorderCommand, RecorderReply
+};
 struct Selection {
     SelectionKind kind;
     unsigned char slot;
@@ -30,10 +33,19 @@ struct Selection {
                 (kind != SelectionKind::Block && kind != SelectionKind::Fixture)) return {};
             return Selection{kind, bytes[5]};
         }
-        if (bytes[3] != '2' || bytes[5] >= 12 || kind < SelectionKind::Parameters ||
-            kind > SelectionKind::Relative) return {};
+        if (bytes[3] != '2' || kind < SelectionKind::Parameters || kind > SelectionKind::RecorderReply) return {};
         const int word = bytes[6] | (bytes[7] << 8);
         const int value = word >= 32768 ? word - 65536 : word;
+        if (kind == SelectionKind::Pad)
+            return bytes[5] < 16 && (value == 0 || value == 1)
+                ? std::optional{Selection{kind, bytes[5], value}} : std::nullopt;
+        if (kind == SelectionKind::RecorderCommand || kind == SelectionKind::RecorderReply)
+            return bytes[5] < 3 && (value == 0 || (kind == SelectionKind::RecorderReply && value == 1))
+                ? std::optional{Selection{kind, bytes[5], value}} : std::nullopt;
+        if (kind == SelectionKind::Present || kind == SelectionKind::Gone)
+            return bytes[5] == 0 && (value == 0 || (kind == SelectionKind::Present && value == 1))
+                ? std::optional{Selection{kind, 0, value}} : std::nullopt;
+        if (bytes[5] >= 12) return {};
         if (kind == SelectionKind::Absolute ? value < 0 || value > 127 :
             kind == SelectionKind::Relative ? value < -8192 || value > 8191 : value != 0) return {};
         return Selection{kind, bytes[5], value};

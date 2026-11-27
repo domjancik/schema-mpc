@@ -13,7 +13,8 @@ struct EditorAddress {
     socklen_t length = 0;
 
     explicit EditorAddress(Editor editor) {
-        const char* name = editor == Editor::Session ? "schema.pocket.session.v1" : "schema.pocket.audio.v1";
+        const char* name = editor == Editor::Session ? "schema.pocket.session.v1" :
+            editor == Editor::Audio ? "schema.pocket.audio.v1" : "schema.pocket.recorder.v1";
         const auto size = std::strlen(name);
         value.sun_family = AF_UNIX;
         std::memcpy(value.sun_path + 1, name, size);

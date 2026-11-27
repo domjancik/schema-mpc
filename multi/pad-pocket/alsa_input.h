@@ -113,8 +113,8 @@ public:
         freeClient(client);
     }
 
-    template<class Note, class Control, class Reset>
-    void listen(int client, int sourcePort, int miniClient, int miniPort, Note note, Control control, Reset reset) {
+    template<class Note, class Control, class Reset, class Pulse>
+    void listen(int client, int sourcePort, int miniClient, int miniPort, Note note, Control control, Reset reset, Pulse pulse) {
         const int local = port_(seq_, "Schema Pocket listener",
             SNDRV_SEQ_PORT_CAP_WRITE | SNDRV_SEQ_PORT_CAP_SUBS_WRITE,
             SNDRV_SEQ_PORT_TYPE_MIDI_GENERIC | SNDRV_SEQ_PORT_TYPE_APPLICATION);
@@ -130,10 +130,11 @@ public:
         if (pollCount_(seq_, POLLIN) != 1 || poll_(seq_, &descriptor, 1, POLLIN) != 1)
             throw std::runtime_error("Cannot poll ALSA input");
         for (;;) {
+            pulse();
             snd_seq_event* event = nullptr;
             const int result = read_(seq_, &event);
             if (result == -EAGAIN) {
-                const int ready = ::poll(&descriptor, 1, -1);
+                const int ready = ::poll(&descriptor, 1, 250);
                 if ((ready < 0 && errno != EINTR) ||
                     (ready > 0 && (descriptor.revents & (POLLERR | POLLHUP | POLLNVAL))))
                     throw std::runtime_error("ALSA poll failed");

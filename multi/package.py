@@ -22,6 +22,11 @@ with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=8) as archive:
     archive.write(pilot / "schema-usb-dmx-relay", "USB-DMX/schema-usb-dmx-relay")
     for name in ("install-usb-dmx.sh", "schema-usb-dmx.service"):
         archive.write(root / "lighting" / name, f"USB-DMX/{name}")
+    bridge = root / ".build/schema-pad-pocket"
+    if bridge.is_file():
+        archive.write(bridge, "Pocket/schema-pad-pocket")
+        for name in ("run-pocket.sh", "README.md"):
+            archive.write(pilot / "pad-pocket" / name, f"Pocket/{name}")
     archive.write(root / "sdk/LICENSE", "LICENSE-inMusic-SDK.txt")
     archive.write(root / "deps/schema-rs/LICENSE", "LICENSE-schema-rs.txt")
 

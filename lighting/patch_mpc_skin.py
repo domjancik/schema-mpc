@@ -114,6 +114,94 @@ def color_controls_art(presets):
         image.save(folder / f"schema-color-{hex_color[1:]}.png")
 
 
+POCKET_COLORS = (
+    ("#17201b", "#334339"), ("#244b3a", "#72dec2"), ("#3c3454", "#c4a6f3"),
+    ("#213e57", "#80c7fa"), ("#4e3d20", "#efbd64"), ("#4a2e4b", "#e8a6e6"),
+    ("#522c35", "#f794a7"), ("#303731", "#a0b2a6"), ("#2d6054", "#dcfff4"),
+    ("#27332d", "#63786b"),
+)
+
+
+def pocket_pad_art(filename, width, height):
+    strip = Image.new("RGBA", (width, height * len(POCKET_COLORS)))
+    draw = ImageDraw.Draw(strip)
+    for frame, (fill, border) in enumerate(POCKET_COLORS):
+        top = frame * height
+        draw.rounded_rectangle((0, top, width - 1, top + height - 1),
+                               radius=5, fill=fill, outline=border, width=1)
+    strip.save(folder / filename)
+
+
+def pocket_grid(editor, handles, bounds, page="Stack", full=False):
+    origin_x, origin_y, width, height, gap = bounds
+    asset = f"schema-pocket-{page.lower()}.png"
+    pocket_pad_art(asset, width, height)
+    visible = ((handles["Pocket connected"], 1, 2),)
+    for pad in range(16):
+        x = origin_x + (pad % 4) * (width + gap)
+        y = origin_y + (pad // 4) * (height + gap)
+        suffix = pad + 1
+        prefix = f"Pocket {page} {'full' if full else 'mini'}"
+        editor.add(f"{prefix} background {suffix}", (x, y, width, height),
+                   handles[f"Pocket color {suffix}"], "",
+                   strip=(asset, handles[f"Pocket color {suffix}"], len(POCKET_COLORS)),
+                   visible=visible, centered=True)
+        label = "full" if full else "short"
+        editor.add(f"{prefix} action {suffix}", (x - 2, y + (height - 22 if full else 0), width + 4,
+                                                  19 if full else height),
+                   handles[f"Pocket {label} label {suffix}"], visible=visible, centered=True,
+                   size=17 if full else 10.5, text_colour="ffe1eae3")
+
+
+def pocket_cursor(editor, handles):
+    for level, grid in enumerate((DETAIL, OVERVIEW, COMPACT)):
+        width, height = grid.column_pitch - 8, grid.row_pitch - 4
+        asset = f"schema-pocket-cursor-{level}.png"
+        image = Image.new("RGBA", (width, height))
+        draw = ImageDraw.Draw(image)
+        for x, dx in ((1, 1), (width - 2, -1)):
+            for y, dy in ((1, 1), (height - 2, -1)):
+                draw.line([(x, y + 10 * dy), (x, y), (x + 10 * dx, y)], fill="#e4c9ff", width=3)
+        image.save(folder / asset)
+        for row in range(grid.rows):
+            for column in range(grid.columns):
+                cell = 1 + row * grid.columns + column
+                editor.add(f"Pocket cursor {level} {cell}",
+                           (STACK_LEFT + column * grid.column_pitch + 2,
+                            grid.first_y + row * grid.row_pitch + 2, width, height),
+                           handles["Pocket cursor cell"], "", image=asset,
+                           visible=((handles["Overview"], level, 3),
+                                    (handles["Pocket cursor cell"], cell, 43)))
+
+
+def pocket_page(session, handles, bounds):
+    tab = deepcopy(session)
+    tab["tabName"] = "Pocket"
+    tab["fnKeySubIndex"] = 1
+    tab["qlinkBoundsData"] = ["0 0 0 0"] * 4
+    controls = tab["componentDefinition"]["componentsData"]
+    controls.clear()
+    editor = StackSkin(controls, definitions, bounds)
+    connected = handles["Pocket connected"]
+    editor.add("Pocket page title", (48, 45, 420, 58), connected, "SMC-PAD Pocket", size=42)
+    editor.add("Pocket current mode", (48, 127, 420, 58), handles["Pocket accessory mode"],
+               visible=((connected, 1, 2),), size=32)
+    editor.add("Pocket current action", (48, 192, 420, 46), handles["Pocket action"],
+               visible=((connected, 1, 2),), size=25)
+    editor.add("Pocket offline", (48, 127, 540, 56), connected, "Connect SMC-PAD Pocket",
+               size=26, visible=((connected, 0, 2),))
+    add_pocket_arm(editor, handles, (48, 255, 220, 46), ((connected, 1, 2),))
+    pocket_grid(editor, handles, (542, 45, 151, 124, 9), "Full", full=True)
+    return tab
+
+
+def add_pocket_arm(editor, handles, bounds, visible=()):
+    arm = handles["Pocket control"]
+    for enabled, label in enumerate(("Pocket control off", "Pocket control on")):
+        editor.add(f"{label} {bounds[0]} {bounds[1]}", bounds, arm, label, "Toggle Switch",
+                   visible=(*visible, (arm, enabled, 2)), size=20, centered=True)
+
+
 def stack_tab(tab):
     controls = tab["componentDefinition"]["componentsData"]
     master_bounds = controls[0]["bounds"]
@@ -199,8 +287,15 @@ def stack_tab(tab):
     pocket = handles["Pocket parameter mode"]
     pocket_arm = handles["Pocket control"]
     pocket_learn = handles["Map next Pocket pad"]
-    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch", visible=((pocket, 0, 3),))
-    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch", visible=((pocket, 0, 3),))
+    connected = handles["Pocket connected"]
+    add("Earlier", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch",
+        visible=((pocket, 0, 3), (connected, 0, 2)))
+    add("Earlier with Pocket", (58, 535, 282, 57), 38, "Previous block", "Toggle Switch",
+        visible=((connected, 1, 2),))
+    add("Later", (436, 535, 284, 57), 39, "Next block", "Toggle Switch",
+        visible=((pocket, 0, 3), (connected, 0, 2)))
+    add("Later with Pocket", (436, 535, 197, 57), 39, "Next block", "Toggle Switch",
+        visible=((connected, 1, 2),))
     for layout, width in ((1, 3), (2, 4)):
         for pad in range(3 * width):
             state = handles[f"Pocket pad {pad + 1}"]
@@ -210,11 +305,13 @@ def stack_tab(tab):
                                                  ("ff4b3a62", "ffe1d4f3"),
                                                  ("ff23463a", "ff72dec2"))):
                 add(f"Pocket slot {layout} {pad + 1} {frame}", (x, 535, 50, 57), state, str(printed),
-                    visible=((pocket, layout, 3), (state, frame, 3)), size=21, centered=True,
+                    visible=((pocket, layout, 3), (state, frame, 3), (connected, 0, 2)), size=21, centered=True,
                     background=fill, text_colour=text)
     for enabled, label in enumerate(("Pads", "Pads on")):
         add(label, (345, 535, 86, 57), handles["Pad editing"], label, "Toggle Switch",
-            visible=((pocket, 0, 3), (handles["Pad editing"], enabled, 2)), size=21.0, centered=True)
+            visible=((pocket, 0, 3), (handles["Pad editing"], enabled, 2), (connected, 0, 2)), size=21.0, centered=True)
+        add(f"{label} with Pocket", (345, 535, 86, 57), handles["Pad editing"], label, "Toggle Switch",
+            visible=((handles["Pad editing"], enabled, 2), (connected, 1, 2)), size=21.0, centered=True)
     for enabled, label in enumerate(("Pocket control", "Pocket control on")):
         add(label, (58, 594, 173, 32), pocket_arm, label, "Toggle Switch",
             visible=((pocket_arm, enabled, 2),), size=20, centered=True)
@@ -222,7 +319,11 @@ def stack_tab(tab):
         add(label, (238, 594, 173, 32), pocket_learn, label, "Toggle Switch",
             visible=((pocket_arm, 1, 2), (pocket_learn, enabled, 2)), size=20, centered=True)
     add("Pocket mapping help", (421, 594, 345, 32), pocket_arm,
-        "Hold pad + MiniLab strip to edit", visible=((pocket_arm, 1, 2),), size=20)
+        "Hold pad + MiniLab strip to edit", visible=((pocket_arm, 1, 2), (connected, 0, 2)), size=20)
+    add("Pocket mini action", (419, 594, 214, 32), handles["Pocket action"],
+        visible=((connected, 1, 2),), size=17)
+    pocket_grid(editor, handles, (644, 521, 24, 24, 3))
+    pocket_cursor(editor, handles)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
     pane = ((171, 1, 2), (mode, 0, 2))
@@ -468,6 +569,12 @@ if session_probe:
         editor.add(label, (38, 339, 208, 54), midi, label, "Toggle Switch",
                    visible=(*master, (midi, enabled, 2)), size=25)
     editor.add("MIDI port status", (264, 339, 596, 54), status, visible=master, size=25)
+    if "Pocket connected" in handles:
+        pocket = pocket_page(session, handles, bounds)
+        tabs.insert(tabs.index(session) + 1, pocket)
+        editor.add("Pocket page shortcut", (38, 407, 490, 42), handles["Pocket connected"],
+                   "Press Session again for Pocket", size=22, visible=((handles["Pocket connected"], 1, 2),))
+        pocket_grid(editor, handles, (1133, 510, 24, 24, 3), "Session")
     props = next(tab for tab in tabs if tab["tabName"] == "Props")
     macros = next(tab for tab in tabs if tab["tabName"] == "Macros")
     macro_original_key = macros["fnKeyIndex"]
@@ -481,6 +588,10 @@ if session_probe:
     scene["fnKeyIndex"] = macro_original_key
     tabs.insert(tabs.index(patch) + 1, scene)
     fixture_pages(scene, patch, folder, definitions, handles)
+    if "Pocket connected" in handles:
+        for view, rect in ((scene, (650, 4, 19, 19, 3)), (patch, (650, 516, 24, 24, 3))):
+            controls = view["componentDefinition"]["componentsData"]
+            pocket_grid(StackSkin(controls, definitions, bounds), handles, rect, view["tabName"])
 skin_json = (json.dumps(tui, ensure_ascii=False, separators=(",", ":")) if session_probe
              else json.dumps(tui, ensure_ascii=False, indent=4))
 if editor_probe:
@@ -513,6 +624,9 @@ if session_probe:
         entry["Q-Links"] = {f"Q-Link {number}": -1 for number in range(1, 17)}
         entry["Q-Links"].update({f"Q-Link {i + 13}": handles[name] for i, name in enumerate(names)})
     layer.append(scene_assignment)
+    if "Pocket connected" in handles:
+        layer.append({"Tab": session["fnKeyIndex"] + 1, "SubTab": 2,
+                      "Q-Links": {f"Q-Link {number}": -1 for number in range(1, 17)}})
 readout_indices = {index for index, _ in readouts.values()}
 for mapping in [
     assignments["Program Mode Q-Links"],
