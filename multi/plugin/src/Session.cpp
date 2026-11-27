@@ -1442,7 +1442,7 @@ private:
         const int selectedChoice = choices > 0 ? std::clamp(static_cast<int>(std::lround(model[3])), 0, choices - 1) : 0;
         enumGoal_ = stackZoneCenter(selectedChoice, choices);
         publishPanel(GridEnumCount, static_cast<float>(choices));
-        publishPanel(GridEnumVisible, choices > 0 ? 1.0f : 0.0f);
+        publishPanel(GridEnumVisible, choices > 0 && mapping[0] < 2);
         if (changedSelection || enumField_ != selected || enumCount_ != choices) {
             enumField_ = selected;
             enumCount_ = choices;

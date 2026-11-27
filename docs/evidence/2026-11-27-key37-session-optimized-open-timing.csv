@@ -1,0 +1,6 @@
+block,skin,trial,role,screen,leave_source_ms,header_ms,editor_ms,press_to_editor_ms,main_cpu_ms,process_cpu_ms,read_syscall_bytes,storage_read_bytes,rss_before_kib,rss_after_kib
+1,production,1,master,session,1480,1480,1480,1545,1170,1980,0,0,1391472,1391472
+1,production,2,master,session,1516,1516,1516,1581,1200,2000,0,0,1391472,1391472
+1,production,3,master,session,1339,1339,1339,1404,1130,1760,0,0,1391472,1391472
+1,production,4,master,session,1134,1134,1134,1199,1060,1490,0,0,1391472,1391472
+1,production,5,tap2,session,1236,1236,1236,1301,1120,1590,0,0,1391472,1391472

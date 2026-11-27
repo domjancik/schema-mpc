@@ -15,6 +15,24 @@ class Handles(dict):
 
 
 class NativeSkinTest(unittest.TestCase):
+    def test_grouped_ruler_has_one_visibility_gate_per_count_and_keeps_each_label(self):
+        controls, definitions = [], []
+        skin = StackSkin(controls, definitions, {"version": 2})
+        skin.timeline("Property", 181, 1, 10, 2, 3, ((4, 1, 2),), group_labels=True)
+        layouts = [control for control in controls
+                   if control["componentData"]["name"].startswith("Property labels ")]
+        self.assertEqual(len(layouts), 32)
+        styles = {item["key"]: item["value"] for item in definitions}
+        for count, layout in enumerate(layouts, 1):
+            with self.subTest(count=count):
+                self.assertIn(f"IndexedEnabling/{count}/33/Parameter 1",
+                              layout["bounds"]["additionalInvalidatingHandles"])
+                children = styles[layout["componentData"]["type"]]["componentsData"]
+                self.assertEqual(len(children), count)
+                for index, child in enumerate(children):
+                    self.assertNotIn("additionalInvalidatingHandles", child["bounds"])
+                    self.assertEqual(child["handle remapping"]["map"][0]["value"], f"Parameter {10+index}")
+
     def test_numeric_tracks_fit_every_field_and_keep_the_value(self):
         for width, height in ((105, 34), (202, 45), (260, 47), (418, 45)):
             with self.subTest(width=width, height=height):

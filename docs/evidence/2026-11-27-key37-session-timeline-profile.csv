@@ -1,0 +1,13 @@
+block,skin,trial,role,screen,leave_source_ms,header_ms,editor_ms,press_to_editor_ms,main_cpu_ms,process_cpu_ms,read_syscall_bytes,storage_read_bytes,rss_before_kib,rss_after_kib
+1,timeline-twelve,1,master,session,1365,1365,1365,1430,1100,1830,0,0,1385532,1391316
+1,timeline-twelve,2,master,session,1505,1505,1505,1570,1170,2000,0,0,1391316,1391316
+1,timeline-twelve,3,master,session,1102,1102,1102,1167,1030,1450,0,0,1391316,1391316
+1,timeline-twelve,4,master,session,1224,1224,1224,1289,1100,1590,0,0,1391316,1391316
+2,timeline-groups,1,master,session,1360,1360,1360,1425,1220,1780,0,0,1366364,1379908
+2,timeline-groups,2,master,session,1211,1211,1211,1276,1130,1590,0,0,1379908,1379908
+2,timeline-groups,3,master,session,1322,1322,1322,1387,1200,1710,0,0,1380080,1380080
+2,timeline-groups,4,master,session,1276,1276,1276,1341,1160,1650,0,0,1380080,1380080
+3,timeline-off,1,master,session,1345,1345,1345,1410,1050,1780,0,0,1363448,1373608
+3,timeline-off,2,master,session,1207,1207,1207,1272,960,1630,0,0,1376380,1376668
+3,timeline-off,3,master,session,1012,1012,1012,1077,930,1330,0,0,1376668,1376668
+3,timeline-off,4,master,session,1015,1015,1015,1080,940,1330,0,0,1376668,1376668

@@ -637,15 +637,17 @@ class StackSkin:
                  "Toggle Switch", visible=(*visible, (handles["Can undo branch move"], 1, 2)), size=22.0)
 
     def timeline(self, name, y, count_handle, label_first, slider, cursor, visible, fine_cursor=False,
-                 max_count=32):
+                 max_count=32, *, group_labels=False):
         ruler = (814, y, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT)
         self.add(f"{name} divisions", ruler, count_handle, visible=visible,
             strip=("schema-field-ticks.png", count_handle, 33))
         for count in range(1, max_count + 1):
             cuts = property_cuts(count)
+            layout = (*visible, (count_handle, count, 33))
+            labels = []
             for index, (left, right) in enumerate(zip(cuts, cuts[1:])):
                 width = right - left
-                self.controls.append({
+                labels.append({
                     "version": 2,
                     "componentData": {"version": 1, "name": f"{name} zone {count}.{index}", "type": "Label",
                                       "data": {"version": 1, "type": "Value", "handleName": "Data",
@@ -663,9 +665,21 @@ class StackSkin:
                                "additionalInvalidatingHandles": [
                                    *self.bounds.get("additionalInvalidatingHandles", ()),
                                    *(f"IndexedEnabling/{step}/{steps}/Parameter {handle}"
-                                     for handle, step, steps in (*visible, (count_handle, count, 33))),
+                                     for handle, step, steps in layout),
                                ]},
                 })
+            if group_labels:
+                # Every label in a layout has the same visibility. Bind it once on
+                # the parent so the host doesn't register the same gates per label.
+                for label in labels:
+                    bounds = label["bounds"]
+                    x, top, width, height = map(int, bounds["bounds"].split())
+                    bounds.update(version=1, bounds=f"{x - ruler[0]} {top - ruler[1]} {width} {height}")
+                    del bounds["additionalInvalidatingHandles"]
+                self.add(f"{name} labels {count}", ruler, count_handle, "", visible=layout)
+                self.definitions[-1]["value"]["componentsData"] = labels
+            else:
+                self.controls.extend(labels)
         if slider is None:
             self.add(name, ruler, count_handle, "", visible=visible, cursor=cursor)
         elif fine_cursor:

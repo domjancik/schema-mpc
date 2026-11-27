@@ -473,7 +473,7 @@ def stack_tab(tab):
     add("Property caption", (796, 134, 160, 46), 81, "Q2   Property", visible=pane)
     add("Property count", (932, 134, 83, 46), 133, visible=editable, size=21.0)
     add("Property next", (1004, 134, 236, 46), 85, "Next property", "Toggle Switch", visible=editable)
-    timeline("Property timeline", 181, 133, 199, 134, 258, editable, fine_cursor=True)
+    timeline("Property timeline", 181, 133, 199, 134, 258, editable, fine_cursor=True, group_labels=True)
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
     for state in (0, 1):
         direct = (*editable, (mapping_state, state, 4))
@@ -492,7 +492,8 @@ def stack_tab(tab):
         add("Current color chip", (814, 279, 128, 36), handles["Current color swatch"],
             visible=color_field, strip=("schema-color-swatch.png", handles["Current color swatch"], 512))
         add("Edit color", (954, 273, 286, 48), 178, "Edit color", "Toggle Switch", visible=color_field)
-        timeline("Value timeline", 276, 259, 262, 260, 261, (*direct, (294, 1, 2)))
+    timeline("Value timeline", 276, 259, 262, 260, 261,
+             (*editable, (handles["Choice timeline"], 1, 2)), group_labels=True)
     for state in (2, 3):
         driven = (*editable, (mapping_state, state, 4))
         add("Driven value", (1004, 229, 236, 50), 82, visible=driven, size=26.0)
