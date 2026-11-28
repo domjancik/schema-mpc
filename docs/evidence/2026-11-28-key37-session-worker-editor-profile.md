@@ -33,4 +33,6 @@ A temporary [mpc-addin-remote standalone server](https://github.com/jacob-sabell
 
 ![Native Session Stack captured via MCP](2026-11-28-key37-session-0.1.72-mcp-stack.png)
 
-Session 0.1.73 was built and staged as a checksum-verified ZIP on the SD card. The native editor A/B on the saved project remains pending activation. The next test is to wake the existing control worker immediately for pending Q-Link edits while retaining the periodic lighting and meter deadlines. Compare the committed-value tail and measure native redraw separately with one-shot capture.
+Session 0.1.73 was installed from the checksum-verified build. After restarting the app, the process loaded the new binary from the SD card and reopened the saved project. The same fixture and Dim block passed all 18 property-selection taps over MCP with no established Viewer connection. The median round trip including a full PNG was 1.56 seconds, and the process CPU sampler returned unusable zero deltas. Use the isolated VST timing above for the value-edit comparison. The next test is to wake the existing control worker immediately for pending Q-Link edits while retaining the periodic lighting and meter deadlines. Compare the committed-value tail and measure native redraw separately with one-shot capture.
+
+![Native 0.1.73 Stack captured via MCP after restart](2026-11-28-key37-session-0.1.73-mcp-stack.png)
