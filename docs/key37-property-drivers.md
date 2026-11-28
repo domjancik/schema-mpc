@@ -1,6 +1,10 @@
 # Property drivers on the Key 37
 
-A property driver is an ordinary Schéma stack attached to one property, independently of the block's regular inputs. Session already stores these trees in the Rust project, evaluates them, and accepts them from Studio. Its native macro mapping already writes a two-block driver, Macro into Map To. The native editor currently flattens the fixture's main tree and directs custom driver editing back to Studio.
+A property driver is an ordinary Schéma stack attached to one property, independently of the block's regular inputs. Session stores these trees in the Rust project, evaluates them, and accepts them from Studio. Older native macro mappings are stored as a Macro block feeding Map To. Existing projects keep that behavior until their range is edited.
+
+Session 0.1.74 adds native driver scopes and the shared output range. Select a property in Stack, then choose **Drive…** to add a Macro, Audio Tap, or Custom stack. An attached driver has **Range** and **Edit stack**. Rotate Q3/Q4 for the two endpoints or double-tap the endpoint number for exact entry. The repeated endpoint changes settle into one commit after a short idle interval. **Done** also commits the current setting. The breadcrumb button goes back to the owner property.
+
+The Key 37 screenshots show the [source chooser](evidence/2026-11-28-key37-session-0.1.74-driver-source.png), [output range](evidence/2026-11-28-key37-session-0.1.74-driver-range.png), and [scoped Stack](evidence/2026-11-28-key37-session-0.1.74-driver-stack.png). The isolated ARM VST harness verified exact entry, Q4 during playback, and injected Pocket and MiniLab messages for mapping and moving an endpoint. The worker suite verified save/reload, clear and undo, wrapper promotion, nested ranges, and unwinding after a Studio removal.
 
 ## Stack and inspector
 
@@ -20,7 +24,7 @@ Put a tappable **Range 0.15 → 1.00** chip beside the driven property value and
 
 Make this range part of the property-driver attachment. The graph produces a scalar, the attachment clamps and maps the source interval to the endpoints, and the engine converts the result to the destination property type. Start with a 0–1 source interval, as in the original Schéma driver's default. Keep input shaping such as compression, smoothing and calibration in the graph. A source-interval editor can be added later if users need it. Every attachment, including a nested one, gets its own independent range. Changing a range or replacing the source retains the other half of the attachment and preserves the state of unchanged driver nodes.
 
-Current Rust projects do not serialize this attachment range. Add optional range data to the shared persisted project and Studio command path. Preserve the evaluation of older custom graphs without range metadata, including arbitrary Map To blocks. The exact recognized legacy macro wrapper can expose its existing endpoints through the same controls until migrated without changing its output. Never run both that wrapper's endpoint mapping and a new copy of it at the attachment. Give legacy custom graphs a neutral, explicitly identified range state until an edit creates the attachment range. Establish migration, native project save/reload, Studio round-trip, and behavior for export formats lacking range metadata before shipping. Validate reversed and equal endpoints, typed coercion, supported destination bounds, nested range independence, and one undo step per edit gesture.
+Mainline Rust Schéma stores optional `driver_ranges` on the owning block as of commit `eaa1f5c9`. Native Session applies that contract to its pinned engine. Projects and ScenicScript save the endpoints. Older custom graphs without range data retain their previous evaluation, including existing Map To blocks. The recognized legacy Macro wrapper exposes its original endpoints until the first edit. At that point Session migrates it to a Macro source with an attachment range in one transaction. Custom graphs acquire an explicit attachment range on their first range edit.
 
 ### Driver view
 
@@ -30,8 +34,8 @@ The driver opens in the existing Stack tab. Use the same two-pane grid and inspe
  − Compact +     Front Wash › Dim › ∿ Amount          Live on
  ┌─ Driver stack ───────────────────────┐  ┌─ Selected block ──────────┐
  │    Peak Power   Tap 1               │  │ AttackDecay                │
- │                                     │  │ [     Attack │ Release  ] │
- │         ↳ AttackDecay              │  │ Release  0.40          Q3 │
+ │                                     │  │ [      Attack │ Decay   ] │
+ │         ↳ AttackDecay              │  │ Decay  0.25            Q3 │
  │                                     │  │ Input seam             Q4 │
  │    → Dim / Amount   0.42  .15→1.0  │  │ Add input  Insert  Exchange│
  └─────────────────────────────────────┘  └────────────────────────────┘
@@ -40,14 +44,14 @@ The driver opens in the existing Stack tab. Use the same two-pane grid and inspe
 The arrows above describe the input order. The renderer uses the existing touching Schéma card geometry. The footer target row holds the target label, live value and Range chip outside the editable grid. It names the owner and property even when the selected block is several steps away from the driver root. Show an abbreviated fixture and keep the last owner and property visible when a long path overflows. A tappable **…** reveals older ancestors in a list. The top-right Pocket guide stays in place.
 
 - Tap **Dim** or the in-view Back control to return to Dim with **Amount** selected. Restore the parent scope's selected block, zoom, scroll, and seam. Tap **Front Wash** to return to the fixture stack root. In the root view the fixture selector still switches fixtures.
-- A driver on the smoothing block's Release opens a nested scope with **Front Wash › Dim › ∿ Amount › AttackDecay › ∿ Release**. Back returns one scope and selects Release. The breadcrumb is visible during picker use and never performs a project edit.
+- A driver on the smoothing block's Decay opens a nested scope with **Front Wash › Dim › ∿ Amount › AttackDecay › ∿ Decay**. Back returns one scope and selects Decay. The breadcrumb is visible during picker use and never performs a project edit.
 - Show the selected driver node through the usual inspector. In the grid, **Insert below** on the driver root wraps that root inside the property. The footer target row never becomes an insertion seam. Deleting the final driver root requires the same clear confirmation as the owner property. A one-child wrapper can promote its child. A multiple-input root offers full-driver removal explicitly.
 
 ## First audio-reactive setup
 
 1. Select **Front Wash › Dim › Amount**, then **Drive… › Audio tap**. Pick **Tap 1 Peak** and see whether it is receiving. Choose RMS instead via an Audio Stack export when the signal originates inside Audio Stack.
 2. Choosing a source attaches the starter tree in one project edit. Use **Peak Power → AttackDecay** with a proposed attachment range of **0.15 → 1.00**, fast attack and slower release. Only use endpoints the target actually accepts. Open the range editor first so its endpoints are immediately available.
-3. Use Q1 to select Peak Power or AttackDecay, Q2 to choose Slot, Attack, or Release, and Q3 to edit with the existing property controls. The envelope is a visible block and the final output range stays in the target row. Use **Custom stack** to start with any supported scalar source, including Macro, LFO, constant, or a supported MIDI control source. Canceling its picker leaves the property manual.
+3. Use Q1 to select Peak Power or AttackDecay, Q2 to choose Slot, Attack, or Decay, and Q3 to edit with the existing property controls. The envelope is a visible block and the final output range stays in the target row. Use **Custom stack** to start with any supported scalar source, including Macro, LFO, constant, or a supported MIDI control source. Canceling its picker leaves the property manual.
 4. The target row can show e.g. **Tap 1 silent** separately from **Tap 1 unavailable** once the existing provider supplies freshness. Silence is a valid zero. Use the source's current fallback on disconnect and leave edits armed through reconnect. Keep the last monitored value visibly stale when the engine is paused. On clear, preserve the last effective value, or the stored manual value if no valid effective value was observed. Confirm clear for the whole tree and make the removal one undoable edit.
 
 For a first pass, use the existing Rust driver's float, integer, Boolean and supported ordinal semantics. Check eligibility and allowed range by catalog plus actual runtime coercion. The engine commonly clamps to 0–1. A pitch, timing, or multi-choice slider with a wider UI range must show the supported range or omit the Drive action until the destination contract supports it. Color, vector, and text targets stay on their current editors. Preserve the engine's owner-before-driver timing and existing persisted macro assignments. Opening a macro as a stack changes only the view. Macro-shape recognition determines whether the lane shortcut applies. The range editor stays available after changing the driver graph.

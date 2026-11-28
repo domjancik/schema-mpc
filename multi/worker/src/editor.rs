@@ -68,14 +68,35 @@ fn grid_name(key: &str) -> &str {
         _ => display_name(key),
     }
 }
+#[derive(Clone)]
+pub(crate) struct DriverScope {
+    fixture: String,
+    trail: Vec<(u64, String)>,
+}
+
+fn scoped_root<'a>(mut root: &'a Node, trail: &[(u64, String)]) -> (&'a Node, usize) {
+    fn find_in_stack(root: &Node, id: u64) -> Option<&Node> {
+        if root.id == id { return Some(root); }
+        root.children.iter().find_map(|child| find_in_stack(child, id))
+    }
+    for (depth, (owner, key)) in trail.iter().enumerate() {
+        let Some(driver) = find_in_stack(root, *owner).and_then(|node| node.drivers.get(key))
+            else { return (root, depth) };
+        root = driver;
+    }
+    (root, trail.len())
+}
+
 fn stack_rows(session: &Session, fixture: usize) -> Vec<Row<'_>> {
     let project = session.document();
     let mut tree = Vec::new();
-    if let Some(stack) = project.fixtures.get(fixture)
-        .and_then(|fixture| project.content.get(&fixture.id))
-        .and_then(|layers| layers.first()).and_then(Option::as_ref)
-    {
-        rows(&stack.root, None, 0, &mut tree);
+    if let Some((patch, stack)) = project.fixtures.get(fixture).and_then(|patch| {
+        let stack = project.content.get(&patch.id)?.first()?.as_ref()?;
+        Some((patch, stack))
+    }) {
+        let root = session.driver_scope.as_ref().filter(|scope| scope.fixture == patch.id)
+            .map_or(&stack.root, |scope| scoped_root(&stack.root, &scope.trail).0);
+        rows(root, None, 0, &mut tree);
     }
     tree
 }
@@ -284,6 +305,22 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
             boolean: current.is_boolean(), unit, lfo_shape, choices, color,
         })
     })
+}
+
+fn validate_range(property: &Property<'_>, a: f64, b: f64) -> Result<()> {
+    let bounds = property.min - 1e-5..=property.max + 1e-5;
+    if property.color.is_some() || property.name == "Seed" || !bounds.contains(&a) || !bounds.contains(&b) {
+        return Err("Choose a range within the property bounds".into());
+    }
+    Ok(())
+}
+
+fn source_macro_lane(source: &Node) -> Option<usize> {
+    if source.behavior != MACRO || source.bypassed || !source.drivers.is_empty() || !source.children.is_empty() {
+        return None;
+    }
+    let name = source.properties.get("Lane")?.as_str()?;
+    MACRO_NAMES.iter().position(|lane| *lane == name)
 }
 
 fn parse_macro_driver(driver: &Node) -> Option<(usize, f64, f64)> {
@@ -519,74 +556,179 @@ impl Session {
         Ok(stack_rows(self, fixture).iter().position(|row| row.node.id == source).unwrap_or(0))
     }
 
-    fn macro_driver(&self, fixture: usize, block: usize, field: usize) -> [f32; 6] {
-        let tree = stack_rows(self, fixture);
-        let Some(row) = slot(&tree, block) else { return [0.; 6] };
-        let Some(property) = properties(row.node).nth(field) else { return [0.; 6] };
-        let driven = row.node.drivers.get(property.name);
-        let start = property.min.max(0.) as f32;
-        let end = property.max.min(1.) as f32;
-        if property.step >= 1. || property.color.is_some() || property.choice_count() != 0 || start >= end {
-            return [if driven.is_some() { 3. } else { 0. }, 0., start, end, start, end];
+    fn driver_target(&self, fixture: usize, block: usize, field: usize) -> Result<(&str, &Node, Property<'_>)> {
+        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.as_str();
+        if block == usize::MAX {
+            let scope = self.driver_scope.as_ref().filter(|scope| scope.fixture == fixture_id)
+                .ok_or("Choose a driver scope")?;
+            let (owner, key) = scope.trail.last().ok_or("Choose a driver scope")?;
+            let node = self.document().content.get(fixture_id).and_then(|layers| layers.first())
+                .and_then(Option::as_ref).and_then(|stack| stack.root.find(*owner)).ok_or("Driver owner is missing")?;
+            let property = properties(node).find(|property| property.name == key).ok_or("Driver property is missing")?;
+            return Ok((fixture_id, node, property));
         }
+        let tree = stack_rows(self, fixture);
+        let node = tree.get(block).ok_or("Choose a block")?.node;
+        let property = properties(node).nth(field).ok_or("Choose a property")?;
+        Ok((fixture_id, node, property))
+    }
+
+    fn enter_driver(&mut self, fixture: usize, block: usize, field: usize) -> Result<()> {
+        if block == usize::MAX { return Err("Choose a property on the stack".into()); }
+        let (fixture_id, node, property) = self.driver_target(fixture, block, field)?;
+        if !node.drivers.contains_key(property.name) { return Err("Choose a driver".into()); }
+        let (fixture_id, owner, key) = (fixture_id.to_owned(), node.id, property.name.to_owned());
+        let scope = self.driver_scope.get_or_insert_with(|| DriverScope { fixture: fixture_id.clone(), trail: vec![] });
+        if scope.fixture != fixture_id {
+            *scope = DriverScope { fixture: fixture_id, trail: vec![] };
+        }
+        scope.trail.push((owner, key));
+        self.pocket_cursor = None;
+        self.marked_branch = None;
+        Ok(())
+    }
+
+    fn leave_driver(&mut self, fixture: usize) -> Option<(usize, usize)> {
+        let patch = self.document().fixtures.get(fixture)?.id.clone();
+        let scope = self.driver_scope.as_mut().filter(|scope| scope.fixture == patch)?;
+        let (owner, key) = scope.trail.pop()?;
+        if scope.trail.is_empty() { self.driver_scope = None; }
+        self.pocket_cursor = None;
+        self.marked_branch = None;
+        let tree = stack_rows(self, fixture);
+        let block = tree.iter().position(|row| row.node.id == owner).unwrap_or(0);
+        let field = tree.get(block).and_then(|row| properties(row.node).position(|prop| prop.name == key)).unwrap_or(0);
+        Some((block, field))
+    }
+
+    fn repair_driver_scope(&mut self, fixture: usize) -> Option<(usize, usize)> {
+        let patch = self.document().fixtures.get(fixture)?.id.clone();
+        let scope = self.driver_scope.as_ref()?;
+        if scope.fixture != patch {
+            self.driver_scope = None;
+            return Some((0, 0));
+        }
+        let depth = self.document().content.get(&patch).and_then(|layers| layers.first())
+            .and_then(Option::as_ref).map_or(0, |stack| scoped_root(&stack.root, &scope.trail).1);
+        if depth == scope.trail.len() { return None; }
+        self.driver_scope.as_mut()?.trail.truncate(depth + 1);
+        self.leave_driver(fixture)
+    }
+
+    fn driver_breadcrumb(&self, fixture: usize) -> String {
+        let Some(patch) = self.document().fixtures.get(fixture) else { return String::new() };
+        let Some(scope) = self.driver_scope.as_ref().filter(|scope| scope.fixture == patch.id) else { return String::new() };
+        let Some(stack) = self.document().content.get(&patch.id).and_then(|layers| layers.first())
+            .and_then(Option::as_ref) else { return String::new() };
+        scope.trail.iter().fold(patch.name.clone(), |mut title, (owner, key)| {
+            if let Some(node) = stack.root.find(*owner) {
+                title.push_str(&format!(" › {} › ∿ {key}", grid_name(&node.behavior)));
+            }
+            title
+        })
+    }
+
+    fn macro_driver(&self, fixture: usize, block: usize, field: usize) -> [f32; 6] {
+        let Ok((_, node, property)) = self.driver_target(fixture, block, field) else { return [0.; 6] };
+        let driven = node.drivers.get(property.name);
+        let start = property.min as f32;
+        let end = property.max as f32;
+        let eligible = property.color.is_none() && property.name != "Seed" && start < end
+            && node.properties.get(property.name).is_some_and(|value| value.is_number() || value.is_boolean());
+        if !eligible {
+            return [if driven.is_some() { 4. } else { 0. }, 0., start, end, start, end];
+        }
+        let range = node.driver_ranges.get(property.name).copied();
         match driven {
-            None => [1., 0., start, end, start, end],
-            Some(driver) => parse_macro_driver(driver).map_or([3., 0., start, end, start, end], |(lane, a, b)|
-                [2., lane as f32, a as f32, b as f32, start, end]),
+            None => [1., 0., property.min.max(0.).min(property.max) as f32,
+                property.max.min(1.).max(property.min) as f32, start, end],
+            Some(driver) => {
+                let legacy = parse_macro_driver(driver);
+                let lane = source_macro_lane(driver).or_else(|| legacy.filter(|_| range.is_none()).map(|(lane, _, _)| lane));
+                let [a, b] = range.or_else(|| legacy.map(|(_, a, b)| [a, b]))
+                    .unwrap_or([property.min.max(0.).min(property.max), property.max.min(1.).max(property.min)]);
+                [if lane.is_some() { 2. } else { 3. }, lane.unwrap_or(0) as f32, a as f32, b as f32, start, end]
+            }
         }
     }
 
     fn set_macro_driver(&mut self, fixture: usize, block: usize, field: usize, lane: usize, a: f64, b: f64) -> Result<()> {
-        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
-        let tree = stack_rows(self, fixture);
-        let node = slot(&tree, block).ok_or("Choose a block")?.node;
-        let property = properties(node).nth(field).ok_or("Choose a property")?;
-        if property.step >= 1. || property.color.is_some() || property.choice_count() != 0
-            || !a.is_finite() || !b.is_finite()
-            || !(property.min.max(0.) - 1e-5..=property.max.min(1.) + 1e-5).contains(&a)
-            || !(property.min.max(0.) - 1e-5..=property.max.min(1.) + 1e-5).contains(&b) {
-            return Err("Choose a continuous property and a range within its bounds".into());
+        let (fixture_id, node, property) = self.driver_target(fixture, block, field)?;
+        validate_range(&property, a, b)?;
+        let name = *MACRO_NAMES.get(lane).ok_or("Choose a macro")?;
+        let key = property.name.to_owned();
+        let node_id = node.id;
+        let fixture = fixture_id.to_owned();
+        let range = [a, b];
+        let driver = node.drivers.get(&key);
+        let mut commands = Vec::new();
+        if let Some(source) = driver.filter(|source| source_macro_lane(source).is_some()) {
+            if source_macro_lane(source) != Some(lane) {
+                commands.push(Command::SetProperty { fixture: fixture.clone(), layer: 0, node: source.id,
+                    key: "Lane".into(), value: name.into() });
+            }
+        } else {
+            if driver.is_some_and(|driver| parse_macro_driver(driver).is_none() || node.driver_ranges.contains_key(&key)) {
+                return Err("Choose the range editor for this driver".into());
+            }
+            let source = Node {
+                id: 0, behavior: MACRO.into(), bypassed: false, drivers: BTreeMap::new(), children: vec![],
+                driver_ranges: BTreeMap::new(), properties: BTreeMap::from([("Lane".into(), name.into())]),
+            };
+            commands.push(Command::SetDriver { fixture: fixture.clone(), layer: 0, node: node_id,
+                key: key.clone(), driver: Some(source) });
         }
-        if node.drivers.get(property.name).is_some_and(|driver| parse_macro_driver(driver).is_none()) {
-            return Err("Edit this driver in Studio".into());
+        commands.push(Command::SetDriverRange { fixture, layer: 0, node: node_id, key, range });
+        self.apply_native(Command::Batch { commands })
+    }
+
+    fn set_driver_range(&mut self, fixture: usize, block: usize, field: usize, a: f64, b: f64) -> Result<()> {
+        let (fixture_id, node, property) = self.driver_target(fixture, block, field)?;
+        validate_range(&property, a, b)?;
+        if !node.driver_ranges.contains_key(property.name) {
+            if let Some((lane, _, _)) = node.drivers.get(property.name).and_then(parse_macro_driver) {
+                return self.set_macro_driver(fixture, block, field, lane, a, b);
+            }
         }
-        let name = MACRO_NAMES.get(lane).ok_or("Choose a macro")?;
-        let source = Node {
-            id: 0, behavior: MACRO.into(), bypassed: false, drivers: BTreeMap::new(), children: vec![],
-            properties: BTreeMap::from([("Lane".into(), (*name).into())]),
+        self.apply_native(Command::SetDriverRange { fixture: fixture_id.into(), layer: 0, node: node.id,
+            key: property.name.into(), range: [a, b] })
+    }
+
+    fn attach_driver(&mut self, fixture: usize, block: usize, field: usize, candidate: usize, tap: Option<usize>) -> Result<()> {
+        let (id, node, property) = self.driver_target(fixture, block, field)?;
+        let mut source = if let Some(tap) = tap {
+            if !(1..=crate::METERS).contains(&tap) { return Err("Choose a Tap".into()); }
+            let tree = scenic::parse(&format!(
+                "name: Audio driver\nstack:\n  Modify.Value.AttackDecay:\n    Attack: 0.02\n    Decay: 0.25\n    in:\n      - Create.Value.Audio.PeakPower: {{Slot: {tap}}}\n"
+            ))?;
+            tree.root
+        } else {
+            let behavior = catalog_key(candidate).ok_or("Choose a block")?;
+            scenic::with_plugins(mpc_components()?, || scenic::new_node(behavior, 0))?
         };
-        let driver = Node {
-            id: 0, behavior: "Modify.Value.MapTo".into(), bypassed: false, drivers: BTreeMap::new(),
-            children: vec![source], properties: BTreeMap::from([
-                ("Minimum".into(), a.clamp(property.min, property.max).into()),
-                ("Maximum".into(), b.clamp(property.min, property.max).into()),
-            ]),
-        };
-        self.apply_native(Command::SetDriver {
-            fixture: fixture_id, layer: 0, node: node.id, key: property.name.into(), driver: Some(driver),
-        })
+        source.bypassed = false;
+        let start = property.min.max(if tap.is_some() && property.name == "Amount" { 0.15 } else { 0. }).min(property.max);
+        let end = property.max.min(1.).max(property.min);
+        validate_range(&property, start, end)?;
+        let mut commands = vec![Command::SetDriver { fixture: id.into(), layer: 0, node: node.id,
+            key: property.name.into(), driver: Some(source) }];
+        if !node.driver_ranges.contains_key(property.name) {
+            commands.push(Command::SetDriverRange { fixture: id.into(), layer: 0, node: node.id,
+                key: property.name.into(), range: [start, end] });
+        }
+        self.apply_native(Command::Batch { commands })
     }
 
     fn clear_macro_driver(&mut self, fixture: usize, block: usize, field: usize) -> Result<()> {
-        let fixture_id = self.document().fixtures.get(fixture).ok_or("Choose a fixture")?.id.clone();
-        let tree = stack_rows(self, fixture);
-        let node = slot(&tree, block).ok_or("Choose a block")?.node;
-        let property = properties(node).nth(field).ok_or("Choose a property")?;
-        let driver = node.drivers.get(property.name).ok_or("No macro is assigned")?;
-        let (lane, a, b) = parse_macro_driver(driver).ok_or("Edit this driver in Studio")?;
-        let value = a + (b - a) * f64::from(self.macros.map_or(0., |values| values[lane]));
-        let node = node.id;
-        let key = property.name.to_owned();
-        let previous = Value::from(property.value);
-        let restore = Command::Batch { commands: vec![
-            Command::SetProperty { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), value: previous },
-            Command::SetDriver { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), driver: Some(driver.clone()) },
-        ]};
+        let (fixture, node, property) = self.driver_target(fixture, block, field)?;
+        if !node.drivers.contains_key(property.name) { return Err("No driver is assigned".into()); }
+        let value = self.engine.driven_property(fixture, 0, node.id, property.name)
+            .cloned().unwrap_or_else(|| node.properties[property.name].clone());
         self.apply_native(Command::Batch { commands: vec![
-            Command::SetDriver { fixture: fixture_id.clone(), layer: 0, node, key: key.clone(), driver: None },
-            Command::SetProperty { fixture: fixture_id, layer: 0, node, key, value: value.into() },
+            Command::SetDriver { fixture: fixture.into(), layer: 0, node: node.id, key: property.name.into(), driver: None },
+            Command::SetProperty { fixture: fixture.into(), layer: 0, node: node.id, key: property.name.into(), value },
         ]})?;
-        self.macro_clear_undo = Some((self.revision(), restore));
+        self.macro_clear_undo = Some((self.revision(), Command::Undo));
         Ok(())
     }
 
@@ -681,8 +823,7 @@ impl Session {
             self.replace(self.revision(), draft.project().clone())?;
             return Ok(0);
         };
-        let mut tree = Vec::new();
-        rows(&stack.root, None, 0, &mut tree);
+        let tree = stack_rows(self, self.document().fixtures.iter().position(|patch| patch.id == fixture_id).unwrap());
         let row = slot(&tree, block).ok_or("Choose a block")?;
         let block = block.min(tree.len() - 1);
         let mut node = row.node.id;
@@ -699,6 +840,9 @@ impl Session {
                     *value = previous.clone();
                     if let Some(driver) = target.drivers.get(name) {
                         replacement.drivers.insert(name.clone(), driver.clone());
+                        if let Some(range) = target.driver_ranges.get(name) {
+                            replacement.driver_ranges.insert(name.clone(), *range);
+                        }
                     }
                 }
             }
@@ -718,11 +862,25 @@ impl Session {
             let mut draft = project.clone();
             let root = &mut draft.content.get_mut(&fixture_id).unwrap()[0].as_mut().unwrap().root;
             root.find_mut(parent.id).unwrap().children.swap(index, other);
-            let mut reordered = Vec::new();
-            rows(root, None, 0, &mut reordered);
-            let selection = reordered.iter().position(|row| row.node.id == node).unwrap();
-            self.replace(self.revision(), draft)?;
+            let stack = draft.content.get_mut(&fixture_id).unwrap()[0].take();
+            let fixture_index = self.document().fixtures.iter().position(|patch| patch.id == fixture_id).unwrap();
+            self.apply_native(Command::ReplaceLayer { fixture: fixture_id, layer: 0, stack })?;
+            let selection = stack_rows(self, fixture_index).iter().position(|row| row.node.id == node).unwrap_or(0);
             return Ok(selection);
+        }
+        if action == 3 && block == 0 {
+            let scope = self.driver_scope.as_ref().filter(|scope| scope.fixture == fixture_id)
+                .and_then(|scope| scope.trail.last());
+            if let Some((owner, key)) = scope {
+                let [child] = row.node.children.as_slice() else {
+                    return Err("Use Clear driver for this driver root".into());
+                };
+                let mut stack = stack.clone();
+                stack.root.find_mut(*owner).ok_or("Driver owner is missing")?
+                    .drivers.insert(key.clone(), child.clone());
+                self.apply_native(Command::ReplaceLayer { fixture: fixture_id, layer: 0, stack: Some(stack) })?;
+                return Ok(0);
+            }
         }
         let input_index = match action {
             11 => field.min(row.node.children.len()),
@@ -763,12 +921,9 @@ impl Session {
             10 => Command::SetNodeBypassed { fixture: fixture_id.clone(), layer: 0, node, bypassed: value >= 0.5 },
             _ => return Err("Choose an edit".into()),
         };
-        let mut draft = mpc_engine(project.clone())?;
-        draft.apply(command)?;
-        let mut edited = Vec::new();
-        if let Some(stack) = draft.project().content.get(&fixture_id).and_then(|layers| layers.first()).and_then(Option::as_ref) {
-            rows(&stack.root, None, 0, &mut edited);
-        }
+        let fixture_index = self.document().fixtures.iter().position(|patch| patch.id == fixture_id).unwrap();
+        self.apply_native(command)?;
+        let edited = stack_rows(self, fixture_index);
         let selection = if matches!(action, 1 | 11 | 13 | 14) {
             edited.iter().position(|entry| {
                 entry.parent.is_some_and(|parent| parent.id == node &&
@@ -780,7 +935,6 @@ impl Session {
         } else {
             block.min(edited.len().saturating_sub(1))
         };
-        self.replace(self.revision(), draft.project().clone())?;
         Ok(selection)
     }
 
@@ -794,7 +948,7 @@ impl Session {
                     rows(&stack.root, None, 0, &mut tree);
                     for row in tree {
                         for (name, driver) in &row.node.drivers {
-                            if parse_macro_driver(driver).is_some_and(|(lane, _, _)| lane == candidate) {
+                            if source_macro_lane(driver).or_else(|| parse_macro_driver(driver).map(|m| m.0)) == Some(candidate) {
                                 count += 1;
                                 if first.is_none() { first = Some(format!("{} {}", grid_name(&row.node.behavior), name)); }
                             }
@@ -874,8 +1028,9 @@ impl Session {
                 || if kind == 19 { "No editable property".into() } else { String::new() },
                 |mut property| {
                     if kind == 19 { return property.name.into(); }
-                    if let Some((lane, a, b)) = row.node.drivers.get(property.name).and_then(parse_macro_driver) {
-                        property.value = a + (b - a) * f64::from(self.macros.map_or(0., |values| values[lane]));
+                    if let Some(value) = self.engine.driven_property(&patch.id, 0, row.node.id, property.name) {
+                        property.value = value.as_f64().or_else(|| value.as_bool().map(|v| f64::from(u8::from(v))))
+                            .unwrap_or(property.value);
                     }
                     if property.name == "Export" && matches!(row.node.behavior.as_str(), AUDIO_PEAK | AUDIO_RMS) {
                         let slot = property.value as usize;
@@ -1335,6 +1490,7 @@ pub(crate) struct PocketTarget {
     node: u64,
     behavior: String,
     property: String,
+    endpoint: Option<usize>,
 }
 
 impl Session {
@@ -1348,13 +1504,43 @@ impl Session {
             return Err("Choose a free numeric, switch or menu property".into());
         }
         self.pocket[pad] = Some(PocketTarget {
-            fixture: id.clone(), node: node.id, behavior: node.behavior.clone(), property: property.name.into(),
+            fixture: id.clone(), node: node.id, behavior: node.behavior.clone(), property: property.name.into(), endpoint: None,
         });
         Ok(())
     }
 
-    fn resolve_pocket(&self, pad: usize) -> Option<(usize, usize, usize, f32)> {
+    fn bind_pocket_endpoint(&mut self, pad: usize, fixture: usize, block: usize, field: usize, endpoint: usize) -> Result<()> {
+        if pad >= self.pocket.len() || endpoint > 1 { return Err("Unknown pad or endpoint".into()); }
+        let (id, owner, property) = self.driver_target(fixture, block, field)?;
+        if !owner.driver_ranges.contains_key(property.name) {
+            return Err("Set the output range before mapping it".into());
+        }
+        self.pocket[pad] = Some(PocketTarget {
+            fixture: id.into(), node: owner.id, behavior: owner.behavior.clone(),
+            property: property.name.into(), endpoint: Some(endpoint),
+        });
+        Ok(())
+    }
+
+    fn pocket_endpoint(&self, pad: usize) -> Option<(usize, &PocketTarget, Property<'_>, [f64; 2])> {
         let target = self.pocket.get(pad)?.as_ref()?;
+        target.endpoint?;
+        let fixture = self.document().fixtures.iter().position(|item| item.id == target.fixture)?;
+        let owner = self.document().content.get(&target.fixture)?.first()?.as_ref()?.root.find(target.node)?;
+        if target.behavior != owner.behavior { return None; }
+        let property = properties(owner).find(|property| property.name == target.property && property.max > property.min)?;
+        let range = *owner.driver_ranges.get(&target.property)?;
+        Some((fixture, target, property, range))
+    }
+
+    fn resolve_pocket(&self, pad: usize) -> Option<(usize, usize, usize, f32)> {
+        if let Some((fixture, target, property, range)) = self.pocket_endpoint(pad) {
+            let endpoint = target.endpoint?;
+            let position = (range[endpoint] - property.min) / (property.max - property.min);
+            return Some((fixture, usize::MAX, endpoint, position.clamp(0., 1.) as f32));
+        }
+        let target = self.pocket.get(pad)?.as_ref()?;
+        if target.endpoint.is_some() { return None; }
         let fixture = self.document().fixtures.iter().position(|item| item.id == target.fixture)?;
         let tree = stack_rows(self, fixture);
         let block = tree.iter().position(|row| row.node.id == target.node && row.node.behavior == target.behavior)?;
@@ -1374,7 +1560,18 @@ impl Session {
         } else {
             value as f32 / 127.
         };
-        self.edit_grid_property(fixture, block, field, f64::from(next), false)?;
+        if block == usize::MAX {
+            let (_, target, property, mut range) = self.pocket_endpoint(pad).ok_or("Output range is unavailable")?;
+            let value = property.min + f64::from(next) * (property.max - property.min);
+            let previous = range[field];
+            range[field] = if property.step >= 1. { value.round() } else { value };
+            if previous != range[field] {
+                self.apply_native(Command::SetDriverRange { fixture: target.fixture.clone(), layer: 0,
+                    node: target.node, key: target.property.clone(), range })?;
+            }
+        } else {
+            self.edit_grid_property(fixture, block, field, f64::from(next), false)?;
+        }
         *position = next;
         Ok(())
     }
@@ -1391,6 +1588,15 @@ pub unsafe extern "C" fn schema_session_pocket_bind(
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
         session.bind_pocket(pad, fixture, block, field).is_ok()
+    }))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_pocket_bind_endpoint(
+    handle: *const Handle, pad: usize, fixture: usize, block: usize, field: usize, endpoint: usize,
+) -> bool {
+    handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| {
+        session.bind_pocket_endpoint(pad, fixture, block, field, endpoint).is_ok()
     }))
 }
 
@@ -1436,6 +1642,80 @@ pub unsafe extern "C" fn schema_session_grid_field(
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn schema_session_driver_command(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, action: u32,
+    choice: usize, revision: u64, selected: *mut [usize; 2],
+) -> bool {
+    let Some(handle) = handle.as_ref() else { return false };
+    handle.shared.with_session(|session| {
+        let selection = match action {
+            0 => session.enter_driver(fixture, block, field).ok().map(|_| (0, 0)),
+            1 => session.leave_driver(fixture),
+            2 | 3 if session.revision() == revision => {
+                let (candidate, tap) = if action == 3 { (0, Some(choice)) } else { (choice, None) };
+                session.attach_driver(fixture, block, field, candidate, tap).ok()
+                    .and_then(|_| session.enter_driver(fixture, block, field).ok()).map(|_| (0, 0))
+            }
+            4 => session.repair_driver_scope(fixture),
+            _ => None,
+        };
+        if let Some((block, field)) = selection {
+            if let Some(selected) = selected.as_mut() { *selected = [block, field]; }
+            true
+        } else { false }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_driver_label(
+    handle: *const Handle, fixture: usize, block: usize, field: usize, kind: u32,
+    label: *mut u8, capacity: usize,
+) -> bool {
+    let Some(handle) = handle.as_ref() else { return false };
+    if label.is_null() || capacity == 0 { return false; }
+    handle.shared.with_session(|session| {
+        let text = if kind == 0 {
+            session.driver_breadcrumb(fixture)
+        } else if let Ok((id, node, mut property)) = session.driver_target(fixture, block, field) {
+            if kind == 1 {
+                let range = session.macro_driver(fixture, block, field);
+                if range[0] < 2. { return false; }
+                property.value = f64::from(range[2]);
+                let start = property.label();
+                property.value = f64::from(range[3]);
+                format!("Range {start} → {}", property.label())
+            } else if kind == 2 {
+                format!("{} › {}", grid_name(&node.behavior), property.name)
+            } else {
+                session.engine.driven_property(id, 0, node.id, property.name).map_or_else(
+                    || "Waiting for signal".into(), |value| {
+                        property.value = value.as_f64().or_else(|| value.as_bool().map(|on| f64::from(u8::from(on))))
+                            .unwrap_or(property.value);
+                        format!("{} · {}", property.name, property.label())
+                    })
+            }
+        } else { String::new() };
+        let mut count = text.len().min(capacity - 1);
+        while !text.is_char_boundary(count) { count -= 1; }
+        std::ptr::copy_nonoverlapping(text.as_ptr(), label, count);
+        *label.add(count) = 0;
+        !text.is_empty()
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_driver_signal(
+    handle: *const Handle, fixture: usize, block: usize, field: usize,
+) -> f32 {
+    let Some(handle) = handle.as_ref() else { return 0. };
+    handle.shared.with_session(|session| {
+        let Ok((id, owner, property)) = session.driver_target(fixture, block, field) else { return 0. };
+        let Some(root) = owner.drivers.get(property.name) else { return 0. };
+        session.engine.current_node_value(id, 0, root.id).unwrap_or(0.).clamp(0., 1.) as f32
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn schema_session_grid_macro(
     handle: *const Handle, fixture: usize, block: usize, field: usize, result: *mut [f32; 7], revision: *mut u64,
 ) {
@@ -1454,10 +1734,11 @@ pub unsafe extern "C" fn schema_session_grid_edit_macro(
     revision: u64,
 ) -> bool {
     handle.as_ref().is_some_and(|handle| handle.shared.with_session(|session| match action {
-        0 | 1 if session.revision() != revision => false,
+        0 | 1 | 3 if session.revision() != revision => false,
         0 => session.set_macro_driver(fixture, block, field, lane, a.into(), b.into()).is_ok(),
         1 => session.clear_macro_driver(fixture, block, field).is_ok(),
         2 => session.undo_macro_clear().is_ok(),
+        3 => session.set_driver_range(fixture, block, field, a.into(), b.into()).is_ok(),
         _ => false,
     }))
 }
@@ -1752,6 +2033,82 @@ mod tests {
         let restored = session.tick_inputs([0.; crate::METERS], [0.; crate::METERS],
             macros, 0.03, crate::ClockInput::default()).unwrap()[0];
         assert_eq!(restored, 51);
+    }
+
+    #[test]
+    fn custom_driver_range_survives_scope_edits_and_project_round_trip() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        let fixture = project.fixtures[0].id.clone();
+        project.content.get_mut(&fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Driver\nstack:\n  Create.Value.Constant:\n    Value:\n      Create.Value.Constant: {Value: 0.25}\n"
+        ).unwrap());
+        session.replace(0, project).unwrap();
+        let owner = stack_rows(&session, 0)[0].node.id;
+        let driver = stack_rows(&session, 0)[0].node.drivers["Value"].id;
+        session.set_driver_range(0, 0, 0, 0.8, 0.2).unwrap();
+        session.enter_driver(0, 0, 0).unwrap();
+        assert_eq!(stack_rows(&session, 0)[0].node.id, driver);
+        session.edit_grid_property(0, 0, 0, 0.5, true).unwrap();
+        assert_eq!(session.leave_driver(0), Some((0, 0)));
+        assert_eq!(stack_rows(&session, 0)[0].node.id, owner);
+        let saved = serde_json::to_vec(session.document()).unwrap();
+        session.restore(serde_json::from_slice(&saved).unwrap()).unwrap();
+        assert_eq!(session.macro_driver(0, 0, 0)[2..4], [0.8, 0.2]);
+        for _ in 0..2 {
+            session.tick_inputs([0.; crate::METERS], [0.; crate::METERS],
+                [0.; 8], 0.03, crate::ClockInput::default()).unwrap();
+        }
+        assert_eq!(session.engine.current_snapshot().universes[&crate::UNIVERSE][0], 128);
+        session.clear_macro_driver(0, 0, 0).unwrap();
+        session.tick_inputs([0.; crate::METERS], [0.; crate::METERS],
+            [0.; 8], 0.03, crate::ClockInput::default()).unwrap();
+        assert_eq!(session.engine.current_snapshot().universes[&crate::UNIVERSE][0], 128);
+        session.undo_macro_clear().unwrap();
+        assert_eq!(session.macro_driver(0, 0, 0)[2..4], [0.8, 0.2]);
+    }
+
+    #[test]
+    fn audio_starter_range_survives_wrapping_and_pocket_edits() {
+        let mut session = Session::new().unwrap();
+        let mut project = session.document().clone();
+        let fixture = project.fixtures[0].id.clone();
+        project.content.get_mut(&fixture).unwrap()[0] = Some(scenic::parse(
+            "name: Driver\nstack:\n  Create.Value.Constant: {Value: 0.4}\n"
+        ).unwrap());
+        session.replace(0, project).unwrap();
+        session.attach_driver(0, 0, 0, 0, Some(1)).unwrap();
+        session.set_driver_range(0, 0, 0, 0.2, 0.8).unwrap();
+        session.bind_pocket_endpoint(0, 0, 0, 0, 1).unwrap();
+        session.enter_driver(0, 0, 0).unwrap();
+        assert!(session.driver_breadcrumb(0).ends_with("∿ Value"));
+        let driver = stack_rows(&session, 0)[0].node.id;
+        let clamp = catalog_index("Modify.Value.Clamp").unwrap();
+        session.local_edit(0, 0, 0, clamp, 2, 0., 0).unwrap();
+        assert_eq!(stack_rows(&session, 0)[1].node.id, driver);
+        session.local_edit(0, 0, 0, 0, 3, 0., 0).unwrap();
+        assert_eq!(stack_rows(&session, 0)[0].node.id, driver);
+        let mut position = 0.;
+        session.move_pocket(0, &mut position, 127, false).unwrap();
+        assert_eq!(session.macro_driver(0, usize::MAX, 0)[2..4], [0.2, 1.0]);
+        let field = properties(stack_rows(&session, 0)[0].node)
+            .position(|value| value.name == "Decay").unwrap();
+        let constant = catalog_index("Create.Value.Constant").unwrap();
+        session.attach_driver(0, 0, field, constant, None).unwrap();
+        session.enter_driver(0, 0, field).unwrap();
+        assert!(session.driver_breadcrumb(0).ends_with("∿ Decay"));
+        session.set_driver_range(0, usize::MAX, 0, 0.3, 0.6).unwrap();
+        assert_eq!(session.leave_driver(0), Some((0, field)));
+        assert_eq!(session.macro_driver(0, usize::MAX, 0)[2..4], [0.2, 1.0]);
+        assert_eq!(session.macro_driver(0, 0, field)[2..4], [0.3, 0.6]);
+
+        let owner = session.document().content[&fixture][0].as_ref().unwrap().root.id;
+        session.apply_native(Command::SetDriver {
+            fixture, layer: 0, node: owner, key: "Value".into(), driver: None,
+        }).unwrap();
+        assert_eq!(session.repair_driver_scope(0), Some((0, 0)));
+        assert!(session.driver_breadcrumb(0).is_empty());
+        assert!(session.resolve_pocket(0).is_none());
     }
 
     #[test]

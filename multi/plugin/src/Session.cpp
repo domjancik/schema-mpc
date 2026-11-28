@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <string_view>
 #include <cstdlib>
 #include <deque>
 #include <mutex>
@@ -101,6 +102,10 @@ extern "C" bool schema_session_grid_properties(const GraphHandle*, size_t, size_
 extern "C" void schema_session_grid_feedback(const GraphHandle*, size_t, size_t, uint32_t, uint8_t*);
 extern "C" void schema_session_grid_field(const GraphHandle*, size_t, size_t, size_t, float*);
 extern "C" void schema_session_grid_macro(const GraphHandle*, size_t, size_t, size_t, float*, uint64_t*);
+extern "C" bool schema_session_driver_command(const GraphHandle*, size_t, size_t, size_t, uint32_t, size_t, uint64_t, size_t*);
+extern "C" bool schema_session_driver_label(const GraphHandle*, size_t, size_t, size_t, uint32_t, uint8_t*, size_t);
+extern "C" float schema_session_driver_signal(const GraphHandle*, size_t, size_t, size_t);
+extern "C" bool schema_session_pocket_bind_endpoint(const GraphHandle*, size_t, size_t, size_t, size_t, size_t);
 extern "C" bool schema_session_grid_edit_macro(const GraphHandle*, size_t, size_t, size_t, size_t, size_t,
                                                float, float, uint64_t);
 extern "C" bool schema_session_pocket_bind(const GraphHandle*, size_t, size_t, size_t, size_t);
@@ -336,7 +341,7 @@ public:
             CompactRows * (2 * CompactColumns + 3), 0));
         addPanelParam(mpc::boolParam("midi_io", "MIDI I/O", false));
         addPanelParam(mpc::intParam("midi_io_status", "MIDI I/O status", 0, 1, 0));
-        addPanelParam(mpc::intParam("macro_mapping_state", "Mapping state", 0, 3, 0));
+        addPanelParam(mpc::intParam("macro_mapping_state", "Mapping state", 0, 4, 0));
         addPanelParam(mpc::boolParam("macro_mapping_mode", "Macro mapping editor", false));
         addPanelParam(mpc::boolParam("macro_mapping_open", "Open macro mapping", false));
         addPanelParam(mpc::intParam("macro_mapping_lane", "Mapping lane", 1, 8, 1));
@@ -498,6 +503,27 @@ public:
         addPanelParam(mpc::boolParam("pocket_picker_open", "Pocket picker open", false));
         addPanelParam(mpc::intParam("pocket_seam_row", "Pocket seam row", 0, CompactRows, 0));
         addPanelParam(mpc::intParam("pocket_seam_position", "Pocket seam position", 0, 2 * CompactColumns + 2, 0));
+        addPanelParam(mpc::intParam("driver_panel", "Driver panel", 0, 3, 0));
+        addPanelParam(mpc::boolParam("driver_scope", "Driver scope", false));
+        addPanelParam(mpc::boolParam("driver_macro_visible", "Driver macro visible", false));
+        addPanelParam(mpc::boolParam("driver_breadcrumb", "Driver breadcrumb", false));
+        addPanelParam(mpc::boolParam("driver_target", "Driver target", false));
+        addPanelParam(mpc::boolParam("driver_range", "Driver output range", false));
+        addPanelParam(mpc::boolParam("driver_leaf_range", "Property output range", false));
+        addPanelParam(mpc::boolParam("driver_macro", "Choose macro driver", false));
+        addPanelParam(mpc::boolParam("driver_audio", "Choose audio driver", false));
+        addPanelParam(mpc::boolParam("driver_custom", "Choose custom driver", false));
+        addPanelParam(mpc::boolParam("driver_enter", "Edit driver stack", false));
+        addPanelParam(mpc::boolParam("driver_back", "Driver panel back", false));
+        addPanelParam(mpc::boolParam("driver_confirm", "Confirm clear driver", false));
+        for (int tap = 1; tap <= 8; ++tap) {
+            const auto suffix = std::to_string(tap);
+            addPanelParam(mpc::boolParam(("driver_tap_" + suffix).c_str(), ("Driver Tap " + suffix).c_str(), false));
+        }
+        addPanelParam(mpc::boolParam("driver_start_entry", "Enter range start", false));
+        addPanelParam(mpc::boolParam("driver_end_entry", "Enter range end", false));
+        addPanelParam(mpc::boolParam("driver_mapping_title", "Driver mapping target", false));
+        addPanelParam(mpc::floatParam("driver_signal", "Driver source level", 0, 1, 0, "", 3));
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
@@ -569,6 +595,12 @@ public:
         set(ScenePlace, 0);
         set(ModelMode, 0);
         set(StackFixturePicker, 0);
+        set(DriverPanel, 0);
+        set(DriverScope, 0);
+        set(DriverMacroVisible, 0);
+#ifdef SCHEMA_SESSION_ARM
+        driverRangeDirty_.store(false, std::memory_order_release);
+#endif
         for (int index : {PatchMonitor, PatchMonitorPage, PatchMonitorPrevious, PatchMonitorNext, PatchMonitorHasFrame})
             set(index, 0);
         for (int index : {FixtureDelete, FixtureDeleteConfirm, FixtureDeleteCancel, FixtureDeletePending})
@@ -663,12 +695,12 @@ public:
 #ifdef SCHEMA_SESSION_ARM
         if (!syncingGridProperties_.load(std::memory_order_relaxed) && getBool(MacroMappingMode)) {
             if (std::isfinite(value)) {
-                if (index == GridFieldProgress) publishPanel(MacroMappingLane, 1 + stackZoneAt(value, MacroCount));
-                if (index == GridValue) {
-                    const float low = mappingLow_.load(std::memory_order_relaxed);
-                    const float high = mappingHigh_.load(std::memory_order_relaxed);
-                    publishPanel(MacroMappingA, low + value * (high - low));
-                }
+                if (index == GridFieldProgress && getBool(DriverMacroVisible))
+                    publishPanel(MacroMappingLane, 1 + stackZoneAt(value, MacroCount));
+                if (index == GridValue)
+                    publishPanel(MacroMappingA, value);
+                if (index == MacroMappingA || index == MacroMappingB || index == MacroMappingLane)
+                    driverRangeDirty_.store(true, std::memory_order_release);
             }
             if (index == GridFieldProgress || index == GridValue || index == GridEnumScrub)
                 return;
@@ -733,6 +765,7 @@ public:
             (index == Commit || index == Insert || index == Reorder ||
              index == Remove || index == ApplyProperty || index == ApplyDmx || index == Browse ||
              index == ApplyArtTarget || index == ResetArtTarget || index == MacroMappingOpen ||
+             index == DriverBreadcrumb || (index >= DriverRange && index <= DriverEndEntry) ||
              (index >= FixtureRowFirst && index <= ResetPatch) || index == SceneApply || index == SceneCancel ||
              index == BranchUndo || (index >= FixtureDelete && index <= FixtureDeleteCancel) ||
              index == PatchMonitorPrevious || index == PatchMonitorNext ||
@@ -829,7 +862,31 @@ public:
         }
         if (index == MacroMappingOpen) {
             const int lane = assignedMacro_.load(std::memory_order_relaxed);
-            out = lane == 0 ? "Assign macro" : "Edit Macro " + std::to_string(lane);
+            out = lane == 0 ? "Drive…" : "∿ Macro " + std::to_string(lane);
+            return true;
+        }
+        if (index == DriverBreadcrumb || index == DriverTarget || index == DriverRange || index == DriverLeafRange ||
+            index == DriverMappingTarget) {
+            const uint32_t kind = index == DriverBreadcrumb ? 0 : index == DriverTarget ? 3 : index == DriverMappingTarget ? 2 : 1;
+            uint8_t label[128]{};
+            schema_session_driver_label(graph_, getInt(Fixture), (index == DriverLeafRange ||
+                (index == DriverMappingTarget && !mappingOwner_.load(std::memory_order_relaxed))) ?
+                static_cast<size_t>(getInt(Block)) : SIZE_MAX, getInt(GridField), kind, label, sizeof(label));
+            out = reinterpret_cast<const char*>(label);
+            if (index == DriverBreadcrumb) {
+                for (auto pos = out.find("∿ "); pos != std::string::npos; pos = out.find("∿ ", pos))
+                    out.erase(pos, std::string_view("∿ ").size());
+            }
+            if (index == DriverBreadcrumb && out.size() > 31) {
+                const std::string separator = " › ";
+                const auto last = out.rfind(separator);
+                const auto parent = last == std::string::npos || last == 0 ? std::string::npos
+                    : out.rfind(separator, last - 1);
+                if (parent != std::string::npos) {
+                    const std::string tail = out.substr(parent + separator.size());
+                    out = tail.size() <= 25 ? "… " + tail : out.substr(last + separator.size());
+                }
+            }
             return true;
         }
         const bool mapping = getBool(MacroMappingMode);
@@ -842,7 +899,7 @@ public:
             if (index == GridValue) value = get(MacroMappingA);
             if (index == StackInputDial) value = get(MacroMappingB);
             char formatted[24]{};
-            std::snprintf(formatted, sizeof(formatted), "%.3f", double(value));
+            std::snprintf(formatted, sizeof(formatted), "%.3f", double(driverEndpoint(value)));
             out = formatted;
             return true;
         }
@@ -1190,7 +1247,11 @@ private:
            PocketArm = PocketFirst + 12, PocketLearn, PocketConnected, PocketCursorCell, PocketAccessoryMode,
            PocketActionText, PocketControls, PocketGuideSelection = PocketControls + 48,
            PocketGuideTopic, PocketGuideDetail, PocketGuidePickFirst,
-           PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen, PocketSeamRow, PocketSeamPosition };
+           PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen, PocketSeamRow, PocketSeamPosition,
+           DriverPanel, DriverScope, DriverMacroVisible, DriverBreadcrumb, DriverTarget, DriverRange,
+           DriverLeafRange, DriverMacro, DriverAudio, DriverCustom, DriverEnter, DriverBack, DriverConfirm,
+           DriverTapFirst, DriverTapLast = DriverTapFirst + 7, DriverStartEntry, DriverEndEntry,
+           DriverMappingTarget, DriverSignal };
     static constexpr int PocketPads = 12;
     static constexpr int PocketLiftInputTarget = 6;
     static constexpr unsigned LiftInputEdit = 15;
@@ -1493,6 +1554,7 @@ private:
         publishPanel(MacroMappingState, mapping[0]);
         assignedMacro_.store(mapping[0] == 2 ? static_cast<int>(mapping[1]) + 1 : 0, std::memory_order_relaxed);
         notifyHostParameterChanged(MacroMappingOpen);
+        notifyHostParameterChanged(DriverLeafRange);
         if (getBool(MacroMappingMode) && mappingContext_ != gridContext()) {
             publishPanel(MacroMappingMode, 0);
             resetPosition = true;
@@ -1566,13 +1628,13 @@ private:
             syncingDials_.store(false, std::memory_order_relaxed);
             if (!step || reset)
                 continue;
-            if (parameter == StackBlockDial) {
+            if (parameter == StackBlockDial && getBool(MacroMappingMode)) {
+                continue;
+            } else if (parameter == StackBlockDial) {
                 const auto target = schema_session_grid_step(graph_, getInt(Fixture), getInt(Block), step);
                 publishPanel(Block, static_cast<float>(target));
             } else if (getBool(MacroMappingMode)) {
-                const float low = mappingLow_.load(std::memory_order_relaxed);
-                const float high = mappingHigh_.load(std::memory_order_relaxed);
-                publishPanel(MacroMappingB, std::clamp(get(MacroMappingB) + step * (high - low) / 50.f, low, high));
+                publishPanel(MacroMappingB, std::clamp(get(MacroMappingB) + step / 50.f, 0.f, 1.f));
             } else {
                 publishPanel(GridInput, static_cast<float>(stackStep(getInt(GridInput), getInt(GridInputCount), step)));
             }
@@ -1706,6 +1768,7 @@ private:
     {
         int mode = getInt(GridPicker);
         if (control == GridAdd || control == GridInsert || control == GridExchange) {
+            driverPicker_ = false;
             pocketPickerEdit_ = 0;
             if (control == GridAdd && getInt(FoldState) == 2) {
                 schema_session_grid_fold(graph_, getInt(Fixture), getInt(Block), true);
@@ -1752,6 +1815,13 @@ private:
                 const auto candidate = gridCandidate(page, control - GridTypeFirst);
                 const auto action = pocketOwnsPicker_ && pocketPickerEdit_ ?
                     pocketPickerEdit_ : mode == 1 ? 11 : mode == 4 ? 12 : 2;
+                if (driverPicker_) {
+                    const bool attached = changeDriverScope(2, candidate, driverChoiceRevision_);
+                    publishPanel(GridError, !attached);
+                    driverPicker_ = false;
+                    updatePicker(0);
+                    return;
+                }
                 const auto selection = schema_session_edit(graph_, pickerFixture_, pickerBlock_, pickerInput_,
                                                            candidate, action, 0, 0);
                 if (selection >= 0) {
@@ -1764,6 +1834,7 @@ private:
         } else {
             mode = 0;
         }
+        if (!mode) driverPicker_ = false;
         set(control, 0);
         notifyHostParameterChanged(control);
         updatePicker(mode);
@@ -1898,6 +1969,7 @@ private:
             if (kind == 0 || kind == 3 || getInt(GridPicker) != 0 || getInt(MacroMappingState) >= 2)
                 return;
             entryContext_ = gridContext();
+            driverEndpointIndex_ = -1;
             if (kind == ColorEntryKind) {
                 uint32_t color = 0;
                 if (!schema_session_grid_color(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
@@ -1922,6 +1994,7 @@ private:
         const int key = control - GridKeyFirst;
         if (key == 14) {
             publishPanel(GridError, 0);
+            driverEndpointIndex_ = -1;
             closeEntry();
             return;
         }
@@ -1939,6 +2012,21 @@ private:
                 if (end == start || *end != '\0' || !std::isfinite(value))
                     return;
             } else if (key >= (kind == 2 ? 2 : 3)) {
+                return;
+            }
+            if (driverEndpointIndex_ >= 0) {
+                const float low = mappingLow_.load(std::memory_order_relaxed);
+                const float high = mappingHigh_.load(std::memory_order_relaxed);
+                if (value < low || value > high) {
+                    publishPanel(GridError, 1);
+                    return;
+                }
+                const float normalized = (value - low) / (high - low);
+                publishPanel(driverEndpointIndex_ == 0 ? MacroMappingA : MacroMappingB, normalized);
+                if (driverEndpointIndex_ == 0)
+                    publishPanel(GridValue, normalized);
+                driverEndpointIndex_ = -1;
+                closeEntry();
                 return;
             }
             const bool applied = schema_session_grid_set_field(graph_, getInt(Fixture), getInt(Block),
@@ -2557,59 +2645,218 @@ private:
         requestDisplayUpdate();
     }
 
+    float driverEndpoint(float normalized) const
+    {
+        const float low = mappingLow_.load(std::memory_order_relaxed);
+        const float high = mappingHigh_.load(std::memory_order_relaxed);
+        return low + std::clamp(normalized, 0.f, 1.f) * (high - low);
+    }
+
+    void refreshDriverScope()
+    {
+        uint8_t text[128]{};
+        const bool active = schema_session_driver_label(graph_, getInt(Fixture), 0, 0, 0, text, sizeof(text));
+        publishPanel(DriverScope, active);
+        for (const int parameter : {DriverBreadcrumb, DriverRange, DriverTarget})
+            notifyHostParameterChanged(parameter);
+    }
+
+    bool changeDriverScope(uint32_t action, size_t choice = 0, uint64_t revision = 0)
+    {
+        size_t selected[2]{};
+        if (!schema_session_driver_command(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
+                                           action, choice, revision, selected))
+            return false;
+        gridValueEdit_.store(0, std::memory_order_release);
+        driverRangeDirty_.store(false, std::memory_order_release);
+        driverCommitAt_ = {};
+        publishPanel(DriverPanel, 0);
+        publishPanel(MacroMappingMode, 0);
+        publishPanel(GridMoving, 0);
+        resetDials_.store(true, std::memory_order_release);
+        publishPanel(Block, static_cast<float>(selected[0]));
+        refreshDriverScope();
+        refreshBlockLabels();
+        publishPanel(GridField, static_cast<float>(selected[1]));
+        refreshGridField(0, 0, true);
+        if (pocketMode_ == pocket::PanelMode::Author)
+            updatePocketCursor(-3);
+        return true;
+    }
+
+    void openDriverRange(bool owner, bool draft = false)
+    {
+        const auto block = owner ? SIZE_MAX : static_cast<size_t>(getInt(Block));
+        float mapping[7]{};
+        schema_session_grid_macro(graph_, getInt(Fixture), block, getInt(GridField), mapping, &mappingRevision_);
+        if (mapping[0] < 1 || mapping[0] > 3 || mapping[5] <= mapping[4])
+            return;
+        mappingOwner_ = owner;
+        mappingContext_ = gridContext();
+        mappingState_ = static_cast<int>(mapping[0]);
+        mappingDraft_ = draft;
+        pocketRangeLearn_ = false;
+        pocketRangeEnd_ = 0;
+        driverCommitAt_ = {};
+        driverRangeDirty_.store(false, std::memory_order_release);
+        mappingLow_ = mapping[4];
+        mappingHigh_ = mapping[5];
+        const auto normalized = [&](float value) { return std::clamp((value - mapping[4]) / (mapping[5] - mapping[4]), 0.f, 1.f); };
+        syncingGridProperties_.store(true, std::memory_order_relaxed);
+        publishPanel(DriverPanel, 0);
+        publishPanel(DriverMacroVisible, mappingState_ <= 2);
+        publishPanel(MacroMappingCanUndo, mapping[6]);
+        publishPanel(MacroMappingLane, mapping[1] + 1);
+        publishPanel(MacroMappingA, normalized(mapping[2]));
+        publishPanel(MacroMappingB, normalized(mapping[3]));
+        publishPanel(GridError, 0);
+        publishPanel(MacroMappingMode, 1);
+        if (getBool(DriverMacroVisible))
+            publishPanel(GridFieldProgress, (getInt(MacroMappingLane) - .5f) / MacroCount);
+        publishPanel(GridValue, get(MacroMappingA));
+        publishPanel(DriverSignal, 0);
+        notifyHostParameterChanged(DriverMappingTarget);
+        notifyHostParameterChanged(DriverTarget);
+        syncingGridProperties_.store(false, std::memory_order_relaxed);
+    }
+
+    bool commitDriverRange(int action)
+    {
+        if (mappingContext_ != gridContext())
+            return false;
+        const auto block = mappingOwner_ ? SIZE_MAX : static_cast<size_t>(getInt(Block));
+        const bool applied = schema_session_grid_edit_macro(graph_, getInt(Fixture), block, getInt(GridField),
+            action, getInt(MacroMappingLane) - 1, driverEndpoint(get(MacroMappingA)), driverEndpoint(get(MacroMappingB)),
+            mappingRevision_);
+        publishPanel(GridError, !applied);
+        if (applied) {
+            float mapping[7]{};
+            schema_session_grid_macro(graph_, getInt(Fixture), block, getInt(GridField), mapping, &mappingRevision_);
+            mappingState_ = static_cast<int>(mapping[0]);
+            refreshDriverScope();
+            notifyHostParameterChanged(DriverLeafRange);
+            if (action != 3) refreshMacroTargets();
+        }
+        return applied;
+    }
+
     void runMacroMapping(int control)
     {
-        const int fixture = getInt(Fixture), block = getInt(Block), field = getInt(GridField);
         publishPanel(control, 0);
-        if (control == MacroMappingOpen) {
-            float mapping[7]{};
-            schema_session_grid_macro(graph_, fixture, block, field, mapping, &mappingRevision_);
-            if (mapping[0] != 1 && mapping[0] != 2)
-                return;
-            publishPanel(MacroMappingCanUndo, mapping[6]);
-            mappingContext_ = gridContext();
-            mappingLow_ = mapping[4];
-            mappingHigh_ = mapping[5];
-            publishPanel(MacroMappingLane, mapping[1] + 1);
-            publishPanel(MacroMappingA, std::clamp(mapping[2], mapping[4], mapping[5]));
-            publishPanel(MacroMappingB, std::clamp(mapping[3], mapping[4], mapping[5]));
-            publishPanel(GridError, 0);
-            syncingGridProperties_.store(true, std::memory_order_relaxed);
-            publishPanel(MacroMappingMode, 1);
-            publishPanel(GridFieldProgress, (getInt(MacroMappingLane) - .5f) / MacroCount);
-            publishPanel(GridValue, (get(MacroMappingA) - mapping[4]) / (mapping[5] - mapping[4]));
-            syncingGridProperties_.store(false, std::memory_order_relaxed);
+        if (control == MacroMappingOpen || control == DriverLeafRange || control == DriverRange) {
+            if (control == MacroMappingOpen && getInt(MacroMappingState) == 1) {
+                float mapping[7]{};
+                schema_session_grid_macro(graph_, getInt(Fixture), getInt(Block), getInt(GridField), mapping,
+                                          &driverChoiceRevision_);
+                publishPanel(MacroMappingCanUndo, mapping[6]);
+                driverChoiceContext_ = gridContext();
+                publishPanel(DriverPanel, 1);
+            } else {
+                openDriverRange(control == DriverRange);
+            }
             return;
         }
-        if (!getBool(MacroMappingMode))
-            return;
-        if (control == MacroMappingCancel) {
-            publishPanel(MacroMappingMode, 0);
-            refreshGridField(0, 0, true);
-            publishPanel(GridError, 0);
+        if (control == MacroMappingUndo && !getBool(MacroMappingMode) && getInt(DriverPanel) == 1) {
+            const bool applied = schema_session_grid_edit_macro(graph_, getInt(Fixture), getInt(Block),
+                getInt(GridField), 2, 0, 0, 0, driverChoiceRevision_);
+            publishPanel(GridError, !applied);
+            if (applied) {
+                publishPanel(DriverPanel, 0);
+                refreshGridField(0, 0, true);
+                refreshMacroTargets();
+            }
             return;
         }
-        const int action = control == MacroMappingClear ? 1 : control == MacroMappingUndo ? 2 : 0;
-        const auto a = get(MacroMappingA), b = get(MacroMappingB);
-        const bool validRange = action != 0 || (a >= mappingLow_ && a <= mappingHigh_ &&
-                                                 b >= mappingLow_ && b <= mappingHigh_);
-        const bool applied = mappingContext_ == gridContext() && validRange &&
-            schema_session_grid_edit_macro(graph_, fixture, block, field, action, getInt(MacroMappingLane) - 1,
-                                            a, b, mappingRevision_);
-        publishPanel(GridError, applied ? 0 : 1);
-        if (applied) {
+        if (!getBool(MacroMappingMode)) return;
+        if (control == MacroMappingClear) {
+            publishPanel(DriverPanel, 3);
+            return;
+        }
+        if (control == MacroMappingCancel && !mappingDraft_ &&
+            (driverRangeDirty_.exchange(false, std::memory_order_acq_rel) || driverCommitAt_ != std::chrono::steady_clock::time_point{}))
+            commitDriverRange(mappingState_ == 2 ? 0 : 3);
+        const bool accepted = control == MacroMappingCancel ||
+            (control == MacroMappingApply && commitDriverRange(mappingState_ <= 2 ? 0 : 3)) ||
+            (control == MacroMappingUndo && commitDriverRange(2));
+        if (accepted) {
             publishPanel(MacroMappingMode, 0);
+            driverRangeDirty_.store(false, std::memory_order_release);
+            driverCommitAt_ = {};
             refreshGridField(0, 0, true);
             refreshSelectedCardValues();
-            refreshMacroTargets();
         }
         requestDisplayUpdate();
+    }
+
+    void runDriverControl(int control)
+    {
+        publishPanel(control, 0);
+        if (control == DriverStartEntry || control == DriverEndEntry) {
+            if (!getBool(MacroMappingMode) || getInt(DriverPanel)) return;
+            driverEndpointIndex_ = control == DriverEndEntry ? 1 : 0;
+            entryContext_ = gridContext();
+            {
+                std::scoped_lock lock(entryMutex_);
+                entryText_.clear();
+            }
+            publishPanel(GridError, 0);
+            publishPanel(GridInspectorVisible, 0);
+            publishPanel(GridEntryKind, 1);
+            notifyHostParameterChanged(GridEntryText);
+        } else if (control == DriverBreadcrumb) {
+            changeDriverScope(1);
+        } else if (control == DriverBack) {
+            publishPanel(DriverPanel, getInt(DriverPanel) == 2 ? 1 : 0);
+        } else if (control == DriverEnter) {
+            if (mappingOwner_) runMacroMapping(MacroMappingCancel);
+            else changeDriverScope(0);
+        } else if (control == DriverConfirm) {
+            if (getInt(DriverPanel) == 3 && commitDriverRange(1)) {
+                publishPanel(DriverPanel, 0);
+                publishPanel(MacroMappingMode, 0);
+                if (mappingOwner_) changeDriverScope(1);
+                refreshGridField(0, 0, true);
+            }
+        } else if (driverChoiceContext_ == gridContext() && getInt(DriverPanel)) {
+            if (control == DriverMacro) {
+                openDriverRange(false, true);
+            } else if (control == DriverAudio) {
+                publishPanel(DriverPanel, 2);
+            } else if (control >= DriverTapFirst && control <= DriverTapLast) {
+                if (changeDriverScope(3, control - DriverTapFirst + 1, driverChoiceRevision_))
+                    openDriverRange(true);
+                else publishPanel(GridError, 1);
+            } else if (control == DriverCustom) {
+                runPicker(GridAdd);
+                driverPicker_ = true;
+                publishPanel(DriverPanel, 0);
+            }
+        }
+        requestDisplayUpdate();
+    }
+
+    void tickDriverRange(std::chrono::steady_clock::time_point now)
+    {
+        if (!getBool(MacroMappingMode) || mappingDraft_ || getInt(DriverPanel)) return;
+        if (driverRangeDirty_.exchange(false, std::memory_order_acq_rel)) driverCommitAt_ = now + std::chrono::milliseconds(150);
+        if (driverCommitAt_ != std::chrono::steady_clock::time_point{} && now >= driverCommitAt_) {
+            driverCommitAt_ = {};
+            commitDriverRange(mappingState_ == 2 ? 0 : 3);
+        }
     }
 
     void runEdit(int request)
     {
         const int control = request / 8;
         const int choice = request % 8;
+        if (control == DriverRange || control == DriverLeafRange) {
+            runMacroMapping(control);
+            return;
+        }
+        if (control == DriverBreadcrumb || (control >= DriverMacro && control <= DriverEndEntry)) {
+            runDriverControl(control);
+            return;
+        }
         if (control == ZoomIn || control == ZoomOut) {
             publishPanel(GridOverview, std::clamp(getInt(GridOverview) + (control == ZoomOut ? 1 : -1), 0, 2));
             publishPanel(control, 0);
@@ -2992,7 +3239,9 @@ private:
         }
         if (pad == 2 || pad == 14) {
             if (pocketProperties_) pocketProperties_ = false;
-            else enterPocketMode(Mode::Stack);
+            else if (getBool(DriverScope)) {
+                if (changeDriverScope(1)) pocketProperties_ = true;
+            } else enterPocketMode(Mode::Stack);
             return;
         }
         if (pad == 10) {
@@ -3002,6 +3251,10 @@ private:
         if (direction == Direction::None) return;
         if (pocketProperties_) {
             if (direction == Direction::Center && getInt(GridFieldCount) > 0) {
+                if (pocketDown_[12]) {
+                    runMacroMapping(MacroMappingOpen);
+                    return;
+                }
                 pocketMode_ = Mode::Parameters;
                 pocketReturn_ = true;
                 publishPanel(PocketMode, 1);
@@ -3070,6 +3323,61 @@ private:
         }
     }
 
+    bool runPocketDriver(int pad)
+    {
+        if (pocketMode_ != pocket::PanelMode::Author) return false;
+        const int panel = getInt(DriverPanel);
+        const bool range = getBool(MacroMappingMode);
+        if (!range && !panel) return false;
+        if (pocketRangeLearn_) {
+            pocketRangeLearn_ = false;
+            if (const int slot = pocket::directSlot(pad); slot >= 0) {
+                const bool stored = commitDriverRange(mappingState_ <= 2 ? 0 : 3);
+                const size_t block = mappingOwner_ ? SIZE_MAX : static_cast<size_t>(getInt(Block));
+                const bool mapped = stored && schema_session_pocket_bind_endpoint(graph_, slot,
+                    getInt(Fixture), block, getInt(GridField), pocketRangeEnd_);
+                publishPanel(GridError, !mapped);
+            }
+        } else if (panel) {
+            if (pad == 14) runDriverControl(DriverBack);
+            else if (panel == 1 && pad <= 2) {
+                runDriverControl(DriverMacro + pad);
+                if (getInt(GridPicker)) {
+                    pocketSubcategoryPage_ = 0;
+                    pocketOwnsPicker_ = true;
+                    publishPanel(PocketPickerOpen, 1);
+                }
+            } else if (panel == 2 && pad < 8) {
+                runDriverControl(DriverTapFirst + pad);
+            } else if (panel == 3 && pad == 5) {
+                runDriverControl(DriverConfirm);
+            }
+        } else if (pad == 14) {
+            runMacroMapping(MacroMappingCancel);
+        } else if (pad == 10 && !mappingDraft_) {
+            pocketProperties_ = false;
+            runDriverControl(DriverEnter);
+        } else if (pad == 2 && mappingDraft_) {
+            runMacroMapping(MacroMappingApply);
+        } else if (pad == 4 || pad == 6) {
+            pocketRangeEnd_ = pad == 6;
+        } else if (pad == 5 && !mappingDraft_) {
+            pocketRangeLearn_ = true;
+        } else if (pad == 1 || pad == 9) {
+            const int parameter = pocketRangeEnd_ ? MacroMappingB : MacroMappingA;
+            const float step = (pocketDown_[12] ? .01f : .05f) * (pad == 1 ? 1 : -1);
+            publishPanel(parameter, std::clamp(get(parameter) + step, 0.f, 1.f));
+            if (parameter == MacroMappingA) {
+                syncingGridProperties_.store(true, std::memory_order_relaxed);
+                publishPanel(GridValue, get(MacroMappingA));
+                syncingGridProperties_.store(false, std::memory_order_relaxed);
+            }
+        }
+        refreshPocketLegend();
+        requestDisplayUpdate();
+        return true;
+    }
+
     void runNativePocket(pocket::Selection event)
     {
         using Kind = pocket::SelectionKind;
@@ -3104,6 +3412,7 @@ private:
         pocketLastPad_ = pad;
         pocketLastPress_ = std::chrono::steady_clock::now();
         if (pad == 12 || !getBool(PocketArm)) return;
+        if (!getBool(GridEntryKind) && runPocketDriver(pad)) return;
         if (getBool(GridEntryKind) || getBool(MacroMappingMode) || getBool(GridMoving) || getInt(ModelMode)) return;
         if (pocketOwnsPicker_) {
             runPocketPicker(pad);
@@ -3187,6 +3496,8 @@ private:
         const auto mode = static_cast<int>(pocketMode_);
         const bool picker = pocketOwnsPicker_ && getBool(GridPicker);
         const bool filtering = picker && getBool(GridSubcategoryMenu);
+        const int driverPanel = getInt(DriverPanel);
+        const bool driverRange = getBool(MacroMappingMode) && pocketMode_ == Mode::Author;
         const bool shift = pocketDown_[12];
         const int groups = filtering ? schema_session_grid_subcategory_count(getInt(GridSelectedCategory)) : 0;
         const int groupPages = pocket::pageCount(groups, 6);
@@ -3225,7 +3536,23 @@ private:
             const int slot = pocket::directSlot(pad);
             const auto destination = pocket::modeForPad(pad, shift);
             if (pad == 12) {label = "Shift";color = 7;}
-            else if (picker) {
+            else if (driverPanel || driverRange) {
+                if (pocketRangeLearn_ && slot >= 0) label = "Map";
+                else if (pad == 14) label = "Back";
+                else if (driverPanel == 1 && pad < 3) label = std::array{"Macro", "Audio", "Stack"}[pad];
+                else if (driverPanel == 2 && pad < 8) label = "Tap " + std::to_string(pad + 1);
+                else if (driverPanel == 3 && pad == 5) label = "Clear";
+                else if (!driverPanel && !pocketRangeLearn_) {
+                    if (pad == 4) label = "0%";
+                    if (pad == 6) label = "100%";
+                    if (pad == 1) label = "+";
+                    if (pad == 9) label = "−";
+                    if (pad == 5 && !mappingDraft_) label = "Map";
+                    if (pad == 10 && !mappingDraft_) label = "Stack";
+                    if (pad == 2 && mappingDraft_) label = "Set";
+                }
+                if (!label.empty()) color = !driverPanel && (pad == (pocketRangeEnd_ ? 6 : 4)) ? 8 : 5;
+            } else if (picker) {
                 const auto action = pocket::pickerPad(pad);
                 if (action >= Action::Create && action <= Action::Other) {
                     static constexpr const char* families[] = {"Create","Modify","Combine","Other"};
@@ -3274,7 +3601,7 @@ private:
                     const char* up = pocketCursor_[3] == SIZE_MAX && getInt(FoldState) != 2 ? "Add input" : "Lift input";
                     const char* editing[] = {"Insert before","Insert after",up,"Insert below","Exchange"};
                     if (pocketProperties_ && getInt(GridFieldCount)) {
-                        label = properties[static_cast<int>(direction)];
+                        label = direction == Direction::Center && shift ? "Drive" : properties[static_cast<int>(direction)];
                         color = direction == Direction::Center ? 5 : 3;
                         if (pocketFloatProperty_ && (direction == Direction::Up || direction == Direction::Down)) {
                             label = direction == Direction::Up ? "+" : "-";
@@ -3303,8 +3630,10 @@ private:
                     float value = 0;
                     if (schema_session_pocket_target(graph_, slot, target, &value)) {
                         uint8_t name[64]{};
-                        schema_session_editor_label(graph_, 1, target[0], target[1], target[2], 0, name, sizeof(name));
-                        label = reinterpret_cast<const char*>(name);
+                        if (target[1] != SIZE_MAX) {
+                            schema_session_editor_label(graph_, 1, target[0], target[1], target[2], 0, name, sizeof(name));
+                            label = reinterpret_cast<const char*>(name);
+                        } else label = target[2] == 0 ? "At 0%" : "At 100%";
                         if (label.empty()) label = "Mapped";
                         color = pocketHeld_ == slot ? 8 : 5;
                     } else if (getBool(PocketLearn)) {label = "Map";color = 5;}
@@ -3461,12 +3790,14 @@ private:
             size_t target[3]{};
             if (schema_session_pocket_target(graph_, selection.slot, target, &pocketPosition_)) {
                 pocketHeld_ = selection.slot;
-                if (target[0] != static_cast<size_t>(getInt(Fixture)))
-                    runSceneEdit(FixtureRowFirst + static_cast<int>(target[0]));
-                publishPanel(Block, static_cast<float>(target[1]));
-                refreshBlockLabels();
-                publishPanel(GridField, static_cast<float>(target[2]));
-                refreshGridField(0, 0, true);
+                if (target[1] != SIZE_MAX) {
+                    if (target[0] != static_cast<size_t>(getInt(Fixture)))
+                        runSceneEdit(FixtureRowFirst + static_cast<int>(target[0]));
+                    publishPanel(Block, static_cast<float>(target[1]));
+                    refreshBlockLabels();
+                    publishPanel(GridField, static_cast<float>(target[2]));
+                    refreshGridField(0, 0, true);
+                }
             }
             refreshPocketColors();
             return;
@@ -3476,6 +3807,7 @@ private:
             if (schema_session_pocket_move(graph_, selection.slot, &pocketPosition_, selection.value,
                                           selection.kind == Kind::Relative)) {
                 refreshSelectedCardValues();
+                refreshDriverScope();
                 refreshField_.store(true, std::memory_order_release);
             } else {
                 pocketHeld_ = -1;
@@ -4009,11 +4341,15 @@ private:
             }
             if (!pocketConnected)
                 publishPanel(PocketGuideTopic, std::max(0, getInt(PocketGuideSelection) - 1));
-            if (role == 0)
+            if (role == 0) {
                 runStackDials(ms);
+                tickDriverRange(now);
+            }
             const bool zoomChanged = refreshGridView_.exchange(false, std::memory_order_acq_rel);
-            if (refreshStack_.exchange(false, std::memory_order_acq_rel))
+            if (refreshStack_.exchange(false, std::memory_order_acq_rel)) {
+                if (getBool(DriverScope)) changeDriverScope(4);
                 refreshBlockLabels();
+            }
             else if (zoomChanged) {
                 if (pocketMode_ == pocket::PanelMode::Author) updatePocketCursor(-3);
                 else refreshGridView();
@@ -4123,6 +4459,10 @@ private:
                 }
             }
             if (requestedWeb && schema_session_take_web_change(graph_)) {
+                if (changeDriverScope(4) || driverPicker_) {
+                    driverPicker_ = false;
+                    updatePicker(0);
+                }
                 if (pocketOwnsPicker_ && getInt(PocketPickerTarget) == PocketLiftInputTarget)
                     updatePicker(0);
                 refreshStack_.store(true, std::memory_order_release);
@@ -4148,6 +4488,14 @@ private:
             }
             if ((activity && ms >= nextActivity) || activity != priorActivity) {
                 refreshActivity(activity);
+                if (getBool(MacroMappingMode)) {
+                    const size_t block = mappingOwner_ ? SIZE_MAX : static_cast<size_t>(getInt(Block));
+                    publishPanel(DriverSignal, activity ? schema_session_driver_signal(graph_, getInt(Fixture),
+                        block, getInt(GridField)) : 0.f);
+                }
+                if (getBool(DriverScope)) notifyHostParameterChanged(DriverTarget);
+                if (getInt(MacroMappingState) >= 2 && !getBool(MacroMappingMode))
+                    notifyHostParameterChanged(GridValue);
                 nextActivity = ms + 100;
                 priorActivity = activity;
             }
@@ -4247,6 +4595,15 @@ private:
     unsigned mappingContext_{0};
     uint64_t mappingRevision_{0};
     std::atomic<float> mappingLow_{0}, mappingHigh_{1};
+    std::atomic<bool> driverRangeDirty_{false};
+    std::chrono::steady_clock::time_point driverCommitAt_{};
+    std::atomic<bool> mappingOwner_{false};
+    bool mappingDraft_ = false, driverPicker_ = false, pocketRangeLearn_ = false;
+    int pocketRangeEnd_ = 0;
+    int driverEndpointIndex_ = -1;
+    int mappingState_ = 0;
+    unsigned driverChoiceContext_ = 0;
+    uint64_t driverChoiceRevision_ = 0;
     std::array<float, MacroCount> displayedMacros_{};
     unsigned displayedExports_ = 0;
     std::array<std::atomic<float>, 4> midiInputs_{};

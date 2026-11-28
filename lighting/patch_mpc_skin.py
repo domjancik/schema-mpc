@@ -360,9 +360,20 @@ def stack_tab(tab):
     fixture_picker = handles["Stack fixture picker"]
     picker_closed = (fixture_picker, 0, 2)
     master = ((handles["Role"], 0, 9),)
+    driver_scope = handles["Driver scope"]
+    driver_panel = handles["Driver panel"]
+    driver_normal = (driver_panel, 0, 4)
+    driver_visible = (*master, (driver_scope, 1, 2))
     add("Stack fixture", (412, 18, 158, 50), fixture_picker, action="Toggle Switch",
-        visible=(*master, (171, 1, 2), (handles["Macro mapping editor"], 0, 2)),
+        visible=(*master, (driver_scope, 0, 2), (171, 1, 2), (handles["Macro mapping editor"], 0, 2)),
         label_source=fixture, size=23.0)
+    add("Driver breadcrumb", (279, 18, 290, 50), handles["Driver breadcrumb"], action="Toggle Switch",
+        visible=driver_visible, size=20, text_colour="ffc4a6f3")
+    add("Driver target", (236, 594, 243, 34), handles["Driver target"], visible=driver_visible, size=20,
+        text_colour="ffc4a6f3")
+    add("Driver range", (483, 594, 245, 34), handles["Driver output range"], action="Toggle Switch",
+        visible=(*driver_visible, driver_normal, (handles["Macro mapping editor"], 0, 2)),
+        size=19, text_colour="ffc4a6f3")
 
     def grid_parameter(base, extension, cell):
         return base + cell if cell < 6 else extension + cell - 6
@@ -446,20 +457,22 @@ def stack_tab(tab):
             visible=((pocket_arm, enabled, 2),), size=20, centered=True)
     for enabled, label in enumerate(("Map next pad", "Press a Pocket pad")):
         add(label, (238, 594, 173, 32), pocket_learn, label, "Toggle Switch",
-            visible=((pocket_arm, 1, 2), (pocket_learn, enabled, 2)), size=20, centered=True)
+            visible=((pocket_arm, 1, 2), (pocket_learn, enabled, 2), (driver_scope, 0, 2)),
+            size=20, centered=True)
     add("Pocket mapping help", (421, 594, 345, 32), pocket_arm,
-        "Hold pad + MiniLab strip to edit", visible=((pocket_arm, 1, 2), (connected, 0, 2)), size=20)
+        "Hold pad + MiniLab strip to edit",
+        visible=((pocket_arm, 1, 2), (connected, 0, 2), (driver_scope, 0, 2)), size=20)
     pocket_target = handles["Pocket picker target"]
     pocket_open = handles["Pocket picker open"]
     no_pocket_picker = (pocket_open, 0, 2)
     pocket_cursor(editor, handles)
     mode = handles["Macro mapping editor"]
     mapping_state = handles["Mapping state"]
-    pane = ((171, 1, 2), (mode, 0, 2))
+    pane = ((171, 1, 2), (mode, 0, 2), driver_normal)
     pocket_guide = (*pane, (connected, 1, 2))
     add("Pocket mini action", (950, 19, 184, 34), handles["Pocket action"],
         visible=pocket_guide, size=20)
-    pocket_grid(editor, handles, (1144, 14, 24, 24, 3), visible=pane)
+    pocket_grid(editor, handles, (1144, 14, 24, 24, 3), visible=((171, 1, 2),))
     editor.fold_control(handles, (*pane, (90, 0, 2), (94, 0, 2)), (796, 552, 162, 50))
     for grid, view in ((DETAIL, detail_only), (OVERVIEW, overview_only), (COMPACT, compact_only)):
         editor.input_marker(grid, handles["Selected input marker"], (*pane, *view))
@@ -467,7 +480,8 @@ def stack_tab(tab):
     add("Selection", (796, 70, 444, 60), 62, visible=(*pane, (connected, 0, 2)), size=48.0)
     add("Selection with Pocket", (796, 62, 348, 60), 62, visible=pocket_guide, size=43)
     add("Host tempo", (1047, 16, 193, 50), 181, visible=(*pane, (connected, 0, 2)), size=24.0)
-    add("Host tempo with Pocket", (526, 594, 215, 32), 181, visible=pocket_guide, size=21)
+    add("Host tempo with Pocket", (526, 594, 215, 32), 181,
+        visible=(*pocket_guide, (driver_scope, 0, 2)), size=21)
     editable = (*pane, (83, 1, 2))
     moving = (*pane, (90, 1, 2))
     add("Property caption", (796, 134, 160, 46), 81, "Q2   Property", visible=pane)
@@ -476,7 +490,7 @@ def stack_tab(tab):
     timeline("Property timeline", 181, 133, 199, 134, 258, editable, fine_cursor=True, group_labels=True)
     add("Property name", (796, 229, 206, 50), 81, visible=pane, size=25.0)
     for state in (0, 1):
-        direct = (*editable, (mapping_state, state, 4))
+        direct = (*editable, (mapping_state, state, 5))
         for kind in (1, 2, 4):
             add(f"Editable property {kind}", (1004, 229, 136, 50), 178, action="Toggle Switch",
                 visible=(*direct, (179, kind, 6)), activate_on_focus=True, label_source=82, size=26.0)
@@ -495,7 +509,7 @@ def stack_tab(tab):
     timeline("Value timeline", 276, 259, 262, 260, 261,
              (*editable, (handles["Choice timeline"], 1, 2)), group_labels=True)
     for state in (2, 3):
-        driven = (*editable, (mapping_state, state, 4))
+        driven = (*editable, (mapping_state, state, 5))
         add("Driven value", (1004, 229, 236, 50), 82, visible=driven, size=26.0)
     add("Bypass", (981, 326, 100, 39), 60, "Bypass", visible=pane)
     add("Bypass value", (1089, 326, 151, 39), 60, action="Toggle Switch", visible=pane)
@@ -505,13 +519,39 @@ def stack_tab(tab):
     add("Move hint", (796, 557, 444, 42), 89, "Q1 parent  ·  Q4 input seam", visible=(*moving, (94, 0, 2)))
     editor.branch_undo(handles, (*pane, (90, 0, 2)))
     add("Edit rejected", (796, 557, 444, 42), 94, "Cannot edit at this block", visible=(*pane, (94, 1, 2)))
-    for title, state in (("Assign macro", 1), ("Edit macro", 2)):
+    for title, state in (("Drive manual property", 1), ("Open macro range", 2), ("Open custom range", 3)):
         add(title, (796, 325, 175, 40), handles["Open macro mapping"], None, "Toggle Switch",
             label_source=handles["Open macro mapping"],
-            visible=(*pane, (mapping_state, state, 4), (90, 0, 2), (94, 0, 2)))
-    add("Studio driver", (796, 325, 175, 40), 81, "Driver in Studio",
-        visible=(*pane, (mapping_state, 3, 4), (90, 0, 2), (94, 0, 2)))
-    editor.macro_mapping(handles, 81, 94, handles["Property position"], 82)
+            visible=(*pane, (mapping_state, state, 5), (90, 0, 2), (94, 0, 2)))
+    for state in (2, 3):
+        add(f"Property range {state}", (796, 275, 444, 45), handles["Property output range"],
+            action="Toggle Switch", visible=(*pane, (mapping_state, state, 5)), size=22,
+            text_colour="ffc4a6f3")
+    editor.macro_mapping(handles, 81, 94, handles["Property position"], 82, driver=True)
+    for panel, title in ((1, "Drive property"), (2, "Choose an audio Tap"), (3, "Clear driver?")):
+        active = ((driver_panel, panel, 4),)
+        add(title, (796, 18, 342, 64), driver_panel, title, visible=active, size=38)
+        add(f"{title} property", (796, 85, 342, 50), 81, visible=active, size=26)
+        add(f"{title} back", (796, 531, 220, 55), handles["Driver panel back"], "Back",
+            "Toggle Switch", visible=active)
+        if panel == 1:
+            for i, (label, handle) in enumerate((("Macro", "Choose macro driver"),
+                ("Audio tap", "Choose audio driver"), ("Custom stack", "Choose custom driver"))):
+                add(f"Driver source {label}", (796, 157 + i * 66, 444, 55), handles[handle], label, "Toggle Switch",
+                    visible=active, size=26)
+            add("Restore cleared driver", (796, 366, 444, 55), handles["Undo macro clear"], "Undo clear",
+                "Toggle Switch", visible=(*active, (handles["Mapping can undo"], 1, 2)), size=26)
+        if panel == 2:
+            for i in range(8):
+                y, x = divmod(i, 2)
+                name = f"Driver Tap {i + 1}"
+                add(name, (796 + x * 225, 151 + y * 67, 217, 57), handles[name], f"Tap {i + 1} Peak",
+                    "Toggle Switch", visible=active, size=25)
+        if panel == 3:
+            add("Clear driver hint", (796, 153, 444, 62), driver_panel,
+                "Keep the current property value", visible=active, size=24)
+            add("Confirm clear driver", (1021, 531, 219, 55), handles["Confirm clear driver"], "Clear",
+                "Toggle Switch", visible=active)
     confirm = ((173, 1, 2),)
     add("Confirm heading", (796, 18, 444, 65), 91, "Delete block?", visible=confirm, size=42.0)
     add("Confirm block", (796, 104, 444, 61), 62, visible=confirm, size=36.0)

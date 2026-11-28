@@ -53,8 +53,9 @@ int main(int argc, char** argv)
     const bool artnet = option == "--artnet" || option == "--artnet-baseline";
     const bool baseline = option == "--baseline" || option == "--artnet-baseline";
     const bool profileValues = option == "--profile-values";
+    const bool drivers = option == "--drivers";
     const bool profileStopped = argc == 3 && std::string(argv[2]) == "--stopped";
-    if (argc != 2 && !profileStopped && !baseline && !artnet && !profileValues) return 2;
+    if (argc != 2 && !profileStopped && !baseline && !artnet && !profileValues && !drivers) return 2;
     if (artnet && !std::getenv("MPC_PLUGIN_FOLDER")) return 2;
     setenv("MPC_PLUGIN_FOLDER", "/tmp/schema-session-live-test", 0);
     auto* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -305,6 +306,52 @@ int main(int argc, char** argv)
         check(get(84) > 0, "Q4 starts after the input");
         knob(176, 0);
         check(get(84) == 0, "Q4 moves to the first input slot");
+        if (drivers) {
+            constexpr int Drive = 543, Mapping = 542, End = 546, Panel = 1327, Scope = 1328;
+            constexpr int Crumb = 1330, Range = 1332, Audio = 1335, Tap1 = 1340, Done = 547;
+            const auto owner = title();
+            knob(Drive, 1);
+            check(get(Panel) > 0, "Drive opens source chooser");
+            knob(Audio, 1);
+            knob(Tap1, 1);
+            check(get(Scope) == 1 && title() == "AttackDecay", "Audio Tap opens a driver grid");
+            check(get(Mapping) == 1, "Audio Tap opens quick output range");
+            check(display(1350).find(owner) != std::string::npos, "Range labels the driven owner");
+            knob(1348, 1);
+            check(get(182) > 0, "Range start opens exact numeric entry");
+            for (const int key : {184, 195, 186, 189, 197}) knob(key, 1);
+            check(get(182) == 0 && display(545) == "0.250", "Exact entry changes the start endpoint");
+            const float initialEnd = get(End);
+            knob(176, .1f);
+            check(get(End) != initialEnd, "Q4 edits the range end while transport runs");
+            knob(Done, 1);
+            check(get(Mapping) == 0 && get(Scope) == 1, "Done retains the current driver scope");
+            knob(Range, 1);
+            check(get(Mapping) == 1 && get(End) != initialEnd, "Range reopens with the edited endpoint");
+            knob(Done, 1);
+            knob(Crumb, 1);
+            check(get(Scope) == 0 && title() == owner, "Breadcrumb returns to the owning block");
+            author();
+            press(10);
+            event(12, true);
+            press(5);
+            event(12, false);
+            check(get(Mapping) == 1, "Pocket Shift + center opens quick output range");
+            press(6);
+            press(5);
+            press(0);
+            press(14);
+            press(11);
+            event(0, true);
+            std::this_thread::sleep_for(80ms);
+            check(pads.send({SelectionKind::Absolute, 0, 64}), "Pocket sends MiniLab value");
+            std::this_thread::sleep_for(100ms);
+            event(0, false);
+            knob(Drive, 1);
+            check(get(Mapping) == 1 && std::abs(get(End) - 64.f / 127) < .02f,
+                  "Pocket and MiniLab adjust the mapped range endpoint");
+            knob(Done, 1);
+        }
         if (profileValues) {
             const auto processCpu = [] {
                 timespec now{};

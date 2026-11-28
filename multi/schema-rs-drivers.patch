@@ -1,0 +1,196 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index 63064f3..e7847e4 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -119,6 +119,13 @@ pub enum Command {
+         key: String,
+         driver: Option<Node>,
+     },
++    SetDriverRange {
++        fixture: String,
++        layer: usize,
++        node: u64,
++        key: String,
++        range: [f64; 2],
++    },
+     AddInput {
+         #[serde(default)]
+         index: Option<usize>,
+@@ -461,6 +468,15 @@ impl Engine {
+     pub(crate) fn blackout_for_session(&self) -> bool {
+         self.blackout
+     }
++    pub fn driven_property(&self, fixture: &str, layer: usize, node: u64, key: &str) -> Option<&Value> {
++        self.nodes.get(&format!("{fixture}/{layer}/{node}"))?.driven.get(key)
++    }
++
++    pub fn current_node_value(&self, fixture: &str, layer: usize, node: u64) -> Option<f64> {
++        self.last.fixtures.iter().find(|frame| frame.fixture.id == fixture)?
++            .nodes.get(&format!("{layer}/{node}"))?.value
++    }
++
+     pub fn current_snapshot(&self) -> Snapshot {
+         let mut snapshot = self.last.clone();
+         snapshot.revision = self.revision;
+@@ -835,7 +851,14 @@ impl Engine {
+                                         && crate::native::supported(&a.behavior)
+                                         && a.properties.get("Seed") == b.properties.get("Seed")
+                                 });
+-                                if current == before || retained_motion || retained_native {
++                                let range_only = current.zip(before).is_some_and(|(a, b)| {
++                                    a.behavior == b.behavior
++                                        && a.bypassed == b.bypassed
++                                        && a.properties == b.properties
++                                        && a.children == b.children
++                                        && a.drivers == b.drivers
++                                });
++                                if range_only || retained_motion || retained_native {
+                                     let mut state = state.clone();
+                                     if let Some(node) = current {
+                                         state
+@@ -1485,8 +1508,17 @@ fn edit(p: &mut Project, c: Command, depth: usize) -> Result<()> {
+                 n.drivers.insert(key, driver);
+             } else {
+                 n.drivers.remove(&key);
++                n.driver_ranges.remove(&key);
+             }
+         }
++        Command::SetDriverRange { fixture, layer, node, key, range } => {
++            let root = root_mut(p, &fixture, layer)?;
++            let owner = root.find_mut(node).ok_or("Unknown node")?;
++            if !owner.drivers.contains_key(&key) {
++                return Err("Choose a driven property".into());
++            }
++            owner.driver_ranges.insert(key, range);
++        }
+         Command::AddInput {
+             index,
+             fixture,
+@@ -1556,9 +1588,12 @@ fn edit(p: &mut Project, c: Command, depth: usize) -> Result<()> {
+                             );
+                         }
+                         if let Some(child) = moving.children.pop() {
+-                            n.drivers.insert(key, child);
++                            n.drivers.insert(key.clone(), child);
+                         }
+                     }
++                    if !n.drivers.contains_key(&key) {
++                        n.driver_ranges.remove(&key);
++                    }
+                     return Ok(Some(moving));
+                 }
+                 for child in n.children.iter_mut().chain(n.drivers.values_mut()) {
+@@ -2484,6 +2519,10 @@ fn evaluate(n: &Node, c: &mut Context<'_>) -> Bank {
+     bank
+ }
+ fn driver_value(n: &Node, key: &str, value: f64) -> f64 {
++    if let Some([at_zero, at_one]) = n.driver_ranges.get(key) {
++        let normalized = if value.is_finite() { value.clamp(0., 1.) } else { 0. };
++        return at_zero + (at_one - at_zero) * normalized;
++    }
+     let extended = n.behavior.starts_with("Light.")
+         || n.behavior.starts_with("Create.Position.")
+         || matches!(
+diff --git a/src/model.rs b/src/model.rs
+index 1a5f7a7..5801013 100644
+--- a/src/model.rs
++++ b/src/model.rs
+@@ -15,6 +15,8 @@ pub struct Node {
+     pub children: Vec<Node>,
+     #[serde(default)]
+     pub drivers: BTreeMap<String, Node>,
++    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
++    pub driver_ranges: BTreeMap<String, [f64; 2]>,
+ }
+ impl Node {
+     pub fn find(&self, id: u64) -> Option<&Node> {
+diff --git a/src/native/actions.rs b/src/native/actions.rs
+index dd9dad4..0fd5b04 100644
+--- a/src/native/actions.rs
++++ b/src/native/actions.rs
+@@ -282,6 +282,7 @@ fn transitioned(
+                 properties: BTreeMap::from([("Duration".into(), serde_json::json!(duration))]),
+                 children: vec![previous.root.clone(), next.root],
+                 drivers: BTreeMap::new(),
++                driver_ranges: BTreeMap::new(),
+             };
+             root.reidentify(&mut 1);
+             next.root = root;
+diff --git a/src/scenic.rs b/src/scenic.rs
+index 9fb98e5..3653243 100644
+--- a/src/scenic.rs
++++ b/src/scenic.rs
+@@ -182,6 +182,7 @@ pub fn new_node(key: &str, id: u64) -> Result<Node> {
+         properties: defaults(key)?,
+         children: vec![],
+         drivers: BTreeMap::new(),
++        driver_ranges: BTreeMap::new(),
+     })
+ }
+ pub fn parse(text: &str) -> Result<Stack> {
+@@ -240,6 +241,11 @@ fn parse_node(v: &Value, next: &mut u64, depth: usize, parent: Option<&str>) ->
+             node.bypassed = v.as_bool().ok_or("bypassed must be boolean")?;
+             continue;
+         }
++        if k == "driver ranges" {
++            node.driver_ranges = serde_json::from_value(v.clone())
++                .map_err(|_| "Invalid driver ranges")?;
++            continue;
++        }
+         if k == "in" {
+             for child in v.as_array().ok_or("in must be an ordered sequence")? {
+                 node.children
+@@ -415,6 +421,11 @@ pub fn validate(stack: &Stack) -> Result<()> {
+         if n.drivers.contains_key("Seed") {
+             return Err("Seed is a static generator setting, not a driven property".into());
+         }
++        for (key, endpoints) in &n.driver_ranges {
++            if !n.drivers.contains_key(key) || endpoints.iter().any(|v| !v.is_finite() || v.abs() > 1e9) {
++                return Err("Invalid property driver output range".into());
++            }
++        }
+         for (k, d) in &n.drivers {
+             if !defs.get(k).is_some_and(|v| v.is_number() || v.is_boolean()) {
+                 return Err("Drivers currently require numeric or boolean properties".into());
+@@ -467,6 +478,9 @@ pub fn encode(stack: &Stack) -> Result<String> {
+         for (k, v) in &n.properties {
+             fields.insert(k.clone(), v.clone());
+         }
++        if !n.driver_ranges.is_empty() {
++            fields.insert("driver ranges".into(), json!(n.driver_ranges));
++        }
+         for (k, d) in &n.drivers {
+             fields.insert(k.clone(), node(d));
+         }
+diff --git a/tests/full_catalog.rs b/tests/full_catalog.rs
+index a95780d..ac488af 100644
+--- a/tests/full_catalog.rs
++++ b/tests/full_catalog.rs
+@@ -42,6 +42,7 @@ fn every_catalog_default_constructs_evaluates_and_serializes() {
+                 properties: behavior.defaults.clone(),
+                 children: vec![],
+                 drivers: Default::default(),
++                driver_ranges: Default::default(),
+             },
+         });
+         match Engine::new(p) {
+diff --git a/tests/session_history.rs b/tests/session_history.rs
+index ade8d97..ad552fb 100644
+--- a/tests/session_history.rs
++++ b/tests/session_history.rs
+@@ -270,6 +270,7 @@ fn valid_deep_program_can_be_restored_from_a_checkpoint() {
+         properties: BTreeMap::new(),
+         children: vec![],
+         drivers: BTreeMap::new(),
++        driver_ranges: BTreeMap::new(),
+     };
+     for id in (1..64).rev() {
+         root = Node {
+@@ -279,6 +280,7 @@ fn valid_deep_program_can_be_restored_from_a_checkpoint() {
+             properties: BTreeMap::new(),
+             children: vec![root],
+             drivers: BTreeMap::new(),
++            driver_ranges: BTreeMap::new(),
+         };
+     }
+     let mut p = Project::demo();

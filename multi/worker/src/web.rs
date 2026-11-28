@@ -130,7 +130,7 @@ fn allows_studio_command(command: &Command) -> bool {
         Command::SetFixture { .. } | Command::SetProperty { .. } | Command::WrapNode { .. }
         | Command::UpsertDmxModel { .. } | Command::RemoveDmxModel { .. }
         | Command::DeleteNode { .. } | Command::MoveNode { .. } | Command::AddInput { .. }
-        | Command::Undo | Command::Redo | Command::SetDriver { .. }
+        | Command::Undo | Command::Redo | Command::SetDriver { .. } | Command::SetDriverRange { .. }
         | Command::SetNodeBypassed { .. } | Command::SetLayerEnabled { .. }
         | Command::ReplaceLayer { .. } => true,
         _ => false,

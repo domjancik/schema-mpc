@@ -602,33 +602,58 @@ class StackSkin:
             self.add(name, rect, handle, label, "Toggle Switch", visible=(*pane, *conditions),
                      size=24.0 if rect[1] == 428 else 29.0)
 
-    def macro_mapping(self, handles, heading, error, lane_input, start_input):
+    def macro_mapping(self, handles, heading, error, lane_input, start_input, *, driver=False):
         state = handles["Mapping state"]
         mode = handles["Macro mapping editor"]
         active = ((mode, 1, 2),)
-        self.add("Mapping heading", (796, 18, 444, 64), heading, "Macro mapping", visible=active, size=40.0)
-        self.add("Mapping property", (796, 86, 444, 48), heading, visible=active, size=30.0)
+        active += ((handles["Driver panel"], 0, 4), (handles["Property entry"], 0, 6)) if driver else ()
+        lane_visible = (*active, (handles["Driver macro visible"], 1, 2)) if driver else active
+        width = 342 if driver else 444
+        self.add("Mapping heading", (796, 18, width, 64), heading, "Output range" if driver else "Macro mapping",
+                 visible=active, size=40.0)
+        target = handles["Driver mapping target"] if driver else heading
+        self.add("Mapping property", (796, 86, width, 48), target, visible=active, size=30.0)
         lane = handles["Mapping lane"]
-        self.add("Macro lane heading", (796, 139, 200, 34), lane, "Q2   Macro", visible=active)
-        self.add("Macro lane value", (1000, 139, 240, 34), lane, visible=active)
+        self.add("Macro lane heading", (796, 139, 200, 34), lane, "Q2   Macro", visible=lane_visible)
+        self.add("Macro lane value", (1000, 139, 240, 34), lane, visible=lane_visible)
         self.add("Macro lane ruler", (814, 175, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT),
-                 lane_input, action="Q-Link", visible=active, scrub=True,
+                 lane_input, action="Q-Link", visible=lane_visible, scrub=True,
                  strip=("schema-macro-lanes.png", lane, 8))
+        if driver:
+            source = handles["Driver source level"]
+            monitoring = (*active, (handles["Driver macro visible"], 0, 2))
+            self.add("Driver source caption", (796, 139, 420, 34), source,
+                     "Source level", visible=monitoring, size=22)
+            self.add("Driver source meter", (814, 175, PROPERTY_RULER_WIDTH, PROPERTY_RULER_HEIGHT),
+                     source, visible=monitoring, slider="wide")
         for title, index, control, y in (
             ("Q3   At 0%", "Mapping start", start_input, 230),
             ("Q4   At 100%", "Mapping end", handles["Mapping end"], 307),
         ):
             self.add(f"{index} caption", (796, y, 204, 32), handles[index], title, visible=active)
-            self.add(f"{index} value", (1000, y, 240, 32), handles[index], visible=active)
+            if driver:
+                entry = "Enter range start" if index == "Mapping start" else "Enter range end"
+                self.add(f"{index} value", (1000, y, 240, 32), handles[entry], action="Toggle Switch",
+                         label_source=handles[index], visible=active, activate_on_focus=True)
+            else:
+                self.add(f"{index} value", (1000, y, 240, 32), handles[index], visible=active)
             self.add(index, (814, y + 33, PROPERTY_RULER_WIDTH, 37), control, action="Q-Link",
                      visible=active, slider="wide")
-        for title, handle, x, y, extra in (
-            ("Clear", "Clear macro mapping", 796, 407, ((state, 2, 4),)),
-            ("Undo clear", "Undo macro clear", 796, 407, ((handles["Mapping can undo"], 1, 2),)),
-            ("Apply", "Apply macro mapping", 1021, 407, ()),
+        actions = [
+            ("Clear", "Clear macro mapping", 796, 407, ((state, 2, 5 if driver else 4),)),
+            ("Undo clear", "Undo macro clear", 796, 470 if driver else 407,
+             ((handles["Mapping can undo"], 1, 2),)),
+            ("Done" if driver else "Apply", "Apply macro mapping", 1021, 407, ()),
             ("Back", "Close macro mapping", 796, 532, ()),
-        ):
-            self.add(title, (x, y, 219, 55), handles[handle], title, "Toggle Switch", visible=(*active, *extra))
+        ]
+        if driver:
+            actions += [
+                ("Clear custom", "Clear macro mapping", 796, 407, ((state, 3, 5),)),
+                ("Edit stack", "Edit driver stack", 1021, 532, ((state, 2, 5),)),
+                ("Edit custom stack", "Edit driver stack", 1021, 532, ((state, 3, 5),)),
+            ]
+        for title, handle, x, y, extra in actions:
+            self.add(title, (x, y, 219, 55), handles[handle], title.replace(" custom", ""), "Toggle Switch", visible=(*active, *extra))
         self.add("Mapping error", (796, 475, 444, 48), error, "Could not edit mapping",
                  visible=(*active, (error, 1, 2)), size=24.0)
 

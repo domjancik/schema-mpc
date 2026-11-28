@@ -71,6 +71,7 @@ struct ClockInput {
 struct Session {
     engine: Engine,
     revision: u64,
+    driver_scope: Option<editor::DriverScope>,
     marked_branch: Option<(usize, u64, u64)>,
     branch_undo: Option<(usize, u64, u64, schema_rs::model::Stack)>,
     folded_branches: std::collections::BTreeSet<(usize, u64)>,
@@ -109,7 +110,7 @@ impl Session {
             ))?;
             project.content.insert(fixture.id.clone(), vec![Some(stack)]);
         }
-        Ok(Self { engine: mpc_engine(project)?, revision: 0, marked_branch: None, branch_undo: None,
+        Ok(Self { engine: mpc_engine(project)?, revision: 0, driver_scope: None, marked_branch: None, branch_undo: None,
             folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None,
             midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None, model_draft: None,
             pocket: Default::default(), pocket_cursor: None, pocket_looks: Default::default() })
@@ -141,6 +142,7 @@ impl Session {
         }
         project.output.enabled = false;
         self.engine = mpc_engine(project)?;
+        self.driver_scope = None;
         self.marked_branch = None;
         self.branch_undo = None;
         self.folded_branches.clear();
