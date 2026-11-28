@@ -91,6 +91,7 @@ struct StackViewSnapshot {
     std::array<Label, 27> values;
 };
 extern "C" void schema_session_stack_view(const GraphHandle*, size_t, size_t, uint32_t, size_t, StackViewSnapshot*);
+extern "C" void schema_session_card_values(const GraphHandle*, size_t, size_t, StackViewSnapshot::Label*);
 extern "C" uint32_t schema_session_grid_fold(const GraphHandle*, size_t, size_t, bool);
 extern "C" size_t schema_session_grid_step(const GraphHandle*, size_t, size_t, int32_t);
 extern "C" size_t schema_session_pocket_blocks(const GraphHandle*, size_t, size_t, uint32_t*);
@@ -500,8 +501,6 @@ public:
 #ifdef SCHEMA_SESSION_ARM
         try {
             worker_ = std::thread(&Session::run, this);
-            outputWorker_ = std::thread(&Session::runOutput, this);
-            midiWorker_ = std::thread(&Session::runMidi, this);
         } catch (...) {
             mpc::log("Schema Session worker could not start");
         }
@@ -514,10 +513,6 @@ public:
         if (worker_.joinable())
             worker_.join();
 #ifdef SCHEMA_SESSION_ARM
-        if (outputWorker_.joinable())
-            outputWorker_.join();
-        if (midiWorker_.joinable())
-            midiWorker_.join();
         schema_session_destroy(graph_);
 #endif
     }
@@ -1416,8 +1411,42 @@ private:
 
     void refreshSelectedCardValues()
     {
-        if (!getBool(GridOverview))
+        if (getBool(GridOverview))
+            return;
+        const int fixture = getInt(Fixture), block = getInt(Block);
+        int first = -1;
+        bool cached;
+        {
+            const std::scoped_lock lock(stackViewMutex_);
+            cached = stackViewLevel_ == 0 && stackViewFixture_ == fixture && stackViewBlock_ == block;
+            if (cached) {
+                for (int cell = 0; cell < GridCells; ++cell) {
+                    if (ProjectedCard(stackView_.cards[DetailColumns + cell]).block == block) {
+                        first = cell * CardValueRows;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!cached) {
             refreshGridView();
+            return;
+        }
+        if (first < 0)
+            return;
+        std::array<StackViewSnapshot::Label, CardValueRows> values{};
+        schema_session_card_values(graph_, fixture, block, values.data());
+        std::array<bool, CardValueRows> changed{};
+        {
+            const std::scoped_lock lock(stackViewMutex_);
+            for (int row = 0; row < CardValueRows; ++row) {
+                auto& visible = stackView_.values[first + row];
+                changed[row] = visible != values[row];
+                visible = values[row];
+            }
+        }
+        for (int row = 0; row < CardValueRows; ++row)
+            if (changed[row]) notifyHostParameterChanged(GridCardValueFirst + first + row);
     }
 
     void publishPanel(int parameter, float value)
@@ -3490,7 +3519,7 @@ private:
         auto retryAt = Clock::time_point{};
         auto checkAt = Clock::time_point{};
         auto nextModulationAt = Clock::time_point{};
-        while (!stopped_.load(std::memory_order_relaxed)) {
+        while (!stopMasterWorkers_.load(std::memory_order_acquire)) {
             const auto now = Clock::now();
             const bool enabled = getInt(Role) == 0 && getBool(MidiIo);
             auto status = Status::Off;
@@ -3589,6 +3618,10 @@ private:
         }
         midi.close();
         if (lease >= 0) close(lease);
+        for (auto& source : midiInputs_) source.store(0, std::memory_order_relaxed);
+        if (midiIoStatus_.exchange(Status::Off, std::memory_order_release) != Status::Off &&
+            !stopped_.load(std::memory_order_relaxed))
+            notifyHostParameterChanged(MidiIoStatus);
     }
 
     static constexpr const char* OutputLockPath = "/tmp/schema-lighting-owner";
@@ -3608,7 +3641,6 @@ private:
         UsbDmxOutput output;
         DmxMirror archive(mpc::contentPath("dmx-record.txt"));
         UsbDmxLiveGate gate;
-        uint32_t generation = 0;
         bool locked = false;
         bool usbRoute = false;
         bool haveArtFrame = false;
@@ -3633,7 +3665,7 @@ private:
             flock(lock, LOCK_UN);
             locked = false;
         };
-        while (!stopped_.load(std::memory_order_relaxed)) {
+        while (!stopMasterWorkers_.load(std::memory_order_acquire)) {
             const auto now = Clock::now();
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             const auto frames = frames_.load(std::memory_order_acquire);
@@ -3658,11 +3690,11 @@ private:
                     usbRoute = useUsb;
                     activeIp = ip;
                     haveArtFrame = false;
-                    do { ++generation; } while (generation == 0);
-                    outputOwner_.store(generation, std::memory_order_release);
+                    do { ++outputGeneration_; } while (outputGeneration_ == 0);
+                    outputOwner_.store(outputGeneration_, std::memory_order_release);
                 }
                 if (locked && useUsb) {
-                    const auto frame = state == 2 ? UsbDmxFrames::Frame{} : outputFrames_.frame(generation, ms);
+                    const auto frame = state == 2 ? UsbDmxFrames::Frame{} : outputFrames_.frame(outputGeneration_, ms);
                     status = output.send(frame.channels.data(), ms, openUsbDmx, writeDmx, release);
                     target.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
                     if (status == Status::LegacyRelay && relay >= 0 &&
@@ -3671,7 +3703,7 @@ private:
                         sequence = sequence == 255 ? 1 : sequence + 1;
                     }
                 } else if (locked) {
-                    const auto frame = state == 2 ? UsbDmxFrames::Frame{} : outputFrames_.frame(generation, ms);
+                    const auto frame = state == 2 ? UsbDmxFrames::Frame{} : outputFrames_.frame(outputGeneration_, ms);
                     haveArtFrame |= frame.count != 0;
                     const auto count = frame.count ? frame.count : getInt(Source) == 3 ? frame.channels.size() : 2;
                     const auto universe = artUniverse_.load(std::memory_order_relaxed);
@@ -3689,8 +3721,16 @@ private:
             std::this_thread::sleep_until(now + (master ? 33ms : 100ms));
         }
         disarm();
+        usbStatus_.store(Status::Off, std::memory_order_relaxed);
         if (relay >= 0) close(relay);
         if (lock >= 0) close(lock);
+    }
+
+    void stopMasterWorkers()
+    {
+        stopMasterWorkers_.store(true, std::memory_order_release);
+        if (outputWorker_.joinable()) outputWorker_.join();
+        if (midiWorker_.joinable()) midiWorker_.join();
     }
 
     void run()
@@ -3755,6 +3795,8 @@ private:
         auto previousUsbStatus = UsbDmxOutput::Status::Off;
         bool requestedWeb = false;
         int role = -1;
+        // New instances initially report Master before their saved role arrives.
+        auto masterReadyAt = Clock::now() + 250ms;
         MeterSources sources, graphExports;
         DmxMonitor patchMonitor;
         std::array<uint8_t, 512> patchPreviewFrame{};
@@ -3786,7 +3828,20 @@ private:
                 graphExports = {};
                 gate = {};
                 meterLease = {};
+                if (requested != 0)
+                    stopMasterWorkers();
                 role = requested;
+            }
+            if (role == 0 && !outputWorker_.joinable() && now >= masterReadyAt) {
+                stopMasterWorkers_.store(false, std::memory_order_release);
+                try {
+                    outputWorker_ = std::thread(&Session::runOutput, this);
+                    midiWorker_ = std::thread(&Session::runMidi, this);
+                } catch (...) {
+                    stopMasterWorkers();
+                    masterReadyAt = now + 2s;
+                    mpc::log("Schema Session Master workers could not start");
+                }
             }
             const bool live = gate.accept(playing_.load(std::memory_order_relaxed),
                                           processLevel_.load(std::memory_order_relaxed),
@@ -4113,6 +4168,7 @@ private:
         schema_session_stop_web(graph_);
         if (pcmStarted)
             pcmSender_.stop();
+        stopMasterWorkers();
     }
     schema::pcm::SessionSender pcmSender_;
     std::atomic<int> pcmTap_{-1};
@@ -4126,6 +4182,8 @@ private:
     StackViewSnapshot stackView_{};
     int stackViewLevel_ = -1, stackViewFixture_ = -1, stackViewBlock_ = -1;
     std::atomic<uint32_t> outputOwner_{0};
+    uint32_t outputGeneration_ = 0;
+    std::atomic<bool> stopMasterWorkers_{true};
     std::atomic<unsigned> artUniverse_{UsbUniverse};
     std::atomic<bool> masterMeterReady_{false};
     std::thread outputWorker_;

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <ctime>
 #include <dlfcn.h>
 #include <string>
 #include <thread>
@@ -51,8 +52,9 @@ int main(int argc, char** argv)
     const std::string option = argc == 3 ? argv[2] : "";
     const bool artnet = option == "--artnet" || option == "--artnet-baseline";
     const bool baseline = option == "--baseline" || option == "--artnet-baseline";
+    const bool profileValues = option == "--profile-values";
     const bool profileStopped = argc == 3 && std::string(argv[2]) == "--stopped";
-    if (argc != 2 && !profileStopped && !baseline && !artnet) return 2;
+    if (argc != 2 && !profileStopped && !baseline && !artnet && !profileValues) return 2;
     if (artnet && !std::getenv("MPC_PLUGIN_FOLDER")) return 2;
     setenv("MPC_PLUGIN_FOLDER", "/tmp/schema-session-live-test", 0);
     auto* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -303,6 +305,36 @@ int main(int argc, char** argv)
         check(get(84) > 0, "Q4 starts after the input");
         knob(176, 0);
         check(get(84) == 0, "Q4 moves to the first input slot");
+        if (profileValues) {
+            const auto processCpu = [] {
+                timespec now{};
+                clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &now);
+                return now.tv_sec + now.tv_nsec * 1e-9;
+            };
+            std::array<double, 40> latency{};
+            notifications = 0;
+            const auto started = Clock::now();
+            const double cpuStarted = processCpu();
+            for (size_t i = 0; i < latency.size(); ++i) {
+                const double previous = value();
+                const float position = get(82) > .5f ? .15f : .85f;
+                const auto pressed = Clock::now();
+                plugin->setParameter(plugin, 82, position);
+                while (std::abs(value() - previous) < .1 && Clock::now() - pressed < 160ms)
+                    std::this_thread::sleep_for(1ms);
+                latency[i] = std::chrono::duration<double, std::milli>(Clock::now() - pressed).count();
+                if (std::abs(value() - previous) < .1)
+                    std::printf("Value sweep sample %zu: %s, %.3f to %.3f (dial %.2f)\n",
+                                i, display(81).c_str(), previous, value(), position);
+                check(std::abs(value() - previous) >= .1, "Value committed");
+                std::this_thread::sleep_until(pressed + 61ms);
+            }
+            std::sort(latency.begin(), latency.end());
+            const auto seconds = std::chrono::duration<double>(Clock::now() - started).count();
+            const double cpu = 100. * (processCpu() - cpuStarted) / seconds;
+            std::printf("Value sweep: p50 %.2f ms, p95 %.2f ms, max %.2f ms; %.2f%% of one core; %u notifications\n",
+                        latency[20], latency[37], latency.back(), cpu, notifications.load());
+        }
     }
     done = true;
     audio.join();

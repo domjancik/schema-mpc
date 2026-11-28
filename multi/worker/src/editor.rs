@@ -1228,6 +1228,27 @@ fn copy_view_label(label: &str, destination: &mut [u8]) {
     destination[..length].copy_from_slice(&label.as_bytes()[..length]);
 }
 
+fn card_value_labels(node: &Node, values: &mut [[u8; VIEW_LABEL_BYTES]]) {
+    for (property, value) in properties(node).zip(values) {
+        copy_view_label(&format!("{} {}", property.name, property.label()), value);
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn schema_session_card_values(
+    handle: *const Handle, fixture: usize, block: usize,
+    destination: *mut [[u8; VIEW_LABEL_BYTES]; CARD_VALUE_ROWS],
+) {
+    let (Some(handle), Some(out)) = (handle.as_ref(), destination.as_mut()) else { return };
+    *out = [[0; VIEW_LABEL_BYTES]; CARD_VALUE_ROWS];
+    handle.shared.with_session(|session| {
+        let tree = stack_rows(session, fixture);
+        if let Some(row) = tree.get(block) {
+            card_value_labels(row.node, out);
+        }
+    });
+}
+
 fn pack_view_card(card: Option<GridCard<'_>>, selected: usize) -> i32 {
     let Some(card) = card else { return -1 };
     let body = catalog_family(&card.node.behavior) * 2 + usize::from(card.block == selected);
@@ -1262,10 +1283,8 @@ pub unsafe extern "C" fn schema_session_stack_view(
             if cell >= columns * rows { continue; }
             copy_view_label(grid_name(&card.node.behavior), &mut out.labels[cell]);
             if level == 0 {
-                for (row, property) in properties(card.node).take(CARD_VALUE_ROWS).enumerate() {
-                    copy_view_label(&format!("{} {}", property.name, property.label()),
-                        &mut out.values[cell * CARD_VALUE_ROWS + row]);
-                }
+                let first = cell * CARD_VALUE_ROWS;
+                card_value_labels(card.node, &mut out.values[first..first + CARD_VALUE_ROWS]);
             }
         }
     });

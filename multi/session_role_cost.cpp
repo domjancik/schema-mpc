@@ -113,6 +113,26 @@ int main(int argc, char** argv)
         instances.push_back(effect);
     }
     const double constructMs = std::chrono::duration<double, std::milli>(Clock::now() - constructing).count();
+    if (std::strcmp(argv[3], "cycle") == 0) {
+        if (instances.size() != 1) return 2;
+        const auto expectThreads = [](unsigned expected) {
+            const auto until = Clock::now() + 2s;
+            do {
+                if (footprint().threads == expected) return true;
+                std::this_thread::sleep_for(25ms);
+            } while (Clock::now() < until);
+            std::fprintf(stderr, "Expected %u threads, observed %u\n", expected, footprint().threads);
+            return false;
+        };
+        auto* effect = instances.front();
+        const bool okay = expectThreads(2) &&
+            (effect->setParameter(effect, 0, 0), expectThreads(4)) &&
+            (effect->setParameter(effect, 0, 1.f / TapCount), expectThreads(2));
+        effect->dispatcher(effect, effClose, 0, 0, nullptr, 0);
+        close(sink);
+        if (okay) std::puts("PASS Tap → Master → Tap worker lifecycle");
+        return okay ? 0 : 1;
+    }
     auto sample = [&](const char* phase, auto work) {
         std::this_thread::sleep_for(250ms);
         const auto startMemory = footprint();
