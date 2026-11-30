@@ -146,10 +146,9 @@ pub unsafe extern "C" fn schema_session_scene_inventory(
 }
 
 #[no_mangle]
-pub unsafe extern "C" fn schema_session_scene_add(handle: *const Handle, revision: u64) -> i32 {
+pub unsafe extern "C" fn schema_session_scene_add(handle: *const Handle) -> i32 {
     let Some(handle) = handle.as_ref() else { return -1 };
     handle.shared.with_session(|session| {
-        if session.revision() != revision { return -6; }
         session.add_fixture().map(|index| index as i32).unwrap_or(-7)
     })
 }

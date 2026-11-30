@@ -54,8 +54,9 @@ int main(int argc, char** argv)
     const bool baseline = option == "--baseline" || option == "--artnet-baseline";
     const bool profileValues = option == "--profile-values";
     const bool drivers = option == "--drivers";
+    const bool addFixture = option == "--add-fixture";
     const bool profileStopped = argc == 3 && std::string(argv[2]) == "--stopped";
-    if (argc != 2 && !profileStopped && !baseline && !artnet && !profileValues && !drivers) return 2;
+    if (argc != 2 && !profileStopped && !baseline && !artnet && !profileValues && !drivers && !addFixture) return 2;
     if (artnet && !std::getenv("MPC_PLUGIN_FOLDER")) return 2;
     setenv("MPC_PLUGIN_FOLDER", "/tmp/schema-session-live-test", 0);
     auto* library = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -75,6 +76,27 @@ int main(int argc, char** argv)
         return std::string(text);
     };
     const auto title = [&] { return display(Title); };
+    if (addFixture) {
+        constexpr int Value = 82, PatchStatus = 320, FixtureCount = 899, AddFixture = 908;
+        const auto awaitLabel = [&](int parameter, const char* expected) {
+            for (int tries = 0; tries < 80; ++tries) {
+                if (display(parameter) == expected) return true;
+                std::this_thread::sleep_for(10ms);
+            }
+            std::printf("Unexpected display: %s\n", display(parameter).c_str());
+            return false;
+        };
+        check(awaitLabel(FixtureCount, "1"), "Fresh Session has one fixture");
+        plugin->setParameter(plugin, Value, .25f);
+        check(awaitLabel(Value, "2"), "Peak Power slot edit commits before opening Patch");
+        plugin->setParameter(plugin, AddFixture, 1);
+        check(awaitLabel(PatchStatus, "Fixture added"), "Add fixture works after a stack edit");
+        check(awaitLabel(FixtureCount, "2"), "Second fixture appears");
+        check(awaitLabel(Value, "0"), "New fixture defaults to its own audio");
+        plugin->dispatcher(plugin, effMainsChanged, 0, 0, nullptr, 0);
+        plugin->dispatcher(plugin, effClose, 0, 0, nullptr, 0);
+        return 0;
+    }
     pocket::EditorSender pads("schema.pocket.session.t2");
     for (int attempt = 0; attempt < 30 && !pads.send({SelectionKind::Present, 0}); ++attempt)
         std::this_thread::sleep_for(20ms);

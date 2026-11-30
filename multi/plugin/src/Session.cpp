@@ -67,7 +67,7 @@ struct SceneFixture {
 };
 static_assert(sizeof(SceneFixture) == 64);
 extern "C" size_t schema_session_scene_inventory(const GraphHandle*, SceneFixture*, uint64_t*, SceneModel*, size_t*);
-extern "C" int32_t schema_session_scene_add(const GraphHandle*, uint64_t);
+extern "C" int32_t schema_session_scene_add(const GraphHandle*);
 extern "C" int32_t schema_session_scene_remove(const GraphHandle*, size_t, uint64_t);
 extern "C" bool schema_session_scene_place(const GraphHandle*, size_t, size_t, size_t, uint64_t);
 extern "C" bool schema_session_pulse(const GraphHandle*, const float*, const float*, size_t, const float*,
@@ -2322,7 +2322,8 @@ private:
         } else if (control == ResetPatch || control == SceneCancel) {
             refreshFixturePatch();
         } else if (control == AddFixture) {
-            const int added = schema_session_scene_add(graph_, patchRevision_);
+            // Add allocates from the current patch and does not apply the draft.
+            const int added = schema_session_scene_add(graph_);
             if (added >= 0) {
                 publishPanel(Fixture, added);
                 refreshFixturePatch(false);
