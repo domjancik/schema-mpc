@@ -18,7 +18,9 @@ ART_DMX = b"Art-Net\0\0\x50\0\x0e"
 
 
 def bundle(receiver):
-    package = ROOT / "multi/plugin/build/Schema Lab - VST - Schema Session"
+    plugin = ROOT / "multi/plugin"
+    manifest = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))
+    package = plugin / "build" / f"{manifest['manufacturer']} - VST - {manifest['name']}"
     stream = io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w") as archive:
         archive.add(package / "VST/schema-session-arm32.so", "VST/schema-session-arm32.so")

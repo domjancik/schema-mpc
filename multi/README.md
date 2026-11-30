@@ -5,7 +5,7 @@ Schema Session is an experimental stereo VST2 insert for MPC firmware 3.10.1.12.
 ## Set up the session
 
 1. Add Schema Session as a track insert on each source track. Turn **Role** to **Tap 1** through **Tap 8**, using each number once. Projects saved with Tap A and Tap B load as Tap 1 and Tap 2.
-2. Add another instance set to **Master** on a track that receives live host callbacks. Select **Graph** to run the fixture patch and stack. The default graph maps Tap 1 to DMX 1 and Tap 2 to DMX 2. Local insert audio is slot 0. To use any of the eight taps in a graph, set the audio block's **Slot** to that tap number.
+2. Add another instance set to **Master** on a track that receives live host callbacks. New instances use **Graph** and start with one standard dimmer at DMX channel 1. Its **Peak Power** block uses slot 0 for local insert audio. To use any of the eight taps, set the block's **Slot** to that tap number.
 3. Select the route and arm **Output**. **Max** combines all eight tap slots. The direct **Tap 1** and **Tap 2** modes route a single input. **Graph** sends a complete universe frame, including the fixture patch and colors.
 
 The SD package defaults to Art-Net receiver `192.168.1.106` on port-address `31001`, UDP port 6454. Change the destination from **Patch** on the Master. Existing projects use the SD package's `Content/target.txt` until you apply a project IP.

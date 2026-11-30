@@ -8,7 +8,7 @@ Run from the Key 37 repository root with Python, Pillow and the same Zig and SDK
 
     ./live-recorder/mpc-plugin/Build-Key37.ps1 -Zig ../zig-tool/ziglang/zig.exe
 
-The ARM32 package is under **build/Schema Lab - VST - Schema Recorder** alongside this README. In that package, create **Content/recorder-remote.txt** as one line of space-separated fields.
+The ARM32 package is under **build/Schema Lab - VST - Schéma Recorder** alongside this README. In that package, create **Content/recorder-remote.txt** as one line of space-separated fields.
 
     <Windows recorder IPv4 address> 19111 <32 hexadecimal characters>
 

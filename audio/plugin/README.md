@@ -4,7 +4,7 @@ Schéma Audio is a playable eight-voice synth for Gen 1 MPC standalone. It uses 
 
 ## Install and play
 
-1. Copy `Schema Lab - VST - Schema Audio` to the SD card's `VST2 Plugins` folder. Keep the folder name intact.
+1. Copy `Schema Lab - VST - Schéma Audio` to the SD card's `VST2 Plugins` folder. Keep the folder name intact.
 2. Enable External Plugin Support in Settings → Enhancements (Beta). Save the project and restart the MPC to discover a new plugin.
 3. On a Plugin track select **Schema Lab → Schema Audio** and play a pad, a key, or a sequence. **Warm Keys** is the default program.
 
@@ -25,7 +25,7 @@ Initialize the inMusic SDK submodule and install Python's Pillow and pyelftools.
 
 ```powershell
 python sdk/tools/build.py audio/plugin --target arm32 --no-validate --zig zig
-python -c "import sys; sys.path.insert(0,'sdk/tools'); import validate as v; v.REQUIRED_PLUGIN_KEYS=tuple(k for k in v.REQUIRED_PLUGIN_KEYS if k!='file64'); sys.exit(v.validate(sys.argv[1],None,True))" "audio/plugin/build/Schema Lab - VST - Schema Audio"
+python -c "import sys; sys.path.insert(0,'sdk/tools'); import validate as v; v.REQUIRED_PLUGIN_KEYS=tuple(k for k in v.REQUIRED_PLUGIN_KEYS if k!='file64'); sys.exit(v.validate(sys.argv[1],None,True))" "audio/plugin/build/Schema Lab - VST - Schéma Audio"
 python sdk/tools/package.py audio/plugin --out audio/plugin/build
 ```
 

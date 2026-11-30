@@ -6,8 +6,9 @@ from zipfile import ZIP_DEFLATED, ZipFile
 
 root = Path(__file__).resolve().parents[1]
 pilot = root / "multi"
-plugin = pilot / "plugin/build/Schema Lab - VST - Schema Session"
-version = json.loads((plugin / "plugin.json").read_text(encoding="utf-8"))["version"]
+manifest = json.loads((pilot / "plugin/plugin.json").read_text(encoding="utf-8"))
+plugin = pilot / "plugin/build" / f"{manifest['manufacturer']} - VST - {manifest['name']}"
+version = manifest["version"]
 output = pilot / f"schema-session-key37-{version}.zip"
 
 with ZipFile(output, "w", compression=ZIP_DEFLATED, compresslevel=8) as archive:

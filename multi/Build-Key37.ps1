@@ -30,8 +30,8 @@ try {
     & $zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 '-std=c++17' -O2 multi/pad-pocket/main.cpp -ldl -o .build/schema-pad-pocket
     & $zig c++ -target arm-linux-gnueabihf.2.31 -mcpu=cortex_a17 '-std=c++17' -O2 multi/pad-pocket/ble_lights.cpp -ldl -o .build/schema-pocket-lights
     & $Python sdk/tools/build.py multi/plugin --target arm32 --no-validate --zig $zig
-    $package = Get-ChildItem multi/plugin/build -Directory -Filter 'Schema Lab*' |
-        Select-Object -First 1 -ExpandProperty FullName
+    $manifest = Get-Content multi/plugin/plugin.json -Raw -Encoding utf8 | ConvertFrom-Json
+    $package = (Get-Item -LiteralPath "multi/plugin/build/$($manifest.manufacturer) - VST - $($manifest.name)").FullName
     Copy-Item .build/schema-pad-pocket (Join-Path $package 'Content/schema-pad-pocket')
     Copy-Item .build/schema-pocket-lights (Join-Path $package 'Content/schema-pocket-lights')
     $launcher = (Get-Content -Raw multi/pad-pocket/run-pocket.sh).Replace("`r`n", "`n")

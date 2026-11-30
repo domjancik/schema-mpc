@@ -157,6 +157,12 @@ mod tests {
     #[test]
     fn preset_applies_to_both_fixtures_and_undo_is_revision_guarded() {
         let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
+        let second = session.document().fixtures[1].id.clone();
+        let node = session.document().content[&second][0].as_ref().unwrap().root.id;
+        session.apply_native(Command::SetProperty {
+            fixture: second, layer: 0, node, key: "Slot".into(), value: 2.into(),
+        }).unwrap();
         let original = session.document().clone();
         session.capture_pocket_look(0, 0, 3, true).unwrap();
         let serialized = session.pocket_looks.encode(session.document(), &session.pocket).unwrap();

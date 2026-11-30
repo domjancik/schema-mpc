@@ -32,7 +32,10 @@ if [ "${1:-}" = --plugin ]; then
     lights=1
     set -- --editor session --native-pads "$@"
     bundle=$(dirname "$(dirname "$listener")")
-    config="$(dirname "$bundle")/Schema Lab - VST - Schema Recorder/Content/recorder-remote.txt"
+    config="$(dirname "$bundle")/Schema Lab - VST - Schéma Recorder/Content/recorder-remote.txt"
+    if [ ! -r "$config" ]; then
+        config="$(dirname "$bundle")/Schema Lab - VST - Schema Recorder/Content/recorder-remote.txt"
+    fi
     if [ -r "$config" ] && read -r recorder_ip recorder_port recorder_token < "$config" &&
        [ "$recorder_port" = 19111 ] && [ "${#recorder_token}" -eq 32 ]; then
         recorder_dir=$(mktemp -d /run/schema-pocket-recorder.XXXXXX)

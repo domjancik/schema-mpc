@@ -1,5 +1,5 @@
 use crate::{bridge::Handle, Result, Session, CHANNELS, FIXTURE_LIMIT, UNIVERSE};
-use schema_rs::{engine::Command, model::{Fixture, FixtureModel, Project}, scenic};
+use schema_rs::{engine::Command, model::{Fixture, FixtureModel, Project}};
 
 pub(crate) const COLUMNS: usize = 9;
 pub(crate) const ROWS: usize = 5;
@@ -51,10 +51,7 @@ impl Session {
             position: [(cell % COLUMNS) as f64 - 4., 0., (cell / COLUMNS) as f64 - 2.],
             model: FixtureModel::Dimmer, universe: UNIVERSE, address: address as u16, dimmer: 1.,
         };
-        let stack = scenic::parse(&format!(
-            "name: Tap {slot}\nstack:\n  Create.Value.Audio.PeakPower:\n    Slot: {slot}\n",
-            slot = index + 1,
-        ))?;
+        let stack = Self::default_fixture_stack()?;
         self.apply_native(Command::Batch { commands: vec![
             Command::AddFixture { fixture },
             Command::ReplaceLayer { fixture: id, layer: 0, stack: Some(stack) },
@@ -198,6 +195,7 @@ mod tests {
     #[test]
     fn remove_fixture_keeps_other_graphs_and_rejects_stale_or_final_delete() {
         let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
         session.add_fixture().unwrap();
         let before = session.document().clone();
         let revision = session.revision();

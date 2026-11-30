@@ -139,7 +139,7 @@ public:
         addParam(role);
         addParam(mpc::choiceParam("output", "Output", {"Off", "On", "Blackout"}, 0));
         addParam(mpc::choiceParam("route", "Route", {"Art-Net", "USB-DMX"}, 0));
-        addParam(mpc::choiceParam("source", "Source", {"Max", "Tap 1", "Tap 2", "Graph"}, 0));
+        addParam(mpc::choiceParam("source", "Source", {"Max", "Tap 1", "Tap 2", "Graph"}, 3));
         auto studio = mpc::choiceParam("studio", "Studio", {"Off", "On"}, 0);
         studio.automatable = false;
         addParam(studio);
@@ -1284,7 +1284,7 @@ private:
     static mpc::PluginInfo makeInfo()
     {
         mpc::PluginInfo info;
-        info.name = "Schema Session";
+        info.name = u8"Schéma Session";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S','c','S','s');
         info.version = 156;

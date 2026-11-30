@@ -32,7 +32,7 @@ def encode_state(data):
 def plugin_records(value):
     if isinstance(value, dict):
         info = value.get("description")
-        if isinstance(info, dict) and info.get("uid") == UID and info.get("name") == "Schema Session":
+        if isinstance(info, dict) and info.get("uid") == UID and info.get("name") in ("Schema Session", "Schéma Session"):
             yield value
         for child in value.values():
             yield from plugin_records(child)

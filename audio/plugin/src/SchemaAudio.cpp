@@ -198,7 +198,7 @@ private:
     static mpc::PluginInfo info()
     {
         mpc::PluginInfo data;
-        data.name = "Schema Audio";
+        data.name = "Schéma Audio";
         data.vendor = "Schema Lab";
         data.uniqueId = MPC_FOURCC('S', 'c', 'A', 'u');
         data.isInstrument = true;

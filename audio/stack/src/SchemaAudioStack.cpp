@@ -674,7 +674,7 @@ private:
     static mpc::PluginInfo infoForStack()
     {
         mpc::PluginInfo info;
-        info.name = "Schema Audio Stack";
+        info.name = "Schéma Audio Stack";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S', 'c', 'A', 'g');
         info.isInstrument = true;

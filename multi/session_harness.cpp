@@ -214,6 +214,7 @@ int main(int argc, char** argv)
             effect->setParameter(effect, 0, static_cast<float>(index) / TapCount);
         }
         auto* master = running.front();
+        master->setParameter(master, 3, 0.0f); // Benchmark the direct Max route.
         master->setParameter(master, 1, 0.5f);
         if (benchStudio)
             master->setParameter(master, 4, 1.0f);

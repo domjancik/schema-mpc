@@ -95,25 +95,24 @@ impl Session {
         project.output.enabled = false;
         project.output.universe = UNIVERSE;
         project.output.target = DEFAULT_ARTNET_TARGET.into();
-        project.fixtures.truncate(2);
+        project.fixtures.truncate(1);
         project.content = BTreeMap::new();
         project.director = vec![None];
-        for (index, fixture) in project.fixtures.iter_mut().enumerate() {
-            let slot = index + 1;
-            fixture.name = format!("Tap {slot} dimmer");
-            fixture.model = FixtureModel::Dimmer;
-            fixture.dmx_model = None;
-            fixture.universe = UNIVERSE;
-            fixture.address = slot as u16;
-            let stack = scenic::parse(&format!(
-                "name: Tap {slot}\nstack:\n  Create.Value.Audio.PeakPower:\n    Slot: {slot}\n"
-            ))?;
-            project.content.insert(fixture.id.clone(), vec![Some(stack)]);
-        }
+        let fixture = &mut project.fixtures[0];
+        fixture.name = "Dimmer".into();
+        fixture.model = FixtureModel::Dimmer;
+        fixture.dmx_model = None;
+        fixture.universe = UNIVERSE;
+        fixture.address = 1;
+        project.content.insert(fixture.id.clone(), vec![Some(Self::default_fixture_stack()?)]);
         Ok(Self { engine: mpc_engine(project)?, revision: 0, driver_scope: None, marked_branch: None, branch_undo: None,
             folded_branches: Default::default(), beats: 0., bpm: 120., macros: None, audio_exports: None,
             midi_targets: midi::Targets::default(), midi_input: None, macro_clear_undo: None, model_draft: None,
             pocket: Default::default(), pocket_cursor: None, pocket_looks: Default::default() })
+    }
+
+    fn default_fixture_stack() -> Result<schema_rs::model::Stack> {
+        scenic::parse("name: Peak Power\nstack:\n  Create.Value.Audio.PeakPower: {}\n")
     }
 
     fn document(&self) -> &Project {
@@ -261,10 +260,37 @@ impl Session {
 mod tests {
     use super::*;
 
+    fn two_tap_fixture_project() -> Project {
+        let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
+        let mut project = session.document().clone();
+        for (index, fixture) in project.fixtures.iter().enumerate() {
+            let stack = project.content.get_mut(&fixture.id).unwrap()[0].as_mut().unwrap();
+            stack.root.properties.insert("Slot".into(), serde_json::json!(index + 1));
+        }
+        project
+    }
+
+    #[test]
+    fn fresh_session_routes_its_own_peak_to_one_dimmer_on_dmx_one() {
+        let mut session = Session::new().unwrap();
+        let project = session.document();
+        assert_eq!(project.fixtures.len(), 1);
+        let fixture = &project.fixtures[0];
+        assert_eq!(fixture.model, FixtureModel::Dimmer);
+        assert_eq!(fixture.address, 1);
+        assert_eq!(project.footprint(fixture).unwrap(), 1);
+        let stack = project.content[&fixture.id][0].as_ref().unwrap();
+        assert_eq!(stack.root.behavior, "Create.Value.Audio.PeakPower");
+        assert_eq!(stack.root.properties["Slot"], 0);
+        let frame = session.tick(meters([0.5, 0.2, 1.]), [0.; METERS], 0.03).unwrap();
+        assert_eq!(&frame[..2], &[128, 0]);
+    }
+
     #[test]
     fn graph_audio_exports_are_independent_and_distinguish_silence_from_stale() {
         let mut session = Session::new().unwrap();
-        let mut project = session.document().clone();
+        let mut project = two_tap_fixture_project();
         for (index, name) in ["AudioPeak", "AudioRMS"].into_iter().enumerate() {
             let id = project.fixtures[index].id.clone();
             let source = [PEAK_EXPORT_NAMES[1], RMS_EXPORT_NAMES[1]][index];
@@ -344,7 +370,7 @@ mod tests {
     #[test]
     fn rgb_pixels_render_their_full_footprint_and_reject_overlap() {
         let mut session = Session::new().unwrap();
-        let mut project = session.document().clone();
+        let mut project = two_tap_fixture_project();
         project.fixtures[1].address = 7;
         project.fixtures[0].model = FixtureModel::Rgb;
         project.fixtures[0].pixel_positions.resize(2, [0.; 3]);
@@ -359,7 +385,7 @@ mod tests {
     #[test]
     fn renders_two_distinct_addresses_and_rejects_overlap() {
         let mut session = Session::new().unwrap();
-        let mut document = session.document().clone();
+        let mut document = two_tap_fixture_project();
         document.fixtures[0].address = 17;
         document.fixtures[1].address = 101;
         session.replace(0, document.clone()).unwrap();
@@ -377,8 +403,6 @@ mod tests {
     fn two_taps_can_share_one_fixture_with_an_explicit_merge() {
         let mut session = Session::new().unwrap();
         let mut project = session.document().clone();
-        let removed = project.fixtures.pop().unwrap();
-        project.content.remove(&removed.id);
         let graph = scenic::parse(
             "name: Merge\nstack:\n  Combine.Add:\n    in:\n      - Create.Value.Audio.PeakPower:\n          Slot: 1\n      - Create.Value.Audio.PeakPower:\n          Slot: 2\n",
         ).unwrap();

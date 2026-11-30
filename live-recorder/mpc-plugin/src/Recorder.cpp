@@ -166,7 +166,7 @@ private:
     static mpc::PluginInfo info()
     {
         mpc::PluginInfo result;
-        result.name = "Schema Recorder";
+        result.name = "Schéma Recorder";
         result.vendor = "Schema Lab";
         result.uniqueId = MPC_FOURCC('S', 'c', 'R', 'c');
         result.version = 1;

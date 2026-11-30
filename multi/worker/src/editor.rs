@@ -1963,6 +1963,7 @@ mod tests {
             let graph = schema_session_create();
             assert!(!graph.is_null());
             (*graph).shared.with_session(|session| {
+                session.add_fixture().unwrap();
                 let mut project = session.document().clone();
                 let first = project.fixtures[0].id.clone();
                 let second = project.fixtures[1].id.clone();
@@ -1970,7 +1971,7 @@ mod tests {
                     "name: Fold\nstack:\n  Combine.Add:\n    in:\n      - Modify.Value.Clamp:\n          in:\n            - Create.Value.Constant: {}\n      - Create.Value.Constant: {}\n",
                 ).unwrap());
                 project.content.get_mut(&second).unwrap()[0] = None;
-                session.replace(0, project).unwrap();
+                session.replace(session.revision(), project).unwrap();
                 let branch = stack_rows(session, 0)[1].node.id;
                 session.folded_branches.insert((0, branch));
             });
@@ -2146,10 +2147,12 @@ mod tests {
     #[test]
     fn fixture_patch_edits_are_atomic_and_preserve_existing_pixels() {
         let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
+        let revision = session.revision();
         let original = session.document().clone();
         let failure = session.set_fixture_patch(0, 1, 1, 2).unwrap_err();
         assert!(failure.starts_with("Channel collision"));
-        assert_eq!(session.revision(), 0);
+        assert_eq!(session.revision(), revision);
         assert_eq!(session.document().fixtures[0].model, original.fixtures[0].model);
 
         let start = original.fixtures[0].pixel_positions[0];
@@ -2161,27 +2164,32 @@ mod tests {
 
         let failure = session.set_fixture_patch(0, 508, 1, 2).unwrap_err();
         assert!(failure.starts_with("Invalid channel range"));
-        assert_eq!(session.revision(), 1);
+        assert_eq!(session.revision(), revision + 1);
         assert_eq!(session.document().fixtures[0].address, 10);
         session.set_fixture_patch(0, 10, 3, 2).unwrap();
         let fixture = &session.document().fixtures[0];
         assert_eq!(fixture.dmx_model.as_deref(), Some("uv-cob"));
         assert_eq!(session.document().footprint(fixture).unwrap(), 4);
         assert!(session.set_fixture_patch(0, 10, 4, 1).is_err());
-        assert_eq!(session.revision(), 2);
+        assert_eq!(session.revision(), revision + 2);
     }
 
     #[test]
     fn fixture_scene_round_trip_renders_three_footprints() {
         let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
         let third = session.add_fixture().unwrap();
         assert_eq!(third, 2);
         session.set_fixture_patch(1, 41, 1, 8).unwrap();
         session.set_fixture_patch(third, 101, 2, 1).unwrap();
         session.set_scene_position(third, 5, 1).unwrap();
-        let saved = session.document().clone();
+        let mut saved = session.document().clone();
         assert!(session.set_fixture_patch(third, 64, 2, 1).is_err());
         assert_eq!(session.document(), &saved);
+        for (index, fixture) in saved.fixtures.iter().enumerate() {
+            let stack = saved.content.get_mut(&fixture.id).unwrap()[0].as_mut().unwrap();
+            stack.root.properties.insert("Slot".into(), serde_json::json!(index + 1));
+        }
         session.restore(serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap()).unwrap();
         assert_eq!(session.document().fixtures[2].position, saved.fixtures[2].position);
         let mut peaks = [0.; crate::METERS];
@@ -2224,7 +2232,7 @@ mod tests {
         assert_eq!(tree[0].node.behavior, "Plugin.mpc.Gain");
         session.edit_grid_property(0, 0, 0, 2.5, true).unwrap();
         let mut peak = [0.; crate::METERS];
-        peak[1] = 0.2;
+        peak[0] = 0.2;
         assert_eq!(session.tick(peak, [0.; crate::METERS], 0.03).unwrap()[0], 128);
     }
 
@@ -2585,6 +2593,7 @@ mod tests {
     #[test]
     fn empty_fixture_can_be_repatched_and_started_from_the_native_editor() {
         let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
         let mut project = session.document().clone();
         project.content.get_mut(&project.fixtures[0].id).unwrap()[0] = None;
         session.replace(session.revision(), project).unwrap();
@@ -2624,6 +2633,7 @@ mod pocket_tests {
     #[test]
     fn pocket_mapping_survives_selection_changes_and_pitch_center_preserves_value() {
         let mut session = Session::new().unwrap();
+        session.add_fixture().unwrap();
         session.bind_pocket(0, 0, 0, 0).unwrap();
         let mut position = session.pocket_position(0).unwrap();
         session.move_pocket(0, &mut position, 127, false).unwrap();
@@ -2632,6 +2642,6 @@ mod pocket_tests {
         assert!(session.pocket_position(0).unwrap() > 0.99);
         session.move_pocket(0, &mut position, 0, false).unwrap();
         assert_eq!(session.pocket_position(0).unwrap(), 0.);
-        assert_eq!(properties(stack_rows(&session, 1)[0].node).next().unwrap().value, 2.);
+        assert_eq!(properties(stack_rows(&session, 1)[0].node).next().unwrap().value, 0.);
     }
 }

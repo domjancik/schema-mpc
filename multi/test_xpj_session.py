@@ -26,7 +26,8 @@ class XpjTests(unittest.TestCase):
             fx = bytearray(160)
             fx[:4], fx[8:12], fx[16:20] = b"CcnK", b"FBCh", b"ScSs"
             struct.pack_into(">I", fx, 156, len(chunk))
-            return {"description": {"uid": UID, "name": "Schema Session"}, "state": encode_state(fx + chunk)}
+            name = "Schéma Session" if version == 3 else "Schema Session"
+            return {"description": {"uid": UID, "name": name}, "state": encode_state(fx + chunk)}
 
         with tempfile.TemporaryDirectory() as temp:
             source, output = Path(temp) / "source.xpj", Path(temp) / "output.xpj"
