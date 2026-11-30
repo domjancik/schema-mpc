@@ -25,6 +25,6 @@ Each version ran one output-disabled Master in the isolated ARM VST host on the 
 | 0.1.73 | 10,077 | 10,077 |
 | 0.1.76 | 9,978 | 9,982 |
 
-The 241 skin PNGs were byte-identical across these releases. All images would total 345.8 MiB if each decoded to RGBA once. That estimate includes 202.7 MiB of Compact stud strips. Native skin construction and cache retention were outside the isolated test. The difference between one cold native editor open and repeated opens remains unmeasured for memory.
+The 241 skin PNGs were byte-identical across these releases. All images would total 345.8 MiB if each decoded to RGBA once. That estimate includes 202.7 MiB of Compact stud strips. Native skin construction and cache retention were outside the isolated test. The [native editor follow-up](2026-11-30-key37-native-session-memory.md) measures first and repeated opens in the MPC app.
 
 Keep large extracted profiling binaries on the SD card. Use only small active helpers in /tmp and remove or archive them when the run is over.

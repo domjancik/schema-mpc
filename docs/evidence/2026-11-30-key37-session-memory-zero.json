@@ -1,0 +1,14 @@
+[
+  {
+    "PID": 27588,
+    "Rss": 1116712,
+    "Pss": 1108932,
+    "Private_Dirty": 988580,
+    "Swap": 0,
+    "MemAvailable": 756192,
+    "Shmem": 37364,
+    "tmp_used": 11612,
+    "viewers": 1,
+    "stage": "before_editor"
+  }
+]

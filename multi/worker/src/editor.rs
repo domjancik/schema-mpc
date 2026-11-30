@@ -187,6 +187,7 @@ struct Property<'a> {
     lfo_shape: bool,
     choices: Option<&'static [&'static str]>,
     color: Option<u32>,
+    fixture_reference: Option<&'a str>,
 }
 
 impl Property<'_> {
@@ -254,7 +255,8 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         let color = (key == "Color" || parameter_type == Some("Color4"))
             .then(|| scenic::color(current.as_str()?).ok()).flatten()
             .map(|rgba| u32::from_be_bytes(rgba.map(|channel| (channel * 255.).round() as u8)));
-        let value = if color.is_some() {
+        let fixture_reference = (key == "Fixture").then(|| current.as_str()).flatten();
+        let value = if color.is_some() || fixture_reference.is_some() {
             0.
         } else if let Some(choices) = choices {
             choices.iter().position(|name| Some(*name) == current.as_str()).unwrap_or(0) as f64
@@ -302,7 +304,7 @@ fn properties(node: &Node) -> impl Iterator<Item = Property<'_>> {
         };
         Some(Property {
             name: key, value, min: min.min(value), max: max.max(value), step, options,
-            boolean: current.is_boolean(), unit, lfo_shape, choices, color,
+            boolean: current.is_boolean(), unit, lfo_shape, choices, color, fixture_reference,
         })
     })
 }
@@ -338,6 +340,29 @@ fn parse_macro_driver(driver: &Node) -> Option<(usize, f64, f64)> {
 }
 
 impl Session {
+    fn fixture_choice(&self, reference: &str) -> usize {
+        let fixtures = &self.document().fixtures;
+        fixtures.iter().position(|fixture| fixture.id == reference)
+            .or_else(|| fixtures.iter().position(|fixture| fixture.name == reference))
+            .map_or(0, |index| index + 1)
+    }
+
+    fn fixture_choice_name(&self, choice: usize) -> Option<&str> {
+        if choice == 0 { return Some("None"); }
+        self.document().fixtures.get(choice - 1).map(|fixture| fixture.name.as_str())
+    }
+
+    fn property_label(&self, property: &Property<'_>) -> String {
+        if let Some(reference) = property.fixture_reference {
+            let choice = self.fixture_choice(reference);
+            if choice == 0 && !reference.is_empty() {
+                return format!("Missing: {reference}");
+            }
+            return self.fixture_choice_name(choice).unwrap_or_default().into();
+        }
+        property.label()
+    }
+
     fn grid_layout(&self, fixture: usize, selected: usize, view: GridView) -> Option<GridLayout<'_>> {
         let (columns, rows) = view.size();
         let tree = stack_rows(self, fixture);
@@ -746,15 +771,24 @@ impl Session {
         let property = properties(node).nth(field).ok_or("Choose a property")?;
         if node.drivers.contains_key(property.name) { return Err("This property is driven".into()); }
         if property.color.is_some() { return Err("Use the color editor".into()); }
+        let (min, max) = if property.fixture_reference.is_some() {
+            (0., self.document().fixtures.len() as f64)
+        } else { (property.min, property.max) };
         let number = if absolute {
             let raw = position;
-            if raw < property.min || raw > property.max { return Err("Value is outside this property's range".into()); }
-            if property.step >= 1. { raw.round() } else { raw }
+            if raw < min || raw > max { return Err("Value is outside this property's range".into()); }
+            if property.fixture_reference.is_some() || property.step >= 1. { raw.round() } else { raw }
+        } else if property.fixture_reference.is_some() {
+            (position.clamp(0., 1.) * max).round()
         } else {
             let raw = property.min + position.clamp(0., 1.) * (property.max - property.min);
             ((raw / property.step).round() * property.step).clamp(property.min, property.max)
         };
-        let value = if let Some(choices) = property.choices {
+        let value = if property.fixture_reference.is_some() {
+            let choice = number as usize;
+            Value::String(if choice == 0 { String::new() }
+                else { self.document().fixtures[choice - 1].id.clone() })
+        } else if let Some(choices) = property.choices {
             serde_json::json!(choices[number as usize])
         } else if property.boolean {
             Value::Bool(number >= 0.5)
@@ -974,7 +1008,7 @@ impl Session {
         if (48..48 + GRID_CELLS as u32).contains(&kind) {
             return self.grid(fixture, block)[(kind - 48) as usize]
                 .and_then(|card| properties(card.node).nth(candidate))
-                .map_or_else(String::new, |property| format!("{} {}", property.name, property.label()));
+                .map_or_else(String::new, |property| format!("{} {}", property.name, self.property_label(&property)));
         }
         if kind == 18 {
             return catalog_title(candidate).to_owned();
@@ -1021,7 +1055,10 @@ impl Session {
         }
         if kind == 23 {
             return properties(row.node).nth(field)
-                .and_then(|property| property.choice_label(candidate).map(str::to_owned)).unwrap_or_default();
+                .and_then(|property| {
+                    if property.fixture_reference.is_some() { self.fixture_choice_name(candidate) }
+                    else { property.choice_label(candidate) }.map(str::to_owned)
+                }).unwrap_or_default();
         }
         if kind == 19 || kind == 20 {
             return properties(row.node).nth(field).map_or_else(
@@ -1037,7 +1074,7 @@ impl Session {
                         let live = self.audio_exports.is_some_and(|exports| exports[slot][0] >= 0.);
                         return format!("{} · {}", EXPORT_NAMES[slot], if live { "Live" } else { "Missing" });
                     }
-                    property.label()
+                    self.property_label(&property)
                 },
             );
         }
@@ -1276,6 +1313,12 @@ pub unsafe extern "C" fn schema_session_pocket_nudge(
         let rows = stack_rows(session, fixture);
         let Some(node) = slot(&rows, block).map(|row| row.node) else { return false; };
         let Some(property) = properties(node).nth(field) else { return false; };
+        if let Some(reference) = property.fixture_reference {
+            let current = session.fixture_choice(reference);
+            let next = if increase { (current + 1).min(session.document().fixtures.len()) }
+                else { current.saturating_sub(1) };
+            return session.edit_grid_property(fixture, block, field, next as f64, true).is_ok();
+        }
         let step = if property.step < 1. {
             (property.max - property.min) * if fine { 0.01 } else { 0.05 }
         } else {
@@ -1383,9 +1426,9 @@ fn copy_view_label(label: &str, destination: &mut [u8]) {
     destination[..length].copy_from_slice(&label.as_bytes()[..length]);
 }
 
-fn card_value_labels(node: &Node, values: &mut [[u8; VIEW_LABEL_BYTES]]) {
+fn card_value_labels(session: &Session, node: &Node, values: &mut [[u8; VIEW_LABEL_BYTES]]) {
     for (property, value) in properties(node).zip(values) {
-        copy_view_label(&format!("{} {}", property.name, property.label()), value);
+        copy_view_label(&format!("{} {}", property.name, session.property_label(&property)), value);
     }
 }
 
@@ -1399,7 +1442,7 @@ pub unsafe extern "C" fn schema_session_card_values(
     handle.shared.with_session(|session| {
         let tree = stack_rows(session, fixture);
         if let Some(row) = tree.get(block) {
-            card_value_labels(row.node, out);
+            card_value_labels(session, row.node, out);
         }
     });
 }
@@ -1439,7 +1482,7 @@ pub unsafe extern "C" fn schema_session_stack_view(
             copy_view_label(grid_name(&card.node.behavior), &mut out.labels[cell]);
             if level == 0 {
                 let first = cell * CARD_VALUE_ROWS;
-                card_value_labels(card.node, &mut out.values[first..first + CARD_VALUE_ROWS]);
+                card_value_labels(session, card.node, &mut out.values[first..first + CARD_VALUE_ROWS]);
             }
         }
     });
@@ -1500,7 +1543,8 @@ impl Session {
         let tree = stack_rows(self, fixture);
         let node = tree.get(block).ok_or("Choose a block")?.node;
         let property = properties(node).nth(field).ok_or("Choose a property")?;
-        if property.color.is_some() || node.drivers.contains_key(property.name) || property.max <= property.min {
+        if property.color.is_some() || property.fixture_reference.is_some()
+            || node.drivers.contains_key(property.name) || property.max <= property.min {
             return Err("Choose a free numeric, switch or menu property".into());
         }
         self.pocket[pad] = Some(PocketTarget {
@@ -1546,7 +1590,8 @@ impl Session {
         let block = tree.iter().position(|row| row.node.id == target.node && row.node.behavior == target.behavior)?;
         let node = tree[block].node;
         let (field, property) = properties(node).enumerate().find(|(_, property)| property.name == target.property)?;
-        if node.drivers.contains_key(property.name) || property.color.is_some() || property.max <= property.min {
+        if node.drivers.contains_key(property.name) || property.color.is_some()
+            || property.fixture_reference.is_some() || property.max <= property.min {
             return None;
         }
         Some((fixture, block, field, ((property.value - property.min) / (property.max - property.min)) as f32))
@@ -1632,6 +1677,12 @@ pub unsafe extern "C" fn schema_session_grid_field(
         let Some(row) = slot(&tree, block) else { return [0.; 6] };
         let count = properties(row.node).count();
         let property = properties(row.node).nth(field.min(count.saturating_sub(1)));
+        if let Some(reference) = property.as_ref().and_then(|property| property.fixture_reference) {
+            let count_fixtures = session.document().fixtures.len();
+            let choice = session.fixture_choice(reference) as f32;
+            return [count as f32, choice / count_fixtures.max(1) as f32,
+                row.node.children.len() as f32, choice, 3., (count_fixtures + 1) as f32];
+        }
         let (position, actual, kind, choices) = property.map_or((0., 0., 0., 0.), |prop| (
             ((prop.value - prop.min) / (prop.max - prop.min)) as f32, prop.value as f32,
             if prop.color.is_some() { 6. } else if prop.boolean { 2. } else if prop.lfo_shape { 4. } else if prop.choice_count() != 0 { 3. } else if prop.step >= 1. { 5. } else { 1. },
@@ -2110,6 +2161,60 @@ mod tests {
         assert_eq!(session.repair_driver_scope(0), Some((0, 0)));
         assert!(session.driver_breadcrumb(0).is_empty());
         assert!(session.resolve_pocket(0).is_none());
+    }
+
+    #[test]
+    fn fixture_reference_choices_save_ids_and_keep_legacy_names_readable() {
+        for behavior in ["Create.Copycat", "Create.Reference.Fixture"] {
+            let mut session = Session::new().unwrap();
+            session.add_fixture().unwrap();
+            let mut project = session.document().clone();
+            let owner = project.fixtures[0].id.clone();
+            let target = project.fixtures[1].clone();
+            let stack = scenic::parse(&format!(
+                "name: Reference\nstack:\n  {behavior}: {{Fixture: '{}'}}\n", target.name
+            )).unwrap();
+            project.content.get_mut(&owner).unwrap()[0] = Some(stack);
+            session.replace(session.revision(), project).unwrap();
+            let field = properties(stack_rows(&session, 0)[0].node)
+                .position(|property| property.name == "Fixture").unwrap();
+            assert_eq!(session.label(20, 0, 0, field, 0), target.name);
+            assert_eq!(session.label(23, 0, 0, field, 2), target.name);
+            session.edit_grid_property(0, 0, field, 1., false).unwrap();
+            assert_eq!(stack_rows(&session, 0)[0].node.properties["Fixture"], target.id);
+            let saved = serde_json::to_vec(session.document()).unwrap();
+            session.restore(serde_json::from_slice(&saved).unwrap()).unwrap();
+            assert_eq!(session.label(20, 0, 0, field, 0), target.name);
+        }
+    }
+
+    #[test]
+    fn copycat_renders_the_selected_fixture_directly_and_through_a_reference_block() {
+        for specify_via_child in [false, true] {
+            let mut session = Session::new().unwrap();
+            session.add_fixture().unwrap();
+            let mut project = session.document().clone();
+            let source = project.fixtures[0].id.clone();
+            let receiver = project.fixtures[1].id.clone();
+            project.content.get_mut(&source).unwrap()[0] = Some(scenic::parse(
+                "name: Source\nstack:\n  Create.Value.Constant: {Value: 0.4}\n",
+            ).unwrap());
+            let stack = if specify_via_child {
+                "name: Copy\nstack:\n  Create.Copycat:\n    Layer: 0\n    in:\n      - Create.Reference.Fixture: {}\n"
+            } else {
+                "name: Copy\nstack:\n  Create.Copycat: {Layer: 0}\n"
+            };
+            project.content.get_mut(&receiver).unwrap()[0] = Some(scenic::parse(stack).unwrap());
+            session.replace(session.revision(), project).unwrap();
+            let tree = stack_rows(&session, 1);
+            let block = tree.iter().position(|row| row.node.behavior == if specify_via_child {
+                "Create.Reference.Fixture"
+            } else { "Create.Copycat" }).unwrap();
+            let field = properties(tree[block].node).position(|property| property.name == "Fixture").unwrap();
+            session.edit_grid_property(1, block, field, 1., true).unwrap();
+            let frame = session.tick([0.; crate::METERS], [0.; crate::METERS], 0.03).unwrap();
+            assert_eq!(&frame[..2], &[102, 102]);
+        }
     }
 
     #[test]
