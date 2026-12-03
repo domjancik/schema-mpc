@@ -1,28 +1,13 @@
-# Schéma Session for MPC Key 37
+# Schéma for MPC
 
-Schema Session combines up to eight audio track taps, a lighting Master with an on-device editor, and Studio hosted by the VST2 insert. The Gen 1 MPC Key 37 pilot targets firmware 3.10.1.12 and supports Art-Net and an FT232R USB-DMX relay.
+Schéma runs on standalone MPC as a set of native plug-ins. Session and Audio Stack share the native editor. Session uses the pinned [Schéma Rust engine](https://github.com/domjancik/schema-rs) for lighting.
 
-- [Installation and Studio pairing](multi/README.md)
-- [Schéma Audio Stack instrument and editor](audio/stack/README.md)
-- [Schéma Audio fixed-voice pilot](audio/plugin/README.md)
-- [Hardware verification and remote viewer screenshots](docs/studio-address.md)
-- [Key 37 tap scaling results](docs/tap-scaling.md)
-- [Key 37 stack touch test and dark grid wireframe](docs/key37-stack-touch.md)
+| Plug-in | Role |
+| --- | --- |
+| [Schéma Session](multi/README.md) | Lighting graph and fixture patch, Art-Net and USB-DMX, audio track taps, and browser-based Studio |
+| [Schéma Audio Stack](audio/stack/README.md) | Playable instrument with editable audio graphs, modulation, and scopes |
+| [Schéma Recorder](live-recorder/mpc-plugin/README.md) | Control and monitor the desktop Schéma recorder from the MPC |
 
-## Build on Windows
+The current build target is MPC standalone ARM32. The verified pilot is the Gen 1 MPC Key 37 on firmware 3.10.1.12. Other models and firmware are untested until a hardware result is recorded. See [build and release instructions](docs/mpc-releases.md) and the [compatibility table](docs/mpc-compatibility.md).
 
-Initialize the pinned inMusic SDK and Schéma engine submodules. Use PowerShell 7, Python with Pillow and pyelftools, Zig, and Rust with the `armv7-unknown-linux-gnueabihf` target.
-
-```powershell
-git submodule update --init --recursive
-rustup target add armv7-unknown-linux-gnueabihf
-python -m pip install Pillow pyelftools
-./multi/Build-Key37.ps1
-python multi/package.py
-```
-
-The build accepts `-Python` and `-Zig` for explicit executable paths. It runs the native C++ checks, produces the ARM VST and relay, and validates the skin and SD layout. Packaging writes a ZIP beneath `multi/`.
-
-```powershell
-cargo test --locked --manifest-path multi/worker/Cargo.toml --target-dir .build/rust
-```
+[Legacy plug-ins and development probes](docs/mpc-legacy.md) have their own installation guidance. The three packages above are the active release set.

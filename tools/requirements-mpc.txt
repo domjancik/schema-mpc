@@ -1,0 +1,3 @@
+Pillow==11.1.0
+pyelftools==0.32
+ziglang==0.17.1

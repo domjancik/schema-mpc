@@ -1,0 +1,13 @@
+{
+  "target": "mpc-arm32",
+  "sdkTarget": "arm32",
+  "binaryField": "file32",
+  "testedHardware": [
+    { "model": "MPC Key 37", "generation": 1, "firmware": "3.10.1.12" }
+  ],
+  "plugins": [
+    { "id": "session", "project": "multi/plugin", "uid": "ScSs", "guide": "multi/README.md" },
+    { "id": "audio-stack", "project": "audio/stack", "uid": "ScAg", "guide": "audio/stack/README.md" },
+    { "id": "recorder", "project": "live-recorder/mpc-plugin", "uid": "ScRc", "guide": "live-recorder/mpc-plugin/README.md" }
+  ]
+}

@@ -1,6 +1,6 @@
-# Schema Session for Gen 1 Key 37
+# Schéma Session for MPC
 
-Schema Session is an experimental stereo VST2 insert for MPC firmware 3.10.1.12. Copy the entire `Schema Lab - VST - Schema Session` package into `VST2 Plugins` on the SD card. Enable Enhancements and External Plugin Support in Preferences, then reboot. Keep Schéma Lighting 0.3.0 available for existing projects.
+Schéma Session is a stereo VST2 insert for standalone MPC. The hardware pilot uses a Gen 1 Key 37 on firmware 3.10.1.12. Copy the entire `Schema Lab - VST - Schéma Session` package into `VST2 Plugins` on the SD card. Enable Enhancements and External Plugin Support in Preferences, then reboot. Keep Schéma Lighting 0.3.0 available for existing projects.
 
 ## Set up the session
 
