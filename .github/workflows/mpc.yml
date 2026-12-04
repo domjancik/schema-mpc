@@ -4,7 +4,7 @@ on:
   pull_request:
   push:
     branches: [main]
-    tags: ['mpc-v*']
+    tags: ['mpc-v*', 'mpc-arm64-v*']
   workflow_dispatch:
 
 permissions:
@@ -12,10 +12,15 @@ permissions:
 
 jobs:
   build:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(startsWith(github.ref, 'refs/tags/mpc-arm64-v') && '["mpc-arm64"]' || startsWith(github.ref, 'refs/tags/mpc-v') && '["mpc-arm32"]' || '["mpc-arm32", "mpc-arm64"]') }}
     runs-on: windows-2025
     timeout-minutes: 45
     env:
       PYTHONUTF8: '1'
+      MPC_TARGET: ${{ matrix.target }}
       RUSTUP_TOOLCHAIN: '1.88.0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -29,22 +34,23 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --requirement tools/requirements-mpc.txt
-          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target armv7-unknown-linux-gnueabihf
-      - name: Build, test and package ARM32 plug-ins
+          $rustTarget = if ($env:MPC_TARGET -eq 'mpc-arm64') { 'aarch64-unknown-linux-gnu' } else { 'armv7-unknown-linux-gnueabihf' }
+          rustup toolchain install $env:RUSTUP_TOOLCHAIN --profile minimal --target $rustTarget
+      - name: Build, test and package MPC plug-ins
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $zigPath = python -c "import pathlib, ziglang; print(pathlib.Path(ziglang.__file__).with_name('zig.exe'))"
-          ./tools/Build-Mpc.ps1 -Target mpc-arm32 -Zig $zigPath -Output .build/release *> mpc-build.log
+          ./tools/Build-Mpc.ps1 -Target $env:MPC_TARGET -Zig $zigPath -Output .build/release *> mpc-build.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: mpc-build-log-${{ github.sha }}
+          name: mpc-build-log-${{ matrix.target }}-${{ github.sha }}
           path: mpc-build.log
           if-no-files-found: warn
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: schema-mpc-${{ github.sha }}
+          name: schema-mpc-${{ matrix.target }}-${{ github.sha }}
           path: |
             .build/release/*.zip
             .build/release/SHA256SUMS.txt
@@ -53,7 +59,7 @@ jobs:
           if-no-files-found: error
 
   draft:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/mpc-v')
+    if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/mpc-v') || startsWith(github.ref, 'refs/tags/mpc-arm64-v'))
     needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -62,14 +68,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: schema-mpc-${{ github.sha }}
+          name: schema-mpc-${{ startsWith(github.ref, 'refs/tags/mpc-arm64-v') && 'mpc-arm64' || 'mpc-arm32' }}-${{ github.sha }}
           path: candidate
       - name: Verify and stage the exact build
         working-directory: candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$GITHUB_REF_NAME" =~ ^mpc-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF_NAME" =~ ^mpc-(arm64-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           sha256sum --check --strict SHA256SUMS.txt
           test "$(jq -r .commit build-manifest.json)" = "$GITHUB_SHA"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \

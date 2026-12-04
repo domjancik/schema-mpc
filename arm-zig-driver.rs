@@ -8,7 +8,9 @@ fn main() -> std::io::Result<()> {
     if archiver {
         zig.arg("ar");
     } else {
-        zig.args(["cc", "-target", "arm-linux-gnueabihf.2.31", "-mcpu=cortex_a17"]);
+        let target = option_env!("SCHEMA_MPC_ZIG_TARGET").unwrap_or("arm-linux-gnueabihf.2.31");
+        let cpu = option_env!("SCHEMA_MPC_ZIG_CPU").unwrap_or("cortex_a17");
+        zig.args(["cc", "-target", target]).arg(format!("-mcpu={cpu}"));
     }
     // cc-rs adds a Clang target spelling. Zig already has the target above.
     let arguments = env::args_os()

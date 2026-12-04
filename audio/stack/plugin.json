@@ -9,5 +9,6 @@
   "numOutputs": 2,
   "category": "Synth",
   "file32": "VST/schema-audio-stack-arm32.so",
+  "file64": "VST/schema-audio-stack-arm64.so",
   "description": "Compose and play a Schéma audio stack on MPC standalone."
 }

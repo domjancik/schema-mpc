@@ -1,6 +1,6 @@
 # Building and releasing Schéma for MPC
 
-The repository contains Session in `multi/plugin`, Sound in `audio/stack`, and Recorder in `live-recorder/mpc-plugin`. The build model lives in `targets/mpc-arm32.json`. New build targets can carry another ABI and share the same plug-in IDs. Store verified hardware and firmware combinations separately from the build jobs.
+The repository contains Session in `multi/plugin`, Sound in `audio/stack`, and Recorder in `live-recorder/mpc-plugin`. Build targets live in `targets/mpc-arm32.json` and `targets/mpc-arm64.json`. New build targets can carry another ABI and share the same plug-in IDs. Store verified hardware and firmware combinations separately from the build jobs.
 
 ## Local build
 
@@ -15,13 +15,13 @@ $zigPath = python -c "import pathlib, ziglang; print(pathlib.Path(ziglang.__file
 ./tools/Build-Mpc.ps1 -Zig $zigPath -Output .build/release
 ```
 
-Choose a fresh output directory for each candidate. The suite build runs package, skin, XPJ, Session worker, Sound graph, and Recorder protocol tests. It validates each native ARM bundle and creates one ZIP per plug-in, a SHA-256 list, and a manifest that records the source and submodule commits. The manifest records provenance for a clean CI checkout. Local uncommitted source changes are outside that provenance.
+For ARM64, install Rust target `aarch64-unknown-linux-gnu` and pass `-Target mpc-arm64` to the build script. Choose a fresh output directory for each candidate. The suite build runs package, skin, XPJ, Session worker, Sound graph, and Recorder protocol tests. It validates each native ARM bundle and creates one ZIP per plug-in, a SHA-256 list, and a manifest that records the source and submodule commits. The manifest records provenance for a clean CI checkout. Local uncommitted source changes are outside that provenance.
 
 The existing Key 37 build scripts remain available for work on a single plug-in. For new release ZIPs, use the suite build. Each ZIP contains the MPC folder, install notes, and applicable dependency notices.
 
 ## GitHub setup
 
-Use this checkout and Git history for `domjancik/schema-mpc`. On GitHub, make `main` the default branch and require the MPC build check before merging. Restrict `mpc-v*` tags to release maintainers and enable immutable releases before publishing. Pull requests and builds run on hosted runners with read-only permissions and no MPC network access. The draft job can write releases, and it only runs for release tags.
+Use this checkout and Git history for `domjancik/schema-mpc`. On GitHub, make `main` the default branch and require the MPC build check before merging. Restrict `mpc-v*` and `mpc-arm64-v*` tags to release maintainers and enable immutable releases before publishing. Pull requests and builds run on hosted runners with read-only permissions and no MPC network access. The draft job can write releases, and it only runs for release tags.
 
 ## Release a candidate
 
@@ -30,5 +30,7 @@ Use this checkout and Git history for `domjancik/schema-mpc`. On GitHub, make `m
 3. Download the draft assets and verify the ZIPs against `SHA256SUMS.txt`. Install those ZIPs on a dedicated hardware test project. Restart and check discovery, load a previously saved project, then save and reload again.
 4. Smoke-test each plug-in on the target firmware. In Session, verify Stack navigation, Q-Links and the available lighting output. In Sound, verify note playback, sustained sound and graph edits. In Recorder, verify connection and a short Start/Stop take. Compare editor-open time, memory and playback with the previous release when changing the skin or audio path.
 5. Record the model, firmware, package versions, checksums, results and known limitations in the draft. Publish the same draft assets after review. If a package changes after testing, issue a fresh candidate tag and repeat the hardware check.
+
+For an ARM64 build without hardware sign-off, use an `mpc-arm64-v*` tag and publish the verified draft as a GitHub prerelease. State the checks completed and mark the hardware compatibility as untested.
 
 To roll back, install the previous verified ZIP and reopen a project copy saved with it. Keep legacy plug-in bundles for sessions that depend on their IDs.

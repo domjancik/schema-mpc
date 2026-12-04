@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('mpc-arm32')][string]$Target = 'mpc-arm32',
+    [ValidateSet('mpc-arm32','mpc-arm64')][string]$Target = 'mpc-arm32',
     [Parameter(Mandatory)][string]$Output,
     [string]$Python = 'python',
     [string]$Zig = 'zig'
@@ -23,7 +23,7 @@ try {
     & $Python -m unittest discover -s tools -p test_release_packages.py
     & $Python -m unittest discover -s multi -p test_native_skin.py
     & $Python -m unittest discover -s multi -p test_xpj_session.py
-    pwsh -NoProfile -File ./multi/Build-Key37.ps1 -Python $Python -Zig $zigPath
+    pwsh -NoProfile -File ./multi/Build-Key37.ps1 -Python $Python -Zig $zigPath -Architecture $targetInfo.sdkTarget
     cargo test --locked --manifest-path multi/worker/Cargo.toml --target-dir .build/rust
 
     $audio = 'audio/stack'
@@ -33,9 +33,9 @@ try {
     $manifest = Get-Content "$audio/plugin.json" -Raw -Encoding utf8 | ConvertFrom-Json
     $bundle = Get-Item -LiteralPath "$audio/build/$($manifest.manufacturer) - VST - $($manifest.name)"
     & $Python "$audio/skin.py" $bundle.FullName
-    & $Python -c "import sys; sys.path.insert(0,'sdk/tools'); import validate as v; v.REQUIRED_PLUGIN_KEYS=tuple(k for k in v.REQUIRED_PLUGIN_KEYS if k!='file64'); sys.exit(v.validate(sys.argv[1],None,True))" $bundle.FullName
+    & $Python tools/validate_mpc_bundle.py $bundle.FullName $targetInfo.sdkTarget
 
-    & ./live-recorder/mpc-plugin/Build-Key37.ps1 -Python $Python -Zig $zigPath
+    & ./live-recorder/mpc-plugin/Build-Key37.ps1 -Python $Python -Zig $zigPath -Architecture $targetInfo.sdkTarget
     & $Python tools/release_packages.py --target $Target --out $destination
 } finally {
     Pop-Location

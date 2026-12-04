@@ -1,0 +1,26 @@
+{
+  "target": "mpc-arm64",
+  "sdkTarget": "arm64",
+  "binaryField": "file64",
+  "testedHardware": [],
+  "plugins": [
+    {
+      "id": "session",
+      "project": "multi/plugin",
+      "uid": "ScSs",
+      "guide": "multi/README.md"
+    },
+    {
+      "id": "sound",
+      "project": "audio/stack",
+      "uid": "ScAg",
+      "guide": "audio/stack/README.md"
+    },
+    {
+      "id": "recorder",
+      "project": "live-recorder/mpc-plugin",
+      "uid": "ScRc",
+      "guide": "live-recorder/mpc-plugin/README.md"
+    }
+  ]
+}

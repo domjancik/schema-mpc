@@ -22,7 +22,9 @@ Schéma runs on standalone MPC as a set of native plug-ins. Session and Sound sh
 
 ![Recorder connected and ready, with take controls and a list of capture sources](docs/evidence/key37-recorder-ready.png)
 
-The current build target is MPC standalone ARM32. The verified pilot is the Gen 1 MPC Key 37 on firmware 3.10.1.12. Other models and firmware are untested until a hardware result is recorded. See [build and release instructions](docs/mpc-releases.md) and the [compatibility table](docs/mpc-compatibility.md).
+Schéma builds for standalone MPC ARM32 and ARM64. ARM64 packages are previews with hardware validation pending. The verified pilot is the Gen 1 MPC Key 37 on firmware 3.10.1.12. Other models and firmware are untested until a hardware result is recorded. See [build and release instructions](docs/mpc-releases.md) and the [compatibility table](docs/mpc-compatibility.md).
+
+[ARM32 release](https://github.com/domjancik/schema-mpc/releases/latest) · [ARM64 preview](https://github.com/domjancik/schema-mpc/releases/tag/mpc-arm64-v0.1.0)
 
 [Legacy plug-ins and development probes](docs/mpc-legacy.md) have their own installation guidance. The three packages above are the active release set.
 

@@ -22,13 +22,27 @@ def validate_package(path, expected, binary_field):
         if len(names) != len(set(names)) or archive.testzip() is not None:
             raise ValueError(f"{path.name}: duplicate members or damaged ZIP")
         manifest = json.loads(archive.read(prefix + "plugin.json"))
+        other_field = "file32" if binary_field == "file64" else "file64"
+        if other_field in manifest:
+            raise ValueError(f"{path.name}: unexpected {other_field} in single-architecture bundle")
         for key in (*IDENTITY, binary_field):
             if manifest.get(key) != expected[key]:
                 raise ValueError(f"{path.name}: unexpected {key}")
-        for member in (expected[binary_field], "version.xml",
+        binary = expected[binary_field]
+        for member in (binary, "version.xml",
                        "Plugin Skins/TUI.json", "Plugin Skins/Q-Links.json"):
             if prefix + member not in names:
                 raise ValueError(f"{path.name}: missing {member}")
+        binaries = [binary, *(name[len(prefix):] for name in names
+                             if name in {prefix + "Content/schema-pad-pocket",
+                                         prefix + "Content/schema-pocket-lights"})]
+        elf_class, machine = (2, 183) if binary_field == "file64" else (1, 40)
+        for binary in binaries:
+            with archive.open(prefix + binary) as library:
+                header = library.read(20)
+            if (header[:6] != b"\x7fELF" + bytes((elf_class, 1))
+                    or int.from_bytes(header[18:20], "little") != machine):
+                raise ValueError(f"{path.name}: wrong ELF architecture for {binary}")
 
 
 def git_sha(*args):
@@ -43,6 +57,7 @@ def sha256(path):
 def package_suite(target, output):
     binary_field = target["binaryField"]
     assets = []
+    other_field = "file32" if binary_field == "file64" else "file64"
     output.mkdir(parents=True, exist_ok=True)
     if any(output.iterdir()):
         raise ValueError(f"Use an empty output directory: {output}")
@@ -59,7 +74,7 @@ def package_suite(target, output):
         path = output / name
         with ZipFile(path, "x", ZIP_DEFLATED, compresslevel=8) as archive:
             for file in sorted(build.rglob("*")):
-                if file.is_file():
+                if file.is_file() and file.relative_to(build).as_posix() != manifest.get(other_field):
                     archive.write(file, file.relative_to(build.parent).as_posix())
             archive.writestr("INSTALL.md", f"Copy the folder `{folder}` into `VST2 Plugins` on your MPC drive. "
                              "Enable External Plugin Support, save your project, and restart the MPC if needed.\n")
@@ -82,7 +97,7 @@ def package_suite(target, output):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", default="mpc-arm32", choices=("mpc-arm32",))
+    parser.add_argument("--target", default="mpc-arm32", choices=("mpc-arm32", "mpc-arm64"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     target = json.loads((ROOT / "targets" / f"{args.target}.json").read_text(encoding="utf-8"))

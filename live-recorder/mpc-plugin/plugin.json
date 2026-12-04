@@ -9,6 +9,7 @@
   "numOutputs": 2,
   "category": "Effect",
   "file32": "VST/schema-recorder-arm32.so",
+  "file64": "VST/schema-recorder-arm64.so",
 
   "description": "Native Schéma desktop recorder control, take status, and optional low-rate previews."
 }

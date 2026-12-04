@@ -38,7 +38,7 @@ With the pinned SDK submodule, Python with Pillow and pyelftools, and Zig availa
 ```powershell
 python sdk/tools/build.py audio/stack --target arm32 --no-validate --zig zig
 python audio/stack/skin.py "audio/stack/build/Schema Lab - VST - Schéma Sound"
-python -c "import sys; sys.path.insert(0,'sdk/tools'); import validate as v; v.REQUIRED_PLUGIN_KEYS=tuple(k for k in v.REQUIRED_PLUGIN_KEYS if k!='file64'); sys.exit(v.validate(sys.argv[1],None,True))" "audio/stack/build/Schema Lab - VST - Schéma Sound"
+python tools/validate_mpc_bundle.py "audio/stack/build/Schema Lab - VST - Schéma Sound" arm32
 zig c++ -std=c++17 -O2 -Isdk/framework audio/stack/graph_test.cpp -o audio/stack/build/graph-test.exe
 ./audio/stack/build/graph-test.exe
 python sdk/tools/package.py audio/stack --out audio/stack/build
