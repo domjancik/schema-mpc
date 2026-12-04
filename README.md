@@ -1,11 +1,11 @@
 # Schéma for MPC
 
-Schéma runs on standalone MPC as a set of native plug-ins. Session and Audio Stack share the native editor. Session uses the pinned [Schéma Rust engine](https://github.com/domjancik/schema-rs) for lighting.
+Schéma runs on standalone MPC as a set of native plug-ins. Session and Sound share the native editor. Session uses the pinned [Schéma Rust engine](https://github.com/domjancik/schema-rs) for lighting.
 
 | Plug-in | Role |
 | --- | --- |
 | [Schéma Session](multi/README.md) | Lighting graph and fixture patch, Art-Net and USB-DMX, audio track taps, and browser-based Studio |
-| [Schéma Audio Stack](audio/stack/README.md) | Playable instrument with editable audio graphs, modulation, and scopes |
+| [Schéma Sound](audio/stack/README.md) | Playable instrument with editable audio graphs, modulation, and scopes |
 | [Schéma Recorder](live-recorder/mpc-plugin/README.md) | Control and monitor the desktop Schéma recorder from the MPC |
 
 ## On the MPC

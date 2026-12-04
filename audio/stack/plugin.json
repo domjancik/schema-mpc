@@ -1,7 +1,7 @@
 {
-  "name": "Schéma Audio Stack",
+  "name": "Schéma Sound",
   "manufacturer": "Schema Lab",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "format": "vst2",
   "kind": "instrument",
   "uid": "ScAg",

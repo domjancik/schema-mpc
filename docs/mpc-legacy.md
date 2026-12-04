@@ -2,7 +2,7 @@
 
 **Schéma Lighting 0.3.0** is the standalone lighting predecessor. New projects use Schéma Session. Keep the original Lighting package and folder name when opening projects that used it. Shared USB-DMX and skin sources remain under `lighting/` because Session builds them.
 
-**Schéma Audio** is the fixed eight-voice instrument in `audio/plugin/`. New instrument projects use Schéma Audio Stack. Keep the fixed instrument for saved instruments and projects that depend on its VST identity. The two instruments have separate plug-in IDs and state formats.
+**Schéma Audio** is the fixed eight-voice instrument in `audio/plugin/`. New instrument projects use Schéma Sound. Keep the fixed instrument for saved instruments and projects that depend on its VST identity. The two instruments have separate plug-in IDs and state formats.
 
 **Schema Touch Probe** and **Schema Network Probe** are for device diagnostics. Keep them available for repro projects. They are outside the normal suite build, along with SDK probes and benchmarking harnesses.
 

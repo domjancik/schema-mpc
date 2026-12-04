@@ -501,6 +501,14 @@ static bool testFeedbackAndZoom()
 
 int main()
 {
+    {
+        const SchemaAudioStack instrument;
+        if (std::strcmp(instrument.info().name, "Schéma Sound") != 0
+            || instrument.info().uniqueId != MPC_FOURCC('S', 'c', 'A', 'g')) {
+            std::fputs("Incorrect Schéma Sound name or VST ID\n", stderr);
+            return 1;
+        }
+    }
     testScopePresentationBudget();
     if (!testFeedbackAndZoom()) return 1;
     testInputSlots();

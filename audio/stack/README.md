@@ -1,4 +1,4 @@
-# Schéma Audio Stack for MPC Key 37
+# Schéma Sound for MPC Key 37
 
 Create and edit the graph from the native Stack tab. The starting patch is an oscillator into an ADSR. The bottom card feeds the instrument output, and cards above it feed its inputs. The screen follows the selected block and can pan a larger stack.
 
@@ -27,14 +27,18 @@ journalctl -u acvs -b --no-pager | grep 'schema-audio timing'
 
 Project state stores the graph and each block's settings. This prototype supports a single-output tree with up to four children per combiner. Sample playback, audio input processing, and shared branches are outside this build. The original fixed `Schema Audio` keeps its existing VST identity for previously saved projects.
 
+## Upgrading from Schéma Audio Stack
+
+Schéma Sound keeps the instrument’s VST ID and graph state format. Back up an existing project and its installed bundle before upgrading. Keep only one bundle with ID `ScAg` in the MPC plug-in search paths. Restart and open the project copy to confirm the new name and saved graph.
+
 ## Build and test
 
 With the pinned SDK submodule, Python with Pillow and pyelftools, and Zig available, run from the repository root.
 
 ```powershell
 python sdk/tools/build.py audio/stack --target arm32 --no-validate --zig zig
-python audio/stack/skin.py "audio/stack/build/Schema Lab - VST - Schéma Audio Stack"
-python -c "import sys; sys.path.insert(0,'sdk/tools'); import validate as v; v.REQUIRED_PLUGIN_KEYS=tuple(k for k in v.REQUIRED_PLUGIN_KEYS if k!='file64'); sys.exit(v.validate(sys.argv[1],None,True))" "audio/stack/build/Schema Lab - VST - Schéma Audio Stack"
+python audio/stack/skin.py "audio/stack/build/Schema Lab - VST - Schéma Sound"
+python -c "import sys; sys.path.insert(0,'sdk/tools'); import validate as v; v.REQUIRED_PLUGIN_KEYS=tuple(k for k in v.REQUIRED_PLUGIN_KEYS if k!='file64'); sys.exit(v.validate(sys.argv[1],None,True))" "audio/stack/build/Schema Lab - VST - Schéma Sound"
 zig c++ -std=c++17 -O2 -Isdk/framework audio/stack/graph_test.cpp -o audio/stack/build/graph-test.exe
 ./audio/stack/build/graph-test.exe
 python sdk/tools/package.py audio/stack --out audio/stack/build
@@ -42,4 +46,4 @@ python sdk/tools/package.py audio/stack --out audio/stack/build
 
 The integration test drives the same editor handles as the native skin, renders MIDI audio, and verifies that the authored graph recalls sample-identically through a VST chunk. The stock simulator's random-write test includes internal editor parameters whose values are recomputed from the recalled patch.
 
-Copy the package folder into `VST2 Plugins` on the SD card. Enable External Plugin Support, restart the MPC if necessary, and select **Schéma Audio Stack** in the instrument browser. The package targets Gen 1 ARM32 hardware with MPC OS 3.10.1 and external plugins enabled.
+Copy the package folder into `VST2 Plugins` on the SD card. Enable External Plugin Support, restart the MPC if necessary, and select **Schéma Sound** in the instrument browser. The package targets Gen 1 ARM32 hardware with MPC OS 3.10.1 and external plugins enabled.

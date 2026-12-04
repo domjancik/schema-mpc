@@ -1,6 +1,6 @@
 # Schéma Pad Pocket prototype
 
-This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON lines. It accepts one explicit ALSA source, independent of MPC MIDI track routing. It can send navigation to a stopped Session Master or Audio Stack over a local socket. Recorder commands can optionally go straight to the Schéma desktop recorder.
+This standalone program emits physical M‑VAVE SMC‑PAD Pocket actions as JSON lines. It accepts one explicit ALSA source, independent of MPC MIDI track routing. It can send navigation to a stopped Session Master or Sound over a local socket. Recorder commands can optionally go straight to the Schéma desktop recorder.
 
 ## Native Session controls
 
@@ -85,7 +85,7 @@ Run the listener with `--editor session` or `--editor audio` and one explicit AL
 - Stack mode indexes the active stack in graph order, from its root through its unfolded branches. The selected block comes into view. Empty slots leave selection where it is.
 - Fixtures mode selects by the Session fixture list, including from the Stack screen. The first eight slots cover its current eight-fixture limit.
 - An open picker, active branch move, or modal editor takes precedence over Pocket selection. Shift alternatives remain available as JSON events. Picker choices, graph edits, fixture creation and deletions require the native editor's controls.
-- Starting playback closes the selection socket. Audio Stack also turns Pads off. If the MPC itself is routing the same Pocket notes into a plug-in's pad editing inputs, remove that route for this profile.
+- Starting playback closes the selection socket. Sound also turns Pads off. If the MPC itself is routing the same Pocket notes into a plug-in's pad editing inputs, remove that route for this profile.
 - On the physical Key 37, Pocket Stack mode changed the selected block from Dim to AttackDecay. Fixtures mode switched the active stack from Fixture 2 to Tap 1 dimmer after the Bluetooth reconnect.
 - The local Unix datagram accepts navigation only from the same effective Linux user. It carries no graph commands or network recorder token. If the listening plug-in is not armed, the controller reports that the editor is unavailable. JSON action emission continues independently.
 

@@ -1,6 +1,6 @@
 # Schéma Audio fixed-voice instrument
 
-**Legacy plug-in.** Use [Schéma Audio Stack](../stack/README.md) for new instruments. Keep this build for projects saved with the original plug-in.
+**Legacy plug-in.** Use [Schéma Sound](../stack/README.md) for new instruments. Keep this build for projects saved with the original plug-in.
 
 Schéma Audio is a playable eight-voice synth for Gen 1 MPC standalone. It uses the MPC's normal Plugin track, pads, keys, sequencer, and Q-Links. It saves its settings with the project through VST state.
 

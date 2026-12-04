@@ -224,7 +224,7 @@ public:
         addGridParams("Card export", CompactCells, ExportCount);
         // The graph owns its defaults. VST preset selection must not write to the
         // editor's action, cursor, property value, or derived display parameters.
-        addProgram("Audio Stack", {});
+        addProgram("Sound", {});
 
         selected_ = graph_.add(-1, Kind::Oscillator);
         graph_.wrap(selected_, Kind::Envelope);
@@ -232,7 +232,7 @@ public:
         try {
             feedbackThread_ = std::thread(&SchemaAudioStack::runFeedback, this);
         } catch (...) {
-            mpc::log("Schema Audio Stack feedback thread could not start");
+            mpc::log("Schéma Sound feedback thread could not start");
         }
     }
 
@@ -674,13 +674,13 @@ private:
     static mpc::PluginInfo infoForStack()
     {
         mpc::PluginInfo info;
-        info.name = "Schéma Audio Stack";
+        info.name = "Schéma Sound";
         info.vendor = "Schema Lab";
         info.uniqueId = MPC_FOURCC('S', 'c', 'A', 'g');
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 113;
+        info.version = 116;
         return info;
     }
 
