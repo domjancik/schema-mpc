@@ -25,3 +25,7 @@ Schéma runs on standalone MPC as a set of native plug-ins. Session and Sound sh
 The current build target is MPC standalone ARM32. The verified pilot is the Gen 1 MPC Key 37 on firmware 3.10.1.12. Other models and firmware are untested until a hardware result is recorded. See [build and release instructions](docs/mpc-releases.md) and the [compatibility table](docs/mpc-compatibility.md).
 
 [Legacy plug-ins and development probes](docs/mpc-legacy.md) have their own installation guidance. The three packages above are the active release set.
+
+## Support
+
+[Support Schéma development on Ko-fi](https://ko-fi.com/domjancik)
