@@ -80,7 +80,9 @@ def package_suite(target, output):
                              "Enable External Plugin Support, save your project, and restart the MPC if needed.\n")
             archive.write(ROOT / plugin["guide"], "README.md")
             archive.write(ROOT / "sdk/LICENSE", "LICENSE-inMusic-SDK.txt")
-            if plugin["id"] == "session":
+            if plugin["id"] in {"light", "input", "sound"}:
+                archive.write(ROOT / "LICENSE", "LICENSE")
+            if plugin["id"] == "light":
                 archive.write(ROOT / "deps/schema-rs/LICENSE", "LICENSE-schema-rs.txt")
         validate_package(path, manifest, binary_field)
         assets.append({"file": name, "sha256": sha256(path), "uid": manifest["uid"],

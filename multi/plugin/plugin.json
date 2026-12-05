@@ -1,15 +1,15 @@
 {
-  "name": "Schéma Session",
+  "name": "Schéma Light",
   "manufacturer": "Schema Lab",
-  "version": "0.1.77",
+  "version": "0.1.0",
   "format": "vst2",
   "kind": "effect",
-  "uid": "ScSs",
+  "uid": "ScLi",
   "numInputs": 2,
   "numOutputs": 2,
   "category": "Effect",
-  "file32": "VST/schema-session-arm32.so",
-  "file64": "VST/schema-session-arm64.so",
-  "description": "Eight track Audio Taps and one lighting Master for Key 37.",
+  "file32": "VST/schema-light-arm32.so",
+  "file64": "VST/schema-light-arm64.so",
+  "description": "Edit lighting stacks and fixtures on MPC and send Art-Net or USB-DMX.",
   "license": "MIT"
 }

@@ -1,5 +1,8 @@
 #include "../sdk/framework/mpc_vst2_abi.h"
 #include "meter_sources.h"
+
+constexpr unsigned LegacyTapCount = 8;
+constexpr char LegacyMeterBusName[] = "\0schema-meter-session-v1";
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -80,7 +83,7 @@ int main(int argc, char** argv)
     if (argc != 4) return 2;
     const int taps = std::atoi(argv[2]);
     const bool master = std::strcmp(argv[3], "master") == 0;
-    if (taps < 0 || taps > static_cast<int>(TapCount)) return 2;
+    if (taps < 0 || taps > static_cast<int>(LegacyTapCount)) return 2;
     setenv("MPC_PLUGIN_FOLDER", "/tmp/schema-role-cost-no-content", 1);
 
     const auto unloaded = footprint();
@@ -105,11 +108,11 @@ int main(int argc, char** argv)
         auto* effect = create(host);
         if (!effect) return 1;
         effect->dispatcher(effect, effOpen, 0, 0, nullptr, 0);
-        effect->setParameter(effect, 0, static_cast<float>(role) / TapCount);
+        effect->setParameter(effect, 0, static_cast<float>(role) / LegacyTapCount);
         effect->dispatcher(effect, effSetSampleRate, 0, 0, nullptr, 44100);
         effect->dispatcher(effect, effSetBlockSize, 0, 128, nullptr, 0);
         effect->dispatcher(effect, effMainsChanged, 0, 1, nullptr, 0);
-        if (effect->getParameter(effect, 0) != static_cast<float>(role) / TapCount) return 1;
+        if (effect->getParameter(effect, 0) != static_cast<float>(role) / LegacyTapCount) return 1;
         instances.push_back(effect);
     }
     const double constructMs = std::chrono::duration<double, std::milli>(Clock::now() - constructing).count();
@@ -127,7 +130,7 @@ int main(int argc, char** argv)
         auto* effect = instances.front();
         const bool okay = expectThreads(2) &&
             (effect->setParameter(effect, 0, 0), expectThreads(4)) &&
-            (effect->setParameter(effect, 0, 1.f / TapCount), expectThreads(2));
+            (effect->setParameter(effect, 0, 1.f / LegacyTapCount), expectThreads(2));
         effect->dispatcher(effect, effClose, 0, 0, nullptr, 0);
         close(sink);
         if (okay) std::puts("PASS Tap → Master → Tap worker lifecycle");
@@ -166,9 +169,9 @@ int main(int argc, char** argv)
                 effect->processReplacing(effect, inputs, outputs, 128);
             timeInfo.samplePos += 128;
             MeterPacket packet{};
-            for (int read = 0; read <= static_cast<int>(TapCount); ++read) {
+            for (int read = 0; read <= static_cast<int>(LegacyTapCount); ++read) {
                 if (recv(sink, &packet, sizeof(packet), MSG_DONTWAIT) != sizeof(packet)) break;
-                if (packet.slot >= 1 && packet.slot <= TapCount && packet.peak > .32f && packet.peak < .34f) {
+                if (packet.slot >= 1 && packet.slot <= LegacyTapCount && packet.peak > .32f && packet.peak < .34f) {
                     ++packets;
                     roles |= 1 << (packet.slot - 1);
                 }

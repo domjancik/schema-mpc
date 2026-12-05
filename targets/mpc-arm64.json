@@ -5,10 +5,16 @@
   "testedHardware": [],
   "plugins": [
     {
-      "id": "session",
+      "id": "light",
       "project": "multi/plugin",
-      "uid": "ScSs",
+      "uid": "ScLi",
       "guide": "multi/README.md"
+    },
+    {
+      "id": "input",
+      "project": "audio/input",
+      "uid": "ScIn",
+      "guide": "audio/input/README.md"
     },
     {
       "id": "sound",

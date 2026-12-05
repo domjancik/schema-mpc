@@ -680,7 +680,7 @@ private:
         info.isInstrument = true;
         info.numInputs = 0;
         info.numOutputs = 2;
-        info.version = 116;
+        info.version = 117;
         return info;
     }
 
@@ -1381,7 +1381,7 @@ private:
                 for (unsigned slot = 0; slot < ExportCount; ++slot) {
                     const uint32_t data = exportFrame_[slot].load(std::memory_order_relaxed);
                     if (!(data & (1u << 30))) continue;
-                    const MeterPacket packet{static_cast<uint32_t>(TapCount + slot + 1), sender,
+                    const MeterPacket packet{static_cast<uint32_t>(AnalysisBusCount + slot + 1), sender,
                         (data & 32767u) / 32767.f, ((data >> 15) & 32767u) / 32767.f};
                     sendto(bus, &packet, sizeof(packet), MSG_DONTWAIT,
                            reinterpret_cast<const sockaddr*>(&address), addressSize);

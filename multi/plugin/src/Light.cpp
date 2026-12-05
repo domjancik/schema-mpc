@@ -26,7 +26,6 @@
 #include "../../pad-pocket/editor_socket_linux.h"
 #include "../../pad-pocket/autostart_linux.h"
 #include "../../pad-pocket/native_controls.h"
-#include "../../../audio/transport/session_sender_linux.h"
 #include "../../../stack_pad_input.h"
 #include <arpa/inet.h>
 #include <cstdio>
@@ -126,20 +125,15 @@ extern "C" int32_t schema_session_edit(const GraphHandle*, size_t, size_t, size_
 extern "C" bool schema_session_editor_label(const GraphHandle*, uint32_t, size_t, size_t, size_t, size_t, uint8_t*, size_t);
 #endif
 
-class Session final : public mpc::Plugin
+class Light final : public mpc::Plugin
 {
 public:
-    Session() : Plugin(makeInfo())
+    Light() : Plugin(makeInfo())
     {
-        auto role = mpc::choiceParam("role", "Role", {"Master"}, 0);
-        for (unsigned i = 1; i <= TapCount; ++i)
-            role.choices.push_back("Tap " + std::to_string(i));
-        role.max = static_cast<float>(TapCount);
-        role.automatable = false;
-        addParam(role);
+        addPanelParam(mpc::intParam("active_buses", "Analysis buses", 0, AnalysisBusCount, 0));
         addParam(mpc::choiceParam("output", "Output", {"Off", "On", "Blackout"}, 0));
         addParam(mpc::choiceParam("route", "Route", {"Art-Net", "USB-DMX"}, 0));
-        addParam(mpc::choiceParam("source", "Source", {"Max", "Tap 1", "Tap 2", "Graph"}, 3));
+        addParam(mpc::choiceParam("source", "Source", {"Max", "Bus 1", "Bus 2", "Graph"}, 3));
         auto studio = mpc::choiceParam("studio", "Studio", {"Off", "On"}, 0);
         studio.automatable = false;
         addParam(studio);
@@ -518,7 +512,7 @@ public:
         addPanelParam(mpc::boolParam("driver_confirm", "Confirm clear driver", false));
         for (int tap = 1; tap <= 8; ++tap) {
             const auto suffix = std::to_string(tap);
-            addPanelParam(mpc::boolParam(("driver_tap_" + suffix).c_str(), ("Driver Tap " + suffix).c_str(), false));
+            addPanelParam(mpc::boolParam(("driver_bus_" + suffix).c_str(), ("Driver Bus " + suffix).c_str(), false));
         }
         addPanelParam(mpc::boolParam("driver_start_entry", "Enter range start", false));
         addPanelParam(mpc::boolParam("driver_end_entry", "Enter range end", false));
@@ -526,14 +520,14 @@ public:
         addPanelParam(mpc::floatParam("driver_signal", "Driver source level", 0, 1, 0, "", 3));
 #ifdef SCHEMA_SESSION_ARM
         try {
-            worker_ = std::thread(&Session::run, this);
+            worker_ = std::thread(&Light::run, this);
         } catch (...) {
-            mpc::log("Schema Session worker could not start");
+            mpc::log("Schema Light worker could not start");
         }
 #endif
     }
 
-    ~Session() override
+    ~Light() override
     {
         stopped_.store(true, std::memory_order_relaxed);
         if (worker_.joinable())
@@ -547,7 +541,7 @@ public:
     {
         data.push_back(3);
 #ifdef SCHEMA_SESSION_ARM
-        if (getInt(Role) == 0 && graph_) {
+        if (graph_) {
             data.resize(1 + GraphBytes);
             const auto count = schema_session_write_state(graph_, data.data() + 1, GraphBytes);
             data.resize(1 + count);
@@ -643,7 +637,7 @@ public:
         set(SceneDragFixture, 0);
         if (count > 1 && (data[0] == 2 || data[0] == 3) &&
             !schema_session_read_state(graph_, data + 1, count - 1, data[0] == 2))
-            mpc::log("Schema Session project graph rejected");
+            mpc::log("Schema Light project graph rejected");
 #else
         (void)data;
         (void)count;
@@ -682,7 +676,7 @@ public:
             return;
         }
         if (index == SceneDragPress) {
-            if (getInt(Role) == 0) sceneDragInput_.begin();
+            sceneDragInput_.begin();
             return;
         }
         if (index == PadEdit) {
@@ -916,7 +910,7 @@ public:
             case AlsaMidiIo::Status::Waiting: out = "Waiting for MPC routes"; break;
             case AlsaMidiIo::Status::Ready: out = "Ports connected"; break;
             case AlsaMidiIo::Status::OutputReady: out = "Output connected"; break;
-            case AlsaMidiIo::Status::InUse: out = "MIDI ports owned by another Master"; break;
+            case AlsaMidiIo::Status::InUse: out = "MIDI ports owned by another Light"; break;
             case AlsaMidiIo::Status::Unavailable: out = "ALSA MIDI unavailable"; break;
             }
             return true;
@@ -1138,14 +1132,6 @@ public:
         const auto rate = ctx.sampleRate >= 8000 && ctx.sampleRate <= 192000
             ? static_cast<uint32_t>(ctx.sampleRate) : 0;
         rate_.store(rate, std::memory_order_relaxed);
-#ifdef SCHEMA_SESSION_ARM
-        if (const auto tap = pcmTap_.load(std::memory_order_relaxed); tap > 0) {
-            const auto* left = ctx.inputs && ctx.numInputs > 0 ? ctx.inputs[0] : nullptr;
-            const auto* right = ctx.inputs && ctx.numInputs > 1 ? ctx.inputs[1] : nullptr;
-            pcmSender_.capture(left, right, ctx.numFrames, rate,
-                               level != 4 && ctx.transport.valid && ctx.transport.playing && getInt(Role) == tap);
-        }
-#endif
         if (level != 4) {
             publishPeak(peak_, peak);
             publishPeak(rms_, samples ? std::sqrt(squares / samples) : 0);
@@ -1174,7 +1160,7 @@ private:
         0xff3829, 0xffae23, 0x54e23c, 0x28e6d3, 0x3778ff, 0xe548c9, 0xffffff, 0x000000,
     };
 
-    enum { Role, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
+    enum { AnalysisBuses, Output, Route, Source, Studio, Pin, Fixture, Block, Field, Type, Value, Address, Edit, Commit,
            StudioAddress, Previous, Next, Category, Insert, Reorder, Remove, Status, Trim, Range,
            ApplyProperty, CurrentDmx, Hundreds, Tens, Ones, ApplyDmx, TargetDmx, Browse,
            StackFirst, StackLast = StackFirst + 4, StackWrap, StackPrevPage, StackNextPage,
@@ -1250,7 +1236,7 @@ private:
            PocketPickerTarget = PocketGuidePickFirst + 7, PocketPickerOpen, PocketSeamRow, PocketSeamPosition,
            DriverPanel, DriverScope, DriverMacroVisible, DriverBreadcrumb, DriverTarget, DriverRange,
            DriverLeafRange, DriverMacro, DriverAudio, DriverCustom, DriverEnter, DriverBack, DriverConfirm,
-           DriverTapFirst, DriverTapLast = DriverTapFirst + 7, DriverStartEntry, DriverEndEntry,
+           DriverBusFirst, DriverBusLast = DriverBusFirst + 7, DriverStartEntry, DriverEndEntry,
            DriverMappingTarget, DriverSignal };
     static constexpr int PocketPads = 12;
     static constexpr int PocketLiftInputTarget = 6;
@@ -1284,10 +1270,10 @@ private:
     static mpc::PluginInfo makeInfo()
     {
         mpc::PluginInfo info;
-        info.name = u8"Schéma Session";
+        info.name = u8"Schéma Light";
         info.vendor = "Schema Lab";
-        info.uniqueId = MPC_FOURCC('S','c','S','s');
-        info.version = 156;
+        info.uniqueId = MPC_FOURCC('S','c','L','i');
+        info.version = 100;
         info.numInputs = 2;
         info.numOutputs = 2;
         return info;
@@ -2823,8 +2809,8 @@ private:
                 openDriverRange(false, true);
             } else if (control == DriverAudio) {
                 publishPanel(DriverPanel, 2);
-            } else if (control >= DriverTapFirst && control <= DriverTapLast) {
-                if (changeDriverScope(3, control - DriverTapFirst + 1, driverChoiceRevision_))
+            } else if (control >= DriverBusFirst && control <= DriverBusLast) {
+                if (changeDriverScope(3, control - DriverBusFirst + 1, driverChoiceRevision_))
                     openDriverRange(true);
                 else publishPanel(GridError, 1);
             } else if (control == DriverCustom) {
@@ -2965,7 +2951,7 @@ private:
         if (action == 6 && selection >= 0)
             refreshFixturePatch();
         refreshBlockLabels();
-        mpc::log("Schema Session native edit %d: %s", action, selection >= 0 ? "applied" : "rejected");
+        mpc::log("Schema Light native edit %d: %s", action, selection >= 0 ? "applied" : "rejected");
     }
 #endif
 
@@ -3349,7 +3335,7 @@ private:
                     publishPanel(PocketPickerOpen, 1);
                 }
             } else if (panel == 2 && pad < 8) {
-                runDriverControl(DriverTapFirst + pad);
+                runDriverControl(DriverBusFirst + pad);
             } else if (panel == 3 && pad == 5) {
                 runDriverControl(DriverConfirm);
             }
@@ -3541,7 +3527,7 @@ private:
                 if (pocketRangeLearn_ && slot >= 0) label = "Map";
                 else if (pad == 14) label = "Back";
                 else if (driverPanel == 1 && pad < 3) label = std::array{"Macro", "Audio", "Stack"}[pad];
-                else if (driverPanel == 2 && pad < 8) label = "Tap " + std::to_string(pad + 1);
+                else if (driverPanel == 2 && pad < 8) label = "Bus " + std::to_string(pad + 1);
                 else if (driverPanel == 3 && pad == 5) label = "Clear";
                 else if (!driverPanel && !pocketRangeLearn_) {
                     if (pad == 4) label = "0%";
@@ -3852,9 +3838,9 @@ private:
         auto retryAt = Clock::time_point{};
         auto checkAt = Clock::time_point{};
         auto nextModulationAt = Clock::time_point{};
-        while (!stopMasterWorkers_.load(std::memory_order_acquire)) {
+        while (!stopAuxiliaryWorkers_.load(std::memory_order_acquire)) {
             const auto now = Clock::now();
-            const bool enabled = getInt(Role) == 0 && getBool(MidiIo);
+            const bool enabled = getBool(MidiIo);
             auto status = Status::Off;
             if (!enabled) {
                 midi.close();
@@ -3986,7 +3972,7 @@ private:
                 archive.publish(UsbUniverse, frame, 512);
                 return true;
             }
-            mpc::log("Schema Session USB-DMX write failed (errno %d)", errno);
+            mpc::log("Schema Light USB-DMX write failed (errno %d)", errno);
             return false;
         };
         const auto release = [](int fd) { close(fd); };
@@ -3998,26 +3984,25 @@ private:
             flock(lock, LOCK_UN);
             locked = false;
         };
-        while (!stopMasterWorkers_.load(std::memory_order_acquire)) {
+        while (!stopAuxiliaryWorkers_.load(std::memory_order_acquire)) {
             const auto now = Clock::now();
             const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
             const auto frames = frames_.load(std::memory_order_acquire);
             const int state = getInt(Output);
-            const bool master = getInt(Role) == 0;
             const bool useUsb = getInt(Route) == 1;
             const auto ip = useUsb ? 0 : artTarget_.load(std::memory_order_relaxed);
-            const bool live = gate.accept(master && playing_.load(std::memory_order_relaxed),
+            const bool live = gate.accept(playing_.load(std::memory_order_relaxed),
                                           processLevel_.load(std::memory_order_relaxed), frames - previousFrames,
                                           std::chrono::duration<float>(now - previous).count(),
                                           rate_.load(std::memory_order_relaxed), ms);
             previousFrames = frames;
             previous = now;
-            const bool armed = master && state != 0 && (useUsb || (ip && relay >= 0));
+            const bool armed = state != 0 && (useUsb || (ip && relay >= 0));
             if (locked && (usbRoute != useUsb || activeIp != ip))
                 disarm();
             auto status = !armed || !useUsb ? Status::Off : !live ? Status::Waiting : Status::OwnedElsewhere;
             if (armed && live) {
-                if (!locked && masterMeterReady_.load(std::memory_order_acquire) &&
+                if (!locked && analysisReady_.load(std::memory_order_acquire) &&
                     lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0) {
                     locked = true;
                     usbRoute = useUsb;
@@ -4051,7 +4036,7 @@ private:
                 disarm();
             }
             usbStatus_.store(status, std::memory_order_relaxed);
-            std::this_thread::sleep_until(now + (master ? 33ms : 100ms));
+            std::this_thread::sleep_until(now + 33ms);
         }
         disarm();
         usbStatus_.store(Status::Off, std::memory_order_relaxed);
@@ -4059,9 +4044,9 @@ private:
         if (lock >= 0) close(lock);
     }
 
-    void stopMasterWorkers()
+    void stopAuxiliaryWorkers()
     {
-        stopMasterWorkers_.store(true, std::memory_order_release);
+        stopAuxiliaryWorkers_.store(true, std::memory_order_release);
         if (outputWorker_.joinable()) outputWorker_.join();
         if (midiWorker_.joinable()) midiWorker_.join();
     }
@@ -4102,34 +4087,14 @@ private:
             std::fclose(config);
         }
         const bool oscEnabled = udp >= 0 && oscTarget.sin_port != 0;
-        sockaddr_in pcmTarget{};
-        pcmTarget.sin_family = AF_INET;
-        int pcmTap = -1;
-        const auto pcmPath = mpc::contentPath("pcm-spike.txt");
-        if (auto* config = std::fopen(pcmPath.c_str(), "r")) {
-            char ip[32]{};
-            unsigned port = 0;
-            int tap = 0;
-            if (std::fscanf(config, "%31s %u %d", ip, &port, &tap) == 3 && port > 0 && port <= 65535 &&
-                tap >= 1 && tap <= static_cast<int>(TapCount) &&
-                inet_pton(AF_INET, ip, &pcmTarget.sin_addr) == 1) {
-                pcmTarget.sin_port = htons(static_cast<uint16_t>(port));
-                pcmTap = tap;
-            }
-            std::fclose(config);
-        }
         pocket::EditorReceiver pocketSelection(pocket::Editor::Session);
         pocket::Autostart pocketBridge(mpc::contentPath("run-pocket.sh"), mpc::contentPath("schema-pad-pocket"));
-        bool pcmStarted = false;
-        auto nextPcmStart = Clock::time_point{};
         float sentGain = -1;
         auto gainRefreshAt = Clock::time_point{};
         int meter = -1;
         auto previousUsbStatus = UsbDmxOutput::Status::Off;
         bool requestedWeb = false;
-        int role = -1;
-        // New instances initially report Master before their saved role arrives.
-        auto masterReadyAt = Clock::now() + 250ms;
+        auto retryWorkersAt = Clock::time_point{};
         MeterSources sources, graphExports;
         DmxMonitor patchMonitor;
         std::array<uint8_t, 512> patchPreviewFrame{};
@@ -4140,8 +4105,6 @@ private:
         auto previous = Clock::now();
         auto meterLease = Clock::time_point{};
         auto refreshIpAt = Clock::time_point{};
-        static std::atomic<uint32_t> instance{0};
-        const uint64_t sender = (uint64_t(getpid()) << 32) | (++instance);
         int64_t nextActivity = 0;
         bool priorActivity = false;
         uint32_t priorClockFrames = 0;
@@ -4152,62 +4115,33 @@ private:
             previous = now;
             const auto frames = frames_.load(std::memory_order_acquire);
             const Meter measured{takePeak(peak_), takePeak(rms_)};
-            const int requested = getInt(Role);
-            if (requested != role) {
-                if (meter >= 0)
-                    close(meter);
-                meter = -1;
-                sources = {};
-                graphExports = {};
-                gate = {};
-                meterLease = {};
-                if (requested != 0)
-                    stopMasterWorkers();
-                role = requested;
-            }
-            if (role == 0 && !outputWorker_.joinable() && now >= masterReadyAt) {
-                stopMasterWorkers_.store(false, std::memory_order_release);
+            if (!outputWorker_.joinable() && now >= retryWorkersAt) {
+                stopAuxiliaryWorkers_.store(false, std::memory_order_release);
                 try {
-                    outputWorker_ = std::thread(&Session::runOutput, this);
-                    midiWorker_ = std::thread(&Session::runMidi, this);
+                    outputWorker_ = std::thread(&Light::runOutput, this);
+                    midiWorker_ = std::thread(&Light::runMidi, this);
                 } catch (...) {
-                    stopMasterWorkers();
-                    masterReadyAt = now + 2s;
-                    mpc::log("Schema Session Master workers could not start");
+                    stopAuxiliaryWorkers();
+                    retryWorkersAt = now + 2s;
+                    mpc::log("Schema Light workers could not start");
                 }
             }
             const bool live = gate.accept(playing_.load(std::memory_order_relaxed),
                                           processLevel_.load(std::memory_order_relaxed),
                                           frames - previousFrames, dt, rate_.load(std::memory_order_relaxed));
             previousFrames = frames;
-            if (pcmTap > 0) {
-                if (role == pcmTap) {
-                    if (!pcmStarted && now >= nextPcmStart) {
-                        pcmStarted = pcmSender_.start(pcmTarget);
-                        nextPcmStart = now + 1s;
-                        if (pcmStarted)
-                            pcmTap_.store(pcmTap, std::memory_order_relaxed);
-                    }
-                    if (pcmStarted)
-                        pcmSender_.setLive(live);
-                } else if (pcmStarted) {
-                    pcmTap_.store(-1, std::memory_order_relaxed);
-                    pcmSender_.stop();
-                    pcmStarted = false;
-                }
-            }
             const int output = getInt(Output);
             const bool studio = getInt(Studio) != 0;
-            if (role == 0 && now >= refreshIpAt) {
+            if (now >= refreshIpAt) {
                 notifyHostParameterChanged(GridClock);
                 studioIp_.store(lanIpv4(), std::memory_order_relaxed);
                 refreshIpAt = now + 2s;
             }
-            if (role == 0 && output != 0 && live)
+            if (output != 0 && live)
                 meterLease = now + 250ms;
-            const bool midiRender = role == 0 && getBool(MidiIo) && live &&
+            const bool midiRender = getBool(MidiIo) && live &&
                                     playing_.load(std::memory_order_relaxed);
-            const bool eligible = role != 0 || studio || midiRender || oscEnabled ||
+            const bool eligible = studio || live || midiRender || oscEnabled ||
                                   (output != 0 && (now < meterLease || outputOwner_.load(std::memory_order_acquire)));
             if (!eligible && meter >= 0) {
                 close(meter);
@@ -4217,34 +4151,34 @@ private:
             }
             if (eligible && meter < 0) {
                 meter = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-                if (role == 0 && meter >= 0 &&
+                if (meter >= 0 &&
                     bind(meter, reinterpret_cast<const sockaddr*>(&bus), busSize) != 0) {
                     close(meter);
                     meter = -1;
                 }
             }
-            masterMeterReady_.store(role == 0 && meter >= 0, std::memory_order_release);
-            if (role == 0 && meter >= 0) {
+            analysisReady_.store(meter >= 0, std::memory_order_release);
+            if (meter >= 0) {
                 MeterPacket packet{};
                 for (int i = 0; i < 48; ++i) {
                     const auto size = recv(meter, &packet, sizeof(packet), MSG_TRUNC);
                     if (size < 0)
                         break;
                     if (size == sizeof(packet)) {
-                        if (packet.slot <= TapCount) {
+                        if (packet.slot <= AnalysisBusCount) {
                             sources.accept(packet, ms);
                         } else {
-                            packet.slot -= TapCount;
+                            packet.slot -= AnalysisBusCount;
                             graphExports.accept(packet, ms);
                         }
                     }
                 }
-            } else if (meter >= 0 && live) {
-                const MeterPacket packet{static_cast<uint32_t>(role), sender, measured.peak, measured.rms};
-                sendto(meter, &packet, sizeof(packet), MSG_DONTWAIT,
-                       reinterpret_cast<const sockaddr*>(&bus), busSize);
             }
-            if (oscEnabled && role == 0 && meter >= 0) {
+            int activeBuses = 0;
+            for (unsigned bus = 1; bus <= AnalysisBusCount; ++bus)
+                activeBuses += sources.present(bus, ms);
+            publishPanel(AnalysisBuses, activeBuses);
+            if (oscEnabled && meter >= 0) {
                 const auto sendOsc = [&](const char* address, float value) {
                     const auto packet = remoteOscFloat(address, value);
                     sendto(udp, packet.bytes.data(), packet.size, MSG_DONTWAIT,
@@ -4261,11 +4195,11 @@ private:
                 sentGain = -1;
             }
             const bool useUsb = getInt(Route) == 1;
-            const bool web = role == 0 && meter >= 0 && studio;
+            const bool web = meter >= 0 && studio;
             if (web != requestedWeb) {
                 if (web) {
                     if (!schema_session_start_web(graph_, pin_))
-                        mpc::log("Schema Session Studio could not listen on port %u",
+                        mpc::log("Schema Light Studio could not listen on port %u",
                                  static_cast<unsigned>(schema_session_web_port()));
                 } else {
                     schema_session_stop_web(graph_);
@@ -4274,7 +4208,7 @@ private:
             }
             const int edit = editRequest_.exchange(-1, std::memory_order_acq_rel);
             const auto valueEdit = gridValueEdit_.exchange(0, std::memory_order_acq_rel);
-            if (role == 0 && valueEdit) {
+            if (valueEdit) {
                 const unsigned context = gridContext();
                 if (((valueEdit >> 12) & 0x3fff) == context &&
                     schema_session_grid_set_field(graph_, getInt(Fixture), getInt(Block), getInt(GridField),
@@ -4283,14 +4217,14 @@ private:
                 refreshField_.store(true, std::memory_order_release);
             }
             const unsigned propertyEdits = gridEdits_.exchange(0, std::memory_order_acq_rel);
-            if (role == 0 && propertyEdits) {
+            if (propertyEdits) {
                 for (int i = 0; i < 3; ++i)
                     if (propertyEdits & (1 << i))
                         schema_session_edit(graph_, getInt(Fixture), getInt(Block), 0, 0, 8 + i,
                                             get(GridMinimum + i), 0);
                 refreshBlockLabels();
             }
-            for (int key; role == 0;) {
+            for (int key;;) {
                 {
                     std::scoped_lock lock(entryMutex_);
                     if (entryKeys_.empty())
@@ -4302,16 +4236,16 @@ private:
             }
             if (refreshColorDraft_.exchange(false, std::memory_order_acq_rel) && getInt(GridEntryKind) == ColorEntryKind)
                 refreshDraftColor();
-            if (role == 0 && edit >= 0)
+            if (edit >= 0)
                 runEdit(edit);
-            if (role == 0) {
+            {
                 const auto epoch = padEpoch_.load(std::memory_order_relaxed);
                 for (int pad; (pad = padQueue_.take(epoch)) >= 0;) {
                     if (getBool(PadEdit) && !playing_.load(std::memory_order_relaxed) &&
                         !recording_.load(std::memory_order_relaxed)) runPad(pad);
                 }
             }
-            const bool parameterArmed = role == 0 && getBool(PocketArm);
+            const bool parameterArmed = getBool(PocketArm);
             if (parameterArmed != pocketWasArmed_) {
                 pocketWasArmed_ = parameterArmed;
                 if (parameterArmed) {
@@ -4324,8 +4258,8 @@ private:
             }
             if (pocketClear_.exchange(false, std::memory_order_acq_rel))
                 leavePocketAuthor();
-            pocketSelection.poll(role == 0, now, [&](pocket::Selection event) { selectFromPocket(event); });
-            const bool pocketConnected = role == 0 && pocketLastSeen_ != Clock::time_point{} &&
+            pocketSelection.poll(true, now, [&](pocket::Selection event) { selectFromPocket(event); });
+            const bool pocketConnected = pocketLastSeen_ != Clock::time_point{} &&
                 now - pocketLastSeen_ < std::chrono::seconds(2);
             pocketBridge.tick(pocketSelection.bound(), pocketConnected, now);
             if (pocketConnected != getBool(PocketConnected)) {
@@ -4342,7 +4276,7 @@ private:
             }
             if (!pocketConnected)
                 publishPanel(PocketGuideTopic, std::max(0, getInt(PocketGuideSelection) - 1));
-            if (role == 0) {
+            {
                 runStackDials(ms);
                 tickDriverRange(now);
             }
@@ -4358,11 +4292,11 @@ private:
             }
             if (refreshField_.exchange(false, std::memory_order_acq_rel))
                 refreshGridField();
-            if (role == 0) {
+            {
                 publishPanel(GridFieldCursor, static_cast<float>(std::lround(FieldCursorSteps * get(GridFieldProgress))));
                 tickTimeline(enumPlayhead_, enumDrag_, enumGoal_, GridEnumScrub, GridEnumCursor, ms);
             }
-            if (role == 0) {
+            {
                 runSceneDials(ms);
                 runPatchDials(ms);
                 if (refreshPatch_.exchange(false, std::memory_order_acq_rel))
@@ -4378,18 +4312,18 @@ private:
                 }
                 publishPanel(BranchUndoReady, schema_session_grid_branch(graph_, getInt(Fixture), 0, 4, 0));
             }
-            if (role == 0 && refreshTarget_.exchange(false, std::memory_order_acq_rel))
+            if (refreshTarget_.exchange(false, std::memory_order_acq_rel))
                 refreshArtTarget();
-            const uint32_t outputOwner = role == 0 && output != 0
+            const uint32_t outputOwner = output != 0
                 ? outputOwner_.load(std::memory_order_acquire) : 0;
             const bool locked = outputOwner != 0;
             const int source = getInt(Source);
-            const bool activity = role == 0 && getBool(GridActivity);
+            const bool activity = getBool(GridActivity);
             UsbDmxFrames::Channels values{};
             const bool renderGraph = locked && source == 3 && output != 2;
             std::array<uint8_t, 512> stageFrame{};
             bool stageFrameReady = false;
-            const bool monitor = role == 0 && getBool(PatchMonitor);
+            const bool monitor = getBool(PatchMonitor);
             if (monitor && !priorPatchMonitor) {
                 const int address = sceneFixtures_[getInt(Fixture)].address;
                 publishPanel(PatchMonitorPage, std::max(0, (address - 1) / DmxMonitor::PageSize));
@@ -4401,11 +4335,11 @@ private:
                 nextPatchPreview = 0;
             }
             if (renderGraph || activity || midiRender || (preview && ms >= nextPatchPreview)) {
-                std::array<float, TapCount + 1> peak{}, rms{};
+                std::array<float, AnalysisBusCount + 1> peak{}, rms{};
                 std::array<float, MacroCount> macros{};
                 peak[0] = measured.peak;
                 rms[0] = measured.rms;
-                for (unsigned slot = 1; slot <= TapCount; ++slot) {
+                for (unsigned slot = 1; slot <= AnalysisBusCount; ++slot) {
                     const auto tap = sources.read(slot, ms);
                     peak[slot] = tap.peak;
                     rms[slot] = tap.rms;
@@ -4451,7 +4385,7 @@ private:
                 if (!renderGraph || stageFrameReady)
                     outputFrames_.publish(outputOwner, values, ms, outputChannels);
             }
-            if (role == 0) {
+            {
                 const bool layoutChanged = refreshScene_.exchange(false, std::memory_order_acq_rel);
                 if (layoutChanged || ms - lastStageFrame_ >= 100) {
                     refreshStage(activity && stageFrameReady ? (renderGraph ? values.data() : stageFrame.data()) : nullptr,
@@ -4503,7 +4437,7 @@ private:
             const auto deadline = now + 33ms;
             // Handle Pocket input as soon as the socket is readable. Keep the
             // periodic meter, graph and preview work on its existing cadence.
-            while (!stopped_.load(std::memory_order_relaxed) && getInt(Role) == 0 &&
+            while (!stopped_.load(std::memory_order_relaxed) &&
                    pocketSelection.waitUntil(deadline)) {
                 pocketSelection.poll(true, Clock::now(),
                     [&](pocket::Selection event) { selectFromPocket(event); });
@@ -4515,12 +4449,8 @@ private:
         if (udp >= 0)
             close(udp);
         schema_session_stop_web(graph_);
-        if (pcmStarted)
-            pcmSender_.stop();
-        stopMasterWorkers();
+        stopAuxiliaryWorkers();
     }
-    schema::pcm::SessionSender pcmSender_;
-    std::atomic<int> pcmTap_{-1};
     GraphHandle* graph_ = nullptr;
     std::thread midiWorker_;
     std::atomic<AlsaMidiIo::Status> midiIoStatus_{AlsaMidiIo::Status::Off};
@@ -4532,9 +4462,9 @@ private:
     int stackViewLevel_ = -1, stackViewFixture_ = -1, stackViewBlock_ = -1;
     std::atomic<uint32_t> outputOwner_{0};
     uint32_t outputGeneration_ = 0;
-    std::atomic<bool> stopMasterWorkers_{true};
+    std::atomic<bool> stopAuxiliaryWorkers_{true};
     std::atomic<unsigned> artUniverse_{UsbUniverse};
-    std::atomic<bool> masterMeterReady_{false};
+    std::atomic<bool> analysisReady_{false};
     std::thread outputWorker_;
     std::atomic<UsbDmxOutput::Status> usbStatus_{UsbDmxOutput::Status::Off};
     uint32_t fileArtTarget_ = 0;
@@ -4624,4 +4554,4 @@ private:
     std::thread worker_;
 };
 
-MPC_PLUGIN_ENTRY(Session)
+MPC_PLUGIN_ENTRY(Light)

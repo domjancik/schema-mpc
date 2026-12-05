@@ -52,7 +52,7 @@ if session_probe:
     choices = {
         "Output": ("Off", "On", "Blackout"),
         "Route": ("Art-Net", "USB-DMX"),
-        "Source": ("Max", "Tap 1", "Tap 2", "Graph"),
+        "Source": ("Max", "Bus 1", "Bus 2", "Graph"),
         "Studio": ("Off", "On"),
         "Insert": ("Idle", "Add", "Wrap"),
         "Reorder": ("Idle", "Up", "Down"),
@@ -359,7 +359,7 @@ def stack_tab(tab):
     fixture = handles["Fixture"]
     fixture_picker = handles["Stack fixture picker"]
     picker_closed = (fixture_picker, 0, 2)
-    master = ((handles["Role"], 0, 9),)
+    master = ()
     driver_scope = handles["Driver scope"]
     driver_panel = handles["Driver panel"]
     driver_normal = (driver_panel, 0, 4)
@@ -544,7 +544,7 @@ def stack_tab(tab):
         if panel == 2:
             for i in range(8):
                 y, x = divmod(i, 2)
-                name = f"Driver Tap {i + 1}"
+                name = f"Driver Bus {i + 1}"
                 add(name, (796 + x * 225, 151 + y * 67, 217, 57), handles[name], f"Tap {i + 1} Peak",
                     "Toggle Switch", visible=active, size=25)
         if panel == 3:
@@ -703,7 +703,7 @@ for tab in tabs:
     for component in controls:
         control = component["componentData"]
         name = control["name"]
-        if session_probe and tab["tabName"] in ("Session", "Blocks", "Props", "MIDI"):
+        if session_probe and tab["tabName"] in ("Light", "Blocks", "Props", "MIDI"):
             if control["type"] == "sliderWithFocus":
                 control["type"] = "schemaNamedSlider"
         if editor_probe and name in ("Address", "Universe"):
@@ -750,14 +750,14 @@ for tab in tabs:
                 captioned_image(button[key], filename, choices[name][index], state == "on")
                 button[key] = filename
 if session_probe:
-    session = next(tab for tab in tabs if tab["tabName"] == "Session")
+    session = next(tab for tab in tabs if tab["tabName"] == "Light")
     controls = session["componentDefinition"]["componentsData"]
     bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
               "whenVisible": "Always", "boundsType": "Absolute", "additionalInvalidatingHandles": []}
     editor = StackSkin(controls, definitions, bounds)
     params = json.loads((folder.parent.parent / "params.json").read_text(encoding="utf-8"))["params"]
     handles = {param["name"]: param["index"] for param in params}
-    master = ((handles["Role"], 0, 9),)
+    master = ()
     midi = handles["MIDI I/O"]
     status = handles["MIDI I/O status"]
     for enabled, label in enumerate(("MIDI I/O Off", "MIDI I/O On")):
@@ -768,8 +768,8 @@ if session_probe:
         pocket = pocket_page(session, handles, bounds)
         tabs.insert(tabs.index(session) + 1, pocket)
         editor.add("Pocket page shortcut", (38, 407, 490, 42), handles["Pocket connected"],
-                   "Press Session again for Pocket", size=22, visible=((handles["Pocket connected"], 1, 2),))
-        pocket_grid(editor, handles, (1133, 510, 24, 24, 3), "Session")
+                   "Press Light again for Pocket", size=22, visible=((handles["Pocket connected"], 1, 2),))
+        pocket_grid(editor, handles, (1133, 510, 24, 24, 3), "Light")
     props = next(tab for tab in tabs if tab["tabName"] == "Props")
     macros = next(tab for tab in tabs if tab["tabName"] == "Macros")
     macro_original_key = macros["fnKeyIndex"]

@@ -1,5 +1,7 @@
 #include "mpc_vst2_abi.h"
 #include "meter_sources.h"
+
+constexpr unsigned LegacyTapCount = 8;
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -144,7 +146,7 @@ int main(int argc, char** argv)
     const bool bench = argc >= 4 && std::strcmp(argv[2], "bench") == 0;
     const auto taps = bench ? std::atoi(argv[3]) : 0;
     const bool benchStudio = bench && argc == 5 && std::strcmp(argv[4], "studio") == 0;
-    if (bench && (taps < 0 || taps > static_cast<int>(TapCount)))
+    if (bench && (taps < 0 || taps > static_cast<int>(LegacyTapCount)))
         return 2;
     void* module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!module) {
@@ -211,7 +213,7 @@ int main(int argc, char** argv)
             effect = create();
             if (!effect)
                 return 1;
-            effect->setParameter(effect, 0, static_cast<float>(index) / TapCount);
+            effect->setParameter(effect, 0, static_cast<float>(index) / LegacyTapCount);
         }
         auto* master = running.front();
         master->setParameter(master, 3, 0.0f); // Benchmark the direct Max route.
@@ -256,9 +258,9 @@ int main(int argc, char** argv)
     }
     auto* master = effects[0];
     master->setParameter(master, 1, 0.5f);
-    effects[1]->setParameter(effects[1], 0, 1.0f / TapCount);
-    effects[2]->setParameter(effects[2], 0, 2.0f / TapCount);
-    effects[3]->setParameter(effects[3], 0, 1.0f / TapCount);
+    effects[1]->setParameter(effects[1], 0, 1.0f / LegacyTapCount);
+    effects[2]->setParameter(effects[2], 0, 2.0f / LegacyTapCount);
+    effects[3]->setParameter(effects[3], 0, 1.0f / LegacyTapCount);
     effects[4]->setParameter(effects[4], 3, 1.0f / 3.0f);
     clockInfo.sampleRate = 44100;
     clockInfo.flags = kVstTransportPlaying;
@@ -291,7 +293,7 @@ int main(int argc, char** argv)
                 close(effect);
                 effect = create();
                 if (!effect || !effect->dispatcher(effect, effSetChunk, 0, size, copy.data(), 0)
-                    || effect->getParameter(effect, 0) != static_cast<float>(index) / TapCount
+                    || effect->getParameter(effect, 0) != static_cast<float>(index) / LegacyTapCount
                     || effect->getParameter(effect, 1) != 0 || effect->getParameter(effect, 4) != 0)
                     return 1;
             }

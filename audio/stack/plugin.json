@@ -1,7 +1,7 @@
 {
   "name": "Schéma Sound",
   "manufacturer": "Schema Lab",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "format": "vst2",
   "kind": "instrument",
   "uid": "ScAg",
@@ -10,5 +10,6 @@
   "category": "Synth",
   "file32": "VST/schema-audio-stack-arm32.so",
   "file64": "VST/schema-audio-stack-arm64.so",
-  "description": "Compose and play a Schéma audio stack on MPC standalone."
+  "description": "Compose and play a Schéma audio stack on MPC standalone.",
+  "license": "MIT"
 }

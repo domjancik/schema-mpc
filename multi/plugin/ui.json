@@ -3,90 +3,90 @@
   "qlinkGroups": "rows",
   "pages": [
     {
-      "name": "Session",
+      "name": "Light",
       "controls": [
-        {"param": "Role", "widget": "slider"},
-        {"param": "Output", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Route", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Source", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "USB-DMX status", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Analysis buses", "widget": "knob"},
+        {"param": "Output", "widget": "switch"},
+        {"param": "Route", "widget": "switch"},
+        {"param": "Source", "widget": "switch"},
+        {"param": "USB-DMX status", "widget": "knob"}
       ]
     },
     {
       "name": "Studio",
       "controls": [
-        {"param": "Studio", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
+        {"param": "Studio", "widget": "switch"},
         {"param": "Pair PIN", "widget": "knob", "visibleWhen": {"param": "Studio", "choice": "On"}},
-        {"param": "Studio address", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Studio address", "widget": "knob"}
       ]
     },
     {
       "name": "Stack",
       "controls": [
-        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Last edit", "widget": "knob"}
       ]
     },
     {
       "name": "Blocks",
       "controls": [
-        {"param": "Fixture", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Previous block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Next block", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Category", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block type", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Insert", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Reorder", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Remove", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Browse", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Fixture", "widget": "slider"},
+        {"param": "Previous block", "widget": "knob"},
+        {"param": "Block", "widget": "slider"},
+        {"param": "Next block", "widget": "knob"},
+        {"param": "Category", "widget": "slider"},
+        {"param": "Block type", "widget": "slider"},
+        {"param": "Insert", "widget": "switch"},
+        {"param": "Reorder", "widget": "switch"},
+        {"param": "Remove", "widget": "switch"},
+        {"param": "Browse", "widget": "switch"},
+        {"param": "Last edit", "widget": "knob"}
       ]
     },
     {
       "name": "Props",
       "controls": [
-        {"param": "Fixture", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Block", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Property", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Last edit", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Range", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "New value", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Set property", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Browse", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Fixture", "widget": "slider"},
+        {"param": "Block", "widget": "slider"},
+        {"param": "Property", "widget": "slider"},
+        {"param": "Last edit", "widget": "knob"},
+        {"param": "Range", "widget": "switch"},
+        {"param": "New value", "widget": "slider"},
+        {"param": "Set property", "widget": "switch"},
+        {"param": "Browse", "widget": "switch"}
       ]
     },
     {
       "name": "Patch",
       "controls": [
-        {"param": "Fixture", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Current patch", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Model", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Pixels", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Hundreds", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Tens", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Ones", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Set patch", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "IP 1", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "IP 2", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "IP 3", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "IP 4", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Art-Net IP", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Apply IP", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Patch status", "widget": "knob", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Use SD IP", "widget": "switch", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Fixture", "widget": "slider"},
+        {"param": "Current patch", "widget": "knob"},
+        {"param": "Model", "widget": "knob"},
+        {"param": "Pixels", "widget": "knob"},
+        {"param": "Hundreds", "widget": "knob"},
+        {"param": "Tens", "widget": "knob"},
+        {"param": "Ones", "widget": "knob"},
+        {"param": "Set patch", "widget": "switch"},
+        {"param": "IP 1", "widget": "knob"},
+        {"param": "IP 2", "widget": "knob"},
+        {"param": "IP 3", "widget": "knob"},
+        {"param": "IP 4", "widget": "knob"},
+        {"param": "Art-Net IP", "widget": "knob"},
+        {"param": "Apply IP", "widget": "switch"},
+        {"param": "Patch status", "widget": "knob"},
+        {"param": "Use SD IP", "widget": "switch"}
       ]
     },
     {
       "name": "Macros",
       "controls": [
-        {"param": "Macro 1", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 2", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 3", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 4", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 5", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 6", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 7", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}},
-        {"param": "Macro 8", "widget": "slider", "visibleWhen": {"param": "Role", "choice": "Master"}}
+        {"param": "Macro 1", "widget": "slider"},
+        {"param": "Macro 2", "widget": "slider"},
+        {"param": "Macro 3", "widget": "slider"},
+        {"param": "Macro 4", "widget": "slider"},
+        {"param": "Macro 5", "widget": "slider"},
+        {"param": "Macro 6", "widget": "slider"},
+        {"param": "Macro 7", "widget": "slider"},
+        {"param": "Macro 8", "widget": "slider"}
       ]
     },
     {

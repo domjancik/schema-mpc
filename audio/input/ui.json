@@ -1,0 +1,26 @@
+{
+  "kit": "cyan",
+  "pages": [
+    {
+      "name": "Analysis bus",
+      "controls": [
+        {
+          "param": "Send to",
+          "widget": "slider"
+        },
+        {
+          "param": "Peak",
+          "widget": "knob"
+        },
+        {
+          "param": "RMS",
+          "widget": "knob"
+        },
+        {
+          "param": "Bus status",
+          "widget": "knob"
+        }
+      ]
+    }
+  ]
+}

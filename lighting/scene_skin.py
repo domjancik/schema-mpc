@@ -1,4 +1,4 @@
-"""Native Scene and Patch pages for the Schéma Session Master."""
+"""Native Scene and Patch pages for the Schéma Light."""
 
 from PIL import Image, ImageDraw
 
@@ -76,8 +76,8 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     render_art(folder)
     bounds = {"version": 2, "acceptsHWFocus": "No", "showWhenDataModelInvalid": "Hide",
               "whenVisible": "Always", "boundsType": "Absolute", "additionalInvalidatingHandles": []}
-    role = handles["Role"]
-    master = ((role, 0, 9),)
+    role = handles["Analysis buses"]
+    master = ()
 
     def make_editor(tab, name, visible=master):
         controls = tab["componentDefinition"]["componentsData"]
@@ -86,8 +86,6 @@ def fixture_pages(scene, patch, folder, definitions, handles):
         controls.append(editor.artwork(f"{name} canvas", "0 0 1280 628", f"schema-{name.lower()}-page.png"))
         tab["qlinkBoundsData"] = ["0 0 0 0"] * 3 + ["788 22 468 582"]
         editor.add(f"{name} title", (24, 12, 245, 62), role, name, size=41, visible=visible)
-        editor.add(f"{name} tap notice", (796, 90, 440, 45), role, "Open this tab on the lighting Master",
-                   visible=((role, 1, 9),), size=22)
         return editor
 
     def fixture_rows(editor, name, top, visible=master):
@@ -275,7 +273,7 @@ def fixture_pages(scene, patch, folder, definitions, handles):
     addresses.add("Patch status text", (798, 420, 440, 35), handles["Patch status"], visible=editing, size=20)
     addresses.add("Art-Net destination heading", (798, 452, 270, 30), role, "Art-Net destination",
                   visible=editing, size=23, text_colour="ff72dec2")
-    addresses.add("Art-Net destination scope", (1062, 452, 176, 30), role, "Session-wide",
+    addresses.add("Art-Net destination scope", (1062, 452, 176, 30), role, "All fixtures",
                   visible=editing, size=19)
     addresses.add("Patch target readout", (798, 481, 440, 30), handles["Art-Net IP"], visible=editing, size=22)
     for i in range(4):

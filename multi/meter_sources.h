@@ -19,9 +19,14 @@ struct MeterPacket
     float rms;
 };
 
-inline constexpr std::size_t TapCount = 8;
+inline constexpr std::size_t AnalysisBusCount = 8;
 inline constexpr std::size_t GraphExportCount = 8;
-inline constexpr char MeterBusName[] = "\0schema-meter-session-v1";
+inline constexpr char MeterBusName[] = "\0schema-analysis-buses-v1";
+
+inline MeterPacket analysisBusPacket(uint32_t bus, uint64_t owner, Meter meter)
+{
+    return MeterPacket{bus, owner, meter.peak, meter.rms};
+}
 
 class MeterSources
 {
@@ -79,5 +84,5 @@ private:
         int64_t expires = 0;
         int64_t conflict = 0;
     };
-    std::array<Source, TapCount> slots_{};
+    std::array<Source, AnalysisBusCount> slots_{};
 };

@@ -51,8 +51,8 @@ try {
     $launcher = (Get-Content -Raw multi/pad-pocket/run-pocket.sh).Replace("`r`n", "`n")
     [System.IO.File]::WriteAllText((Join-Path $package 'Content/run-pocket.sh'), $launcher)
     & $Python lighting/patch_mpc_skin.py $package --session
-    $library = Join-Path $package "VST/schema-session-$Architecture.so"
-    & $zig c++ -target $zigTarget "-mcpu=$zigCpu" '-std=c++17' -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -DSCHEMA_SESSION_ARM -Isdk/framework '-Wl,--version-script=sdk/tools/exports.map' '-Wl,-s' '-Wl,-z,defs' '-Wl,-z,nodelete' multi/plugin/src/Session.cpp ".build/rust/$rustTarget/release/libschema_session_worker.a" -ldl -lpthread -lm -o $library
+    $library = Join-Path $package "VST/schema-light-$Architecture.so"
+    & $zig c++ -target $zigTarget "-mcpu=$zigCpu" '-std=c++17' -O2 -fPIC -shared -fvisibility=hidden -Wall -Wextra -DSCHEMA_SESSION_ARM -Isdk/framework '-Wl,--version-script=sdk/tools/exports.map' '-Wl,-s' '-Wl,-z,defs' '-Wl,-z,nodelete' multi/plugin/src/Light.cpp ".build/rust/$rustTarget/release/libschema_session_worker.a" -ldl -lpthread -lm -o $library
     & $zig c++ -std=c++17 lighting/usb_dmx_relay_test.cpp -o multi/relay-test.exe
     & multi/relay-test.exe
     & $zig c++ -target $zigTarget "-mcpu=$zigCpu" '-std=c++17' -O2 lighting/usb_dmx_relay.cpp -o multi/schema-usb-dmx-relay

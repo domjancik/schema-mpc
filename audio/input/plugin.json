@@ -1,0 +1,15 @@
+{
+  "name": "Schéma Input",
+  "manufacturer": "Schema Lab",
+  "version": "0.1.0",
+  "format": "vst2",
+  "kind": "effect",
+  "uid": "ScIn",
+  "numInputs": 2,
+  "numOutputs": 2,
+  "category": "Effect",
+  "file32": "VST/schema-input-arm32.so",
+  "file64": "VST/schema-input-arm64.so",
+  "description": "Pass audio through and send peak and RMS to a numbered Schéma analysis bus.",
+  "license": "MIT"
+}

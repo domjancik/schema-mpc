@@ -7,7 +7,7 @@
       "name": "Macro",
       "category": "Create",
       "domain": "Value",
-      "description": "Read an MPC automation macro from this Schéma Session Master.",
+      "description": "Read an MPC automation macro from this Schéma Light instance.",
       "defaults": {"Lane": "Macro 1"},
       "graph": {"Create.Value.Global": {"Name": "$Lane"}}
     },
@@ -45,7 +45,7 @@
       "name": "AudioPeak",
       "category": "Create",
       "domain": "Audio",
-      "description": "Read a named Audio Stack export as peak amplitude. Use Fallback when missing.",
+      "description": "Read a named Schéma Sound export as peak amplitude. Use Fallback when missing.",
       "defaults": {"Export": "Export 1 Peak", "Fallback": 0.0},
       "graph": {"Script.Value": {
         "Code": "if input < 0.0 { params.Fallback } else { input }",
@@ -56,7 +56,7 @@
       "name": "AudioRMS",
       "category": "Create",
       "domain": "Audio",
-      "description": "Read a named Audio Stack export as RMS amplitude. Use Fallback when missing.",
+      "description": "Read a named Schéma Sound export as RMS amplitude. Use Fallback when missing.",
       "defaults": {"Export": "Export 1 RMS", "Fallback": 0.0},
       "graph": {"Script.Value": {
         "Code": "if input < 0.0 { params.Fallback } else { input }",

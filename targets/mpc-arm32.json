@@ -3,11 +3,36 @@
   "sdkTarget": "arm32",
   "binaryField": "file32",
   "testedHardware": [
-    { "model": "MPC Key 37", "generation": 1, "firmware": "3.10.1.12" }
+    {
+      "model": "MPC Key 37",
+      "generation": 1,
+      "firmware": "3.10.1.12"
+    }
   ],
   "plugins": [
-    { "id": "session", "project": "multi/plugin", "uid": "ScSs", "guide": "multi/README.md" },
-    { "id": "sound", "project": "audio/stack", "uid": "ScAg", "guide": "audio/stack/README.md" },
-    { "id": "recorder", "project": "live-recorder/mpc-plugin", "uid": "ScRc", "guide": "live-recorder/mpc-plugin/README.md" }
+    {
+      "id": "light",
+      "project": "multi/plugin",
+      "uid": "ScLi",
+      "guide": "multi/README.md"
+    },
+    {
+      "id": "input",
+      "project": "audio/input",
+      "uid": "ScIn",
+      "guide": "audio/input/README.md"
+    },
+    {
+      "id": "sound",
+      "project": "audio/stack",
+      "uid": "ScAg",
+      "guide": "audio/stack/README.md"
+    },
+    {
+      "id": "recorder",
+      "project": "live-recorder/mpc-plugin",
+      "uid": "ScRc",
+      "guide": "live-recorder/mpc-plugin/README.md"
+    }
   ]
 }

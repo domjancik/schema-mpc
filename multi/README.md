@@ -1,24 +1,18 @@
-# Schéma Session for MPC
+# Schéma Light for MPC
 
-Schéma Session is a stereo VST2 insert for standalone MPC. The hardware pilot uses a Gen 1 Key 37 on firmware 3.10.1.12. Copy the entire `Schema Lab - VST - Schéma Session` package into `VST2 Plugins` on the SD card. Enable Enhancements and External Plugin Support in Preferences, then reboot. Keep Schéma Lighting 0.3.0 available for existing projects.
+Schéma Light is a stereo lighting insert. Install the whole plug-in folder under `VST2 Plugins` on a drive. Enable External Plugin Support in MPC Preferences. Save your project and restart if the picker has not refreshed. This installation path requires MPC OS 3.10.1 or later.
 
-## Set up the session
+1. Add Light to one track. It starts with one dimmer at DMX channel 1.
+2. For the local audio, keep the **Peak Power** block on Slot **0**. For a different track, insert [Schéma Input](../audio/input/README.md) there and match its **Bus 1–8** to the block’s **Slot**. Sound 0.1.17 and later also sends named block Exports to Light.
+3. Choose Art-Net or USB-DMX on **Light**, and arm **Output**. **Graph** sends the fixture graph. **Max**, **Bus 1** and **Bus 2** are single-channel routes. **Analysis buses** counts remote buses currently sending.
 
-1. Add Schema Session as a track insert on each source track. Turn **Role** to **Tap 1** through **Tap 8**, using each number once. Projects saved with Tap A and Tap B load as Tap 1 and Tap 2.
-2. Add another instance set to **Master** on a track that receives live host callbacks. New instances use **Graph** and start with one standard dimmer at DMX channel 1. Its **Peak Power** block uses slot 0 for local insert audio. To use any of the eight taps, set the block's **Slot** to that tap number.
-3. Select the route and arm **Output**. **Max** combines all eight tap slots. The direct **Tap 1** and **Tap 2** modes route a single input. **Graph** sends a complete universe frame, including the fixture patch and colors.
+Set the Art-Net receiver in **Patch**. For USB-DMX, connect a supported FT232R adapter. Start playback if the status says **Waiting for live audio**. Light retries after adapter reconnect. Output Off sends a dark frame and releases the adapter.
 
-The SD package defaults to Art-Net receiver `192.168.1.106` on port-address `31001`, UDP port 6454. Change the destination from **Patch** on the Master. Existing projects use the SD package's `Content/target.txt` until you apply a project IP.
-
-For USB-DMX, connect one supported FT232R adapter. On the Master’s **Session** page, choose **USB-DMX**, select **Graph**, and set **Output** to **On**. Start playback if **USB-DMX status** says **Waiting for live audio**. Schéma opens the adapter directly and retries if it is unplugged. This also works after an MPC reboot. **Output → Off** sends a dark frame and releases the direct connection. An older relay that is already running can still carry the output until the next reboot.
-
-USB-DMX sends from a separate worker at roughly 30 frames per second. It repeats the last evaluated frame through short editor stalls and sends black if the graph stops updating for half a second. Brief audio callback gaps can be bridged for up to 220 ms. Output Off, a reported transport stop, or a known offline render releases direct output after a dark frame.
-
-One active Master holds the meter receiver and output ownership. Taps publish short-lived levels on the MPC. A duplicate Tap role stays at zero until only one source remains. Both **Studio** and **Output** reopen disarmed.
+Light uses temporary ownership files outside its plug-in folder. One instance owns lighting output at a time. Output and Studio reopen disarmed. Studio and Pocket are optional.
 
 ## Use Studio from another device
 
-Turn on Studio in the Master, then open the URL shown under **Studio address** from a trusted device on the same private network. The pairing page is at `http://<MPC LAN address>:18792/mpc`. The longest IPv4 addresses display without the `http://` prefix to fit the MPC's parameter display. Enter the displayed PIN. Open Studio to edit the draft, then return to the pairing page and choose **Apply Studio draft to MPC**. Project save stores the active graph and fixture patch in the Master VST state. Close Studio when finished. This pilot uses local HTTP and a temporary PIN.
+Turn on Studio in Light, then open the URL shown under **Studio address** from a trusted device on the same private network. The pairing page is at `http://<MPC LAN address>:18792/mpc`. The longest IPv4 addresses display without the `http://` prefix to fit the MPC's parameter display. Enter the displayed PIN. Open Studio to edit the draft, then return to the pairing page and choose **Apply Studio draft to MPC**. Project save stores the active graph and fixture patch in Light VST state. Close Studio when finished. This pilot uses local HTTP and a temporary PIN.
 
 ## Edit on the Key 37
 
@@ -30,12 +24,12 @@ Turn on Studio in the Master, then open the URL shown under **Studio address** f
 - **Running Map** tracks the input minimum and maximum over **Duration** (2 seconds by default) and maps that window to the output **Minimum** and **Maximum** (0 and 1 by default). Set **Filter Time** to 0 for immediate normalization. A flat input window maps to **Minimum**.
 - **Blocks** shows the selected block and its neighbors. Use **Prev** and **Next** to step through the stack, or turn **Block** to jump. Choose a **Category** and **Block type**, then use **Add** to append an input or start an empty stack, or **Wrap** to put a block around the selection. **Up** and **Down** move a block among its siblings. **Delete** removes a block and follows the engine's rules for retaining its inputs.
 - **Props** shows the selected block's current property and value. Choose a **Range** and use **New value** to set a numeric or boolean property. For boolean properties, use 0 or 1.
-- **Scene** shows up to eight fixtures and a first-pixel graph preview. Tap a marker or fixture row, or turn Q1. Drag a fixture marker to preview a new cell and lift to apply the position. For two-tap placement, tap **Move fixture on stage** and tap the new grid cell. To nudge the position instead, Q2 chooses the axis and Q3 changes its position, then **Apply position** commits. Q4 switches between Fit and 2×. **Add fixture** creates a dimmer at the first free address with its own tap stack. Scene coordinates save with the project.
+- **Scene** shows up to eight fixtures and a first-pixel graph preview. Tap a marker or fixture row, or turn Q1. Drag a fixture marker to preview a new cell and lift to apply the position. For two-tap placement, tap **Move fixture on stage** and tap the new grid cell. To nudge the position instead, Q2 chooses the axis and Q3 changes its position, then **Apply position** commits. Q4 switches between Fit and 2×. **Add fixture** creates a dimmer at the first free address with its own stack. Scene coordinates save with the project.
 - **Patch** shows all 512 addresses in universe 31001. Mint marks occupied channels and gold marks the selected draft footprint. Select a fixture, then tap **Model** for the complete list of built-in and project models. Tap the number for **Pixels** or **DMX start** to open the Schéma keypad. Use **−** and **+** or Q3 and Q4 for single-step changes. Drag the adjacent strip to cover a larger range. Tap **Apply patch** to commit or **Revert draft** to reload the saved settings. Each Dimmer, RGB, or RGBW pixel uses one, three, or four consecutive channels. Schéma rejects overlap and out-of-range footprints before updating outputs. The Scene, Patch and Stack tabs follow the same fixture selection. Scene and Patch highlight the selected fixture’s entire row.
-- In **Patch**, tap **DMX levels** to see the selected fixture’s address page at 2 Hz. It shows the output frame when the Master is sending and a labeled graph preview while output is inactive. **Prev** and **Next** page through all 512 channels in groups of 64. **Patch map** returns to occupancy. **Art-Net destination** is shared by the whole Session.
-- In **Patch**, select a fixture and tap **Delete fixture**, then confirm its name. This removes its patch and stacks. A Session keeps at least one fixture.
-- For multiple live fixtures, set **Session → Source → Graph**, then arm **Output** on the Master. **Max**, **Tap 1** and **Tap 2** provide the original single-channel bench routes. Scene's preview shows the graph even when physical output is off, with the Stack's **Live feedback** switch controlling animation.
-- In the Session **Stack**, the first Q-Link column assigns Q1 to Block, Q2 to Property, Q3 to Value, and Q4 to Input slot. The Session Program-mode defaults use the same column so switching modes preserves those four assignments.
+- In **Patch**, tap **DMX levels** to see the selected fixture’s address page at 2 Hz. It shows the output frame when Light is sending and a labeled graph preview while output is inactive. **Prev** and **Next** page through all 512 channels in groups of 64. **Patch map** returns to occupancy. **Art-Net destination** is shared by the whole Light instance.
+- In **Patch**, select a fixture and tap **Delete fixture**, then confirm its name. This removes its patch and stacks. Light keeps at least one fixture.
+- For multiple live fixtures, set **Light → Source → Graph**, then arm **Output** on Light. **Max**, **Bus 1** and **Bus 2** provide the original single-channel bench routes. Scene's preview shows the graph even when physical output is off, with the Stack's **Live feedback** switch controlling animation.
+- In the Light **Stack**, the first Q-Link column assigns Q1 to Block, Q2 to Property, Q3 to Value, and Q4 to Input slot. The Light Program-mode defaults use the same column so switching modes preserves those four assignments.
 - On **Copycat** or **Fixture Reference**, select the **Fixture** property, then choose a patched fixture by name with the value ruler or Q3. **None** clears that block’s reference. For Copycat, set **Layer** to **0** to copy the first layer edited by the native Stack. Save the MPC project to retain the fixture assignment.
 - In either Stack editor, tap **Move branch**, select a destination parent, choose the highlighted ordered seam with Q4 or **Next slot**, then tap **Place at seam**. A folded destination appends inside. **Undo move** is available until another graph edit. **Cancel move** clears the selection without altering the graph.
 - On the same page, tap any of the four **IP** numbers to enter an exact octet, then tap **Apply Art-Net IP**. The **Art-Net IP** readout shows the destination in use. **Use SD IP** returns the project to the package default. These controls apply to the Art-Net route.
@@ -45,7 +39,7 @@ Save the MPC project to retain the patch and Art-Net IP. The native pages cover 
 
 ## Desktop OSC spike
 
-Session 0.1.53 can send Tap 1 peak and Macro 1 to an opt-in LAN destination. Put a single line `<desktop IPv4> 19101` in the Session package’s `Content/osc-spike.txt`, then restart the app. Remove the file and restart to switch the sender off. Local lighting output can stay Off. On the Session Master’s Macros tab, Q1 changes Macro 1.
+Light can send Bus 1 peak and Macro 1 to an opt-in LAN destination. Put a single line `<desktop IPv4> 19101` in the Light package’s `Content/osc-spike.txt`, then restart the app. Remove the file and restart to switch the sender off. Local lighting output can stay Off. On Light’s Macros tab, Q1 changes Macro 1.
 
 Use a disposable desktop project. The bridge maps the first OSC signal to that project’s one dimmer and maps Q1 to the **Maximum** of **Map output range**. Its Minimum is zero, so Maximum scales the dimmer linearly. Each gain edit calls the desktop’s live, revision-checked command endpoint. The bridge only accepts the configured sender and these two OSC addresses.
 
@@ -56,7 +50,7 @@ schema-rs serve --project ./osc-spike --bind 127.0.0.1:19104 --osc 127.0.0.1:191
 python multi/remote_osc_spike.py --listen <desktop-IPv4> --peer <MPC-IPv4>
 ```
 
-Run the server and bridge in separate terminals. Open `http://127.0.0.1:19104/app` from the desktop. The Art-Net destination is loopback for capture. A brief brownout test can drop the incoming OSC using the bridge’s `--pause-file` option. With the bridge running, Tap 1 expires after 250 ms without packets. The sender repeats the current gain twice a second, which lets the latest knob value reach the desktop after reconnect.
+Run the server and bridge in separate terminals. Open `http://127.0.0.1:19104/app` from the desktop. The Art-Net destination is loopback for capture. A brief brownout test can drop the incoming OSC using the bridge’s `--pause-file` option. With the bridge running, Bus 1 expires after 250 ms without packets. The sender repeats the current gain twice a second, which lets the latest knob value reach the desktop after reconnect.
 
 ## Script project saves and loads
 
@@ -76,7 +70,7 @@ Use `python multi/mpc_project.py load schema-checkpoint --native-restart --host 
 
 ## Edit Schéma test projects offline
 
-Copy the source XPJ and its `<name>_[ProjectData]` folder to your working directory. The tool targets the Key 37 3.10.1.12 format and requires one Schéma Session Master. It replaces the Master's graph, can set its selected block, and preserves other plugin states and the asset folder. The destination must be a new project name.
+Copy the source XPJ and its `<name>_[ProjectData]` folder to your working directory. The tool targets the Key 37 3.10.1.12 format and requires one archived Schéma Session Master. It replaces that graph, can set its selected block, and preserves other plugin states and the asset folder. The destination must be a new project name.
 
 ```powershell
 python multi/xpj_session.py source.xpj export-graph > graph.json

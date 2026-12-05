@@ -26,6 +26,14 @@ try {
     pwsh -NoProfile -File ./multi/Build-Key37.ps1 -Python $Python -Zig $zigPath -Architecture $targetInfo.sdkTarget
     cargo test --locked --manifest-path multi/worker/Cargo.toml --target-dir .build/rust
 
+    $inputProject = 'audio/input'
+    & $zigPath c++ -std=c++17 -O2 -Isdk/framework "$inputProject/input_test.cpp" -o .build/input-test.exe
+    & ./.build/input-test.exe
+    & $Python sdk/tools/build.py $inputProject --target $targetInfo.sdkTarget --no-validate --zig $zigPath
+    $inputManifest = Get-Content "$inputProject/plugin.json" -Raw -Encoding utf8 | ConvertFrom-Json
+    $inputBundle = Get-Item -LiteralPath "$inputProject/build/$($inputManifest.manufacturer) - VST - $($inputManifest.name)"
+    & $Python tools/validate_mpc_bundle.py $inputBundle.FullName $targetInfo.sdkTarget
+
     $audio = 'audio/stack'
     & $zigPath c++ -std=c++17 -O2 -Isdk/framework "$audio/graph_test.cpp" -o .build/audio-graph-test.exe
     & ./.build/audio-graph-test.exe

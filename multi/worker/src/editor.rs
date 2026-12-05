@@ -59,8 +59,8 @@ fn display_name(key: &str) -> &str {
 fn grid_name(key: &str) -> &str {
     match key {
         "Create.Value.Audio.PeakPower" => "Peak Power",
-        AUDIO_PEAK => "Audio Stack Peak",
-        AUDIO_RMS => "Audio Stack RMS",
+        AUDIO_PEAK => "Sound Peak",
+        AUDIO_RMS => "Sound RMS",
         MIDI_CC => "MIDI CC out",
         MIDI_GATE => "MIDI note gate",
         MIDI_INPUT_CC => "MIDI CC in",
@@ -722,7 +722,7 @@ impl Session {
     fn attach_driver(&mut self, fixture: usize, block: usize, field: usize, candidate: usize, tap: Option<usize>) -> Result<()> {
         let (id, node, property) = self.driver_target(fixture, block, field)?;
         let mut source = if let Some(tap) = tap {
-            if !(1..=crate::METERS).contains(&tap) { return Err("Choose a Tap".into()); }
+            if !(1..=crate::METERS).contains(&tap) { return Err("Choose a bus".into()); }
             let tree = scenic::parse(&format!(
                 "name: Audio driver\nstack:\n  Modify.Value.AttackDecay:\n    Attack: 0.02\n    Decay: 0.25\n    in:\n      - Create.Value.Audio.PeakPower: {{Slot: {tap}}}\n"
             ))?;
