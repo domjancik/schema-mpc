@@ -29,7 +29,7 @@ Schéma brings block-based sound and lighting to standalone MPC. Light and Sound
 
 Schéma builds for standalone MPC ARM32 and ARM64. ARM64 packages are previews with hardware validation pending. The verified pilot is the Gen 1 MPC Key 37 on firmware 3.10.1.12. Other models and firmware are untested until a hardware result is recorded. See [build and release instructions](docs/mpc-releases.md) and the [compatibility table](docs/mpc-compatibility.md).
 
-[GitHub releases and downloads](https://github.com/domjancik/schema-mpc/releases)
+[Download Schéma for MPC 0.2.0](https://github.com/domjancik/schema-mpc/releases/tag/schema-mpc-v0.2.0) for a native install. For Plugin Manager, use the portable ZIP for [Light](https://github.com/domjancik/schema-mpc/releases/tag/schema-light-v0.1.0), [Input](https://github.com/domjancik/schema-mpc/releases/tag/schema-input-v0.1.0), or [Sound](https://github.com/domjancik/schema-mpc/releases/tag/schema-sound-v0.1.17).
 
 **Existing Schéma Session projects** still use Session from the archived releases. Light and Input have new VST IDs. To move a project to the split, add Light for the graph and patch, then add Input to each source track and select the matching bus. Keep a copy of the original project and plug-in. See [legacy plug-ins](docs/mpc-legacy.md).
 
